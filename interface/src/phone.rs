@@ -89,6 +89,9 @@ impl Phone {
             self.lasting = true;
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
+            } else if self.preferences != Preferences::default() {
+                // Un choix fait avant l'ouverture de `/data` n'a pas pu être gardé.
+                self.set_preferences(self.preferences);
             }
         }
         self.wifi = wifi::State::read();
@@ -114,7 +117,6 @@ impl Phone {
     /// Change les réglages, et les garde s'il y a où les écrire.
     pub fn set_preferences(&mut self, wanted: Preferences) {
         self.preferences = wanted;
-        self.loaded = true;
         if data_is_mounted()
             && let Err(e) = wanted.save(Path::new(preferences::FILE))
         {
