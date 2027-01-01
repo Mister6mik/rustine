@@ -26,10 +26,10 @@ use nix::{
     sys::{
         memfd::{MFdFlags, memfd_create},
         prctl::{set_no_new_privs, set_pdeathsig},
-        signal::Signal,
+        signal::{Signal, killpg},
         socket::{AddressFamily, SockFlag, SockType, socketpair},
     },
-    unistd::getppid,
+    unistd::{Pid, getppid},
 };
 
 use crate::{
@@ -156,7 +156,11 @@ impl External {
         let Some(mut link) = self.link.take() else {
             return;
         };
-        let _ = link.child.kill();
+        // L'appli est chef de son groupe : les programmes qu'elle a lancés partent avec elle.
+        // Son numéro lui reste réservé tant que `wait` n'a pas été appelé.
+        if let Ok(pid) = i32::try_from(link.child.id()) {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
         let status = link.child.wait();
         let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
         log(&format!("{} {reason} ({status})", self.package.id));

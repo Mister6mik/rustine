@@ -193,7 +193,26 @@ fn check_program(program: &[u8]) -> io::Result<()> {
     if !is_elf || program.get(18..20) != Some(&[40, 0]) {
         return Err(invalid("ce n'est pas un programme ARM 32 bits"));
     }
-    Ok(())
+    match needs_loader(program) {
+        Some(false) => Ok(()),
+        Some(true) => Err(invalid("le programme doit etre statique")),
+        None => Err(invalid("programme abime")),
+    }
+}
+
+/// Vrai si un programme ELF 32 bits demande un chargeur, que Rustine n'a pas. `None` si son
+/// en-tête est abîmé.
+fn needs_loader(program: &[u8]) -> Option<bool> {
+    const PT_INTERP: [u8; 4] = [3, 0, 0, 0];
+    let short = |at: usize| Some(u16::from_le_bytes(*program.get(at..)?.first_chunk()?));
+    let table = u32::from_le_bytes(*program.get(28..)?.first_chunk()?);
+    let table = program.get(usize::try_from(table).ok()?..)?;
+    let (size, count) = (usize::from(short(42)?), usize::from(short(44)?));
+    if size < 32 || count == 0 || table.len() < size * count {
+        return None;
+    }
+    let mut segments = table.chunks_exact(size).take(count);
+    Some(segments.any(|segment| segment.starts_with(&PT_INTERP)))
 }
 
 /// Dossier des fichiers d'une appli, et son numéro d'utilisateur.
@@ -367,8 +386,34 @@ mod tests {
         let mut program = b"\x7fELF\x01\x01".to_vec();
         program.resize(18, 0);
         program.extend([40, 0]);
+        // Un seul segment, décrit à l'octet 52.
+        program.resize(28, 0);
+        program.extend([52, 0, 0, 0]);
+        program.resize(42, 0);
+        program.extend([32, 0, 1, 0]);
+        program.resize(52, 0);
+        program.extend([1, 0, 0, 0]);
         program.resize(1000, 7);
         program
+    }
+
+    #[test]
+    fn refuses_programs_the_phone_cannot_start() {
+        let refused = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut program = program();
+            change(&mut program);
+            check_program(&program).is_err()
+        };
+        assert!(!refused(&|_| {}));
+        assert!(refused(&|p| p.truncate(60)), "tronqué");
+        assert!(
+            refused(&|p| drop(p.splice(18..20, [62, 0]))),
+            "autre processeur"
+        );
+        assert!(
+            refused(&|p| drop(p.splice(52..56, [3, 0, 0, 0]))),
+            "dynamique"
+        );
     }
 
     fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
