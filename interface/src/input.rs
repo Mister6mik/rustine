@@ -14,7 +14,7 @@ use std::{
 
 use nix::libc::{O_NONBLOCK, c_ulong};
 
-use crate::{devices, log::log};
+use crate::log::log;
 
 /// Nombre de doigts suivis. Le contrôleur du Wiko en gère 10.
 pub const FINGERS: usize = 10;
@@ -82,6 +82,8 @@ struct Decoder {
     /// Protocole A : doigt en cours de description, et son numéro s'il en a un.
     contact: Finger,
     contact_id: Option<usize>,
+    /// Protocole A : ce doigt est annoncé comme levé.
+    contact_lifted: bool,
     /// Protocole A : doigts vus dans ce relevé.
     seen: [bool; FINGERS],
 }
@@ -95,6 +97,7 @@ impl Decoder {
             anonymous: false,
             contact: Finger::default(),
             contact_id: None,
+            contact_lifted: false,
             seen: [false; FINGERS],
         }
     }
@@ -105,6 +108,7 @@ impl Decoder {
             (EV_ABS, ABS_MT_SLOT) => self.slot = usize::try_from(value).unwrap_or(FINGERS),
             (EV_ABS, ABS_MT_TRACKING_ID) => {
                 self.contact_id = usize::try_from(value).ok();
+                self.contact_lifted = value < 0;
                 self.update(|f| (f.down, f.moved) = (value >= 0, true));
             }
             (EV_ABS, ABS_MT_POSITION_X) => {
@@ -157,8 +161,9 @@ impl Decoder {
         }
         let contact = std::mem::take(&mut self.contact);
         let id = self.contact_id.take();
+        let lifted = std::mem::take(&mut self.contact_lifted);
         // Un séparateur sans position signifie « aucun doigt ».
-        if !contact.moved {
+        if !contact.moved || lifted {
             return;
         }
         // Le numéro évite de confondre deux doigts quand l'un se lève.
@@ -254,14 +259,14 @@ impl Inputs {
             .filter(|name| !self.sources.iter().any(|s| s.name == *name))
             .collect();
         self.failed.retain(|name| fresh.contains(name));
-        if fresh.iter().all(|name| self.failed.contains(name)) {
+        if fresh.is_empty() {
             return;
         }
-        // Sans devtmpfs, personne d'autre ne crée le fichier d'un périphérique tardif.
-        devices::populate();
         for name in fresh {
             match open(&name) {
                 Ok(source) => self.sources.push(source),
+                // Sans devtmpfs, l'init crée le fichier un peu plus tard : on réessaiera.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) if !self.failed.contains(&name) => {
                     log(&format!("entree {name} : {e}"));
                     self.failed.push(name);
@@ -403,6 +408,18 @@ mod tests {
             [Event::Release { finger: 0 }]
         );
         assert_eq!(feed(&mut d, &[(ID, 9), (END, 0)]), [touch(0, 10, 20)]);
+    }
+
+    #[test]
+    fn anonymous_fingers_are_released_by_number() {
+        let mut d = decoder();
+        let down = [(ID, 0), (X, 1), (Y, 2), (NEXT, 0), (END, 0)];
+        assert_eq!(feed(&mut d, &down), [touch(0, 1, 2)]);
+        assert_eq!(
+            feed(&mut d, &[(ID, -1), (NEXT, 0), (END, 0)]),
+            [Event::Release { finger: 0 }]
+        );
+        assert_eq!(feed(&mut d, &down), [touch(0, 1, 2)]);
     }
 
     #[test]

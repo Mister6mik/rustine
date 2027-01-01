@@ -1,0 +1,16 @@
+[package]
+name = "interface"
+description = "Écran d'accueil et applis de Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+appli = { path = "../appli" }
+commun = { path = "../commun" }
+nix = { version = "0.32", default-features = false, features = ["feature", "fs", "ioctl", "poll", "process", "signal", "socket", "term", "user"] }
+vte = "0.15"

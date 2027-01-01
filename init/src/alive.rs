@@ -4,12 +4,9 @@
 //! seul moyen de distinguer « le noyau n'a pas démarré » de « l'USB est en panne ».
 //! Tout est facultatif : un périphérique absent est simplement ignoré.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    thread,
-    time::Duration,
-};
+use std::{fs, io, path::Path, thread, time::Duration};
+
+use commun::backlights;
 
 use crate::log::log;
 
@@ -67,21 +64,6 @@ fn vibrate(vibrator: &Path, duration: Duration) -> io::Result<()> {
     fs::write(vibrator.join("state"), "1")?;
     fs::write(vibrator.join("duration"), duration.as_millis().to_string())?;
     fs::write(vibrator.join("activate"), "1")
-}
-
-/// Fichiers de luminosité de tous les rétroéclairages.
-pub fn backlights(class: &Path) -> Vec<PathBuf> {
-    let list = |dir: &str| {
-        fs::read_dir(class.join(dir))
-            .into_iter()
-            .flatten()
-            .flatten()
-    };
-    let leds = list("leds").filter(|e| e.file_name().to_string_lossy().contains("backlight"));
-    list("backlight")
-        .chain(leds)
-        .map(|entry| entry.path().join("brightness"))
-        .collect()
 }
 
 #[cfg(test)]

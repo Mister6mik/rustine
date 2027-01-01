@@ -37,11 +37,26 @@ class ReplaceRamdisk(unittest.TestCase):
 
     def test_signature_stays_in_place(self):
         original = partition()
-        start = f.signature_start(original)
+        start, _ = f.signature(original)
         self.assertEqual(f.replace_ramdisk(original, CPIO)[start:], original[start:])
+
+    def test_signature_moves_after_a_larger_image(self):
+        original = partition(ramdisk=b"\x1f\x8b")
+        result = f.replace_ramdisk(original, BIG_CPIO)
+        old, size = f.signature(original)
+        new, _ = f.signature(result)
+        self.assertEqual(len(result), PARTITION)
+        self.assertGreater(new, old)
+        self.assertEqual(new % 4096, 0)
+        self.assertEqual(result[new:new + size], original[old:old + size])
+        self.assertEqual(f.parse(result)[1]["ramdisk"], BIG_CPIO)
+        # Réécrire un petit ramdisk par-dessus reste possible.
+        self.assertEqual(f.parse(f.replace_ramdisk(result, CPIO))[1]["ramdisk"], CPIO)
 
     def test_refuses_what_could_not_boot(self):
         good = partition()
+        stray = bytearray(partition(ramdisk=b"\x1f\x8b"))
+        stray[PARTITION // 2] = 1
         cases = {
             "pas une image": (b"\0" * PARTITION, CPIO),
             "version 3": (good[:40] + b"\3" + good[41:], CPIO),
@@ -51,7 +66,8 @@ class ReplaceRamdisk(unittest.TestCase):
             "noyau sous enveloppe MediaTek": (partition(kernel=f.MTK_MAGIC + b"K" * 99), CPIO),
             "ramdisk tronqué": (good, CPIO[:-9]),
             "pas un cpio": (good, gzip.compress(b"bonjour")),
-            "trop grand": (partition(ramdisk=b"\x1f\x8b"), BIG_CPIO),
+            "trop grand": (good, gzip.compress(b"070701" + random.Random(1).randbytes(PARTITION) + b"0TRAILER!!!\0")),
+            "données après la signature": (stray, BIG_CPIO),
         }
         for name, (image, ramdisk) in cases.items():
             with self.subTest(name), self.assertRaises(f.ImageError):

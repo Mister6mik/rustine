@@ -2,16 +2,17 @@
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
 import json, os, re, selectors, socket, subprocess, sys, tempfile, time
 
-RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUN = os.path.join(HERE, "run.sh")
 PROMPT = b"/ # "
 
 
 class Machine:
-    def __init__(self, *options):
+    def __init__(self, *options, disk=""):
         self.dir = tempfile.TemporaryDirectory()
         self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp})
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
         self.log, self.pos = b"", 0
@@ -102,6 +103,11 @@ def check(name, ok, detail=""):
         sys.exit(1)
 
 
+def shell_pid(m):
+    """Numéro du shell. Un message du noyau peut se glisser autour de la réponse."""
+    return re.search(r"^(\d+)\r?$", m.sh("echo $$"), re.M)[1]
+
+
 def common(m):
     m.expect(PROMPT)
     out = m.sh("uname -m; cat /proc/1/comm; ls -l /proc/1/exe")
@@ -138,44 +144,105 @@ def usb(m):
     check("l'init réactive le port et le shell USB revient", "RETOUR-42 /dev/ttyGS0" in out, out + m.tail())
 
 
-def screen(m):
-    time.sleep(1)
-    color = m.screenshot()
-    # Points de la grille de 64 du symbole : 6 pixels par unité, coin en (168, 588).
-    for name, x, y, expected in (("rectangle", 20, 45, "eef2f4"), ("pastille", 39, 19, "ff6b2c"),
-                                 ("découpe", 39, 34, "14171a"), ("fond", 60, 60, "14171a")):
-        seen = color(168 + x * 6, 588 + y * 6)
-        check(f"logo à l'écran : {name}", seen == expected, seen + m.tail())
+def unit(x, y):
+    """Convertit des unités logiques de l'interface en pixels."""
+    return round(x * 2), round(y * 2)
 
-    m.swipe(0, (100, 200), (600, 200))
-    m.swipe(1, (100, 1400), (600, 1500))
+
+TILES = {"Horloge": (95, 264), "Bloc-notes": (265, 264), "Snake": (95, 388), "Dessin": (265, 388),
+         "Terminal": (95, 512), "Journal": (265, 512), "Réglages": (95, 636)}
+BACK = (28, 60)
+
+
+def tap(m, x, y):
+    m.swipe(0, unit(x, y))
+
+
+def open_app(m, name):
+    tap(m, *TILES[name])
+    m.expect(f"interface: ouvre {name}".encode())
+
+
+def type_text(m, text):
+    """Tape des lettres, des espaces et Entrée sur le clavier de l'écran."""
+    for c in text:
+        for row, keys in enumerate(("azertyuiop", "qsdfghjklm", "wxcvbn")):
+            if c in keys:
+                x = (72 + 36 * keys.index(c)) if row == 2 else (19.8 + 35.6 * keys.index(c))
+                tap(m, x, 592 + 52 * row)
+        if c in " \n":
+            tap(m, {" ": 170, "\n": 322}[c], 748)
+        time.sleep(0.05)
+
+
+def screen(m):
+    time.sleep(3)  # le logo cède la place à l'accueil
+    color = m.screenshot()
+    seen = color(*unit(100, 480)), color(*unit(5, 480))
+    check("accueil : les tuiles sont affichées", seen == ("1e2327", "14171a"), seen + (m.tail(),))
+
+    open_app(m, "Dessin")
+    m.swipe(0, unit(50, 200), unit(300, 200))
+    m.swipe(1, unit(50, 400), unit(300, 450))
     time.sleep(1)
     color = m.screenshot()
-    seen = color(350, 200), color(350, 1450), color(350, 300)
+    seen = color(*unit(175, 200)), color(*unit(175, 425)), color(*unit(175, 250))
     check("chaque doigt laisse un trait continu de sa couleur", seen == ("ff6b2c", "5cc8de", "14171a"), seen)
 
     m.press("power")
-    m.expect(b"init: ecran eteint")
+    m.expect(b"interface: ecran eteint")
     m.press("power")
-    m.expect(b"init: ecran rallume")
+    m.expect(b"interface: ecran rallume")
     time.sleep(1)
-    check("Power éteint, puis rallume sur le logo", m.screenshot()(350, 200) == "14171a")
+    check("Power éteint puis rallume l'écran, sans rien perdre", m.screenshot()(*unit(175, 200)) == "ff6b2c")
     m.press("volumeup")
-    m.expect(b"init: luminosite")
+    m.expect(b"interface: luminosite")
     check("le bouton de volume règle la luminosité", True)
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+
+    open_app(m, "Terminal")
+    time.sleep(1)
+    type_text(m, "touch essai\n")
+    time.sleep(1)
+    m.send(b"\n")
+    m.expect(PROMPT)
+    out = m.sh("ls -l /essai; ps -o pid,ppid,tty,comm | grep sh")
+    check("une commande tapée au clavier tactile s'exécute", out.startswith("-rw"), out)
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+    time.sleep(1)
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 468)) == "ff6b2c")
+    open_app(m, "Terminal")
+    type_text(m, "exit\n")
+    m.expect(b"interface: accueil")
+    check("exit ramène à l'accueil", True)
+    open_app(m, "Journal")
+    time.sleep(1)
+    m.screenshot()
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+
+    m.send(b"killall interface\n")
+    m.expect(b"init: interface terminee, relance")
+    m.expect(b"interface: ecran :")
+    time.sleep(2)
+    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(100, 480)) == "1e2327")
+    m.send(b"\n")
+    m.expect(PROMPT)
 
 
 def with_devtmpfs():
     m = Machine()
     common(m)
     check("le shell a un terminal de contrôle", "can't access tty" not in m.log.decode(errors="replace"))
-    pid = m.sh("echo $$").strip()
+    pid = shell_pid(m)
 
     m.send(b"sleep 1000\n")
     time.sleep(1)
     m.send(b"\x03")
     m.expect(PROMPT)
-    check("Ctrl+C arrête la commande, pas le shell", m.sh("echo $$").strip() == pid)
+    check("Ctrl+C arrête la commande, pas le shell", shell_pid(m) == pid)
 
     # Chaque sous-shell meurt avant son "sleep", qui devient orphelin.
     m.sh("for i in 1 2 3 4 5; do (sleep 1 &) ; done; sleep 3")
@@ -185,7 +252,7 @@ def with_devtmpfs():
     m.send(b"exit\n")
     m.expect(b"shell termine sur Console, relance")
     m.expect(PROMPT)
-    check("shell relancé après exit", m.sh("echo $$").strip() != pid)
+    check("shell relancé après exit", shell_pid(m) != pid)
     m.send(b"kill -9 $$\n")
     m.expect(b"shell termine sur Console, relance")
     m.expect(PROMPT)
@@ -194,10 +261,13 @@ def with_devtmpfs():
     screen(m)
     usb(m)
 
-    m.press("power", hold=2500)
-    m.expect(b"init: appui long sur Power")
+    m.press("power", hold=2000)
+    m.expect(b"interface: appui long sur Power")
+    time.sleep(1)
+    tap(m, 265, 740)  # « Éteindre », dans la demande de confirmation
+    m.expect(b"interface: arret demande : PowerOff")
     m.finish(b"reboot: Power down")
-    check("un appui long sur Power éteint la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+    check("un appui long sur Power propose d'éteindre, puis éteint", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
 def without_devtmpfs():
@@ -207,14 +277,189 @@ def without_devtmpfs():
     out = m.sh("mount")
     check("/dev est un tmpfs rempli par l'init", "tmpfs on /dev type tmpfs" in out and "devtmpfs on" not in out, out)
     usb(m)
-    m.swipe(0, (360, 200), (360, 300))
-    m.expect(b"init: premier toucher")
+    open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    m.send(b"reboot\n")
-    m.finish(b"reboot: Restarting system")
-    check("reboot redémarre la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+    tap(m, 180, 610)  # « Installer une version »
+    time.sleep(1)
+    tap(m, 265, 740)
+    m.expect(b"interface: arret demande : Fastboot")
+    m.finish(b"reboot: Restarting system with command 'bootloader'")
+    check("les réglages redémarrent vers fastboot", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs}
+def set_magic(disk, magic):
+    """Cache ou rétablit la signature ext4 du disque."""
+    with open(disk, "r+b") as image:
+        image.seek(1024 + 0x38)
+        image.write(magic)
+
+
+def storage():
+    print("--- stockage et batterie", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        os.truncate(disk, 23 << 29)  # 11,5 Gio, comme userdata sur le Wiko
+        # Un dossier prend la place du journal, pour le faire échouer.
+        subprocess.run(["debugfs", "-w", "-R", "mkdir journal.txt", disk], check=True, capture_output=True)
+        set_magic(disk, b"\0\0")
+        m = Machine(disk=disk)
+        m.expect(b"init: stockage : aucune partition RUSTINE")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        m.send(b"printf '\\123\\357' | dd of=/dev/vda bs=1 seek=1080 conv=notrunc\n")
+        m.expect(b"init: stockage : vda dans /data")
+        check("une partition tardive est ouverte", True)
+        m.expect(b"init: stockage agrandi a toute la partition")
+        m.expect(b"init: journal : Is a directory")
+        m.send(b"\n")  # l'invite a pu s'afficher avant ce message
+        m.expect(PROMPT)
+        out = m.sh("df -m /data")
+        check("/data occupe toute la partition", int(out.split("/data")[0].split()[-4]) > 11300, out)
+        m.sh("rm -r /data/journal.txt")  # il est rouvert un peu plus tard, voir la suite
+        m.sh("echo bonjour > /data/essai")
+        # Le service dure, ou meurt tout de suite si /tmp/vite existe.
+        m.sh("mkdir /data/services; echo 'echo debut; [ -f /tmp/vite ] || exec sleep 1000' > /data/services/test")
+        m.send(b"chmod +x /data/services/test\n")
+        m.expect(b"init: service test lance")
+        out = m.sh("sleep 1; ps")
+        check("service lancé dès que son fichier est exécutable", "sleep 1000" in out, out)
+        m.send(b"touch /tmp/vite; killall sleep\n")
+        m.expect(b"init: service test termine")
+        m.expect(b"init: service test lance")
+        m.expect(b"relance dans 2 s")
+        m.send(b"rm /tmp/vite\n")
+        m.expect(b"init: service test lance")
+        check("service lancé, puis relancé de moins en moins vite", True)
+        out = m.sh("sleep 1; cat /data/services-sortie/test.txt")
+        check("sortie du service gardée", "debut" in out, out)
+        m.send(b"echo 3350000 > /sys/module/test_power/parameters/battery_voltage\n")
+        m.expect(b"init: batterie vide, arret")
+        m.finish(b"reboot: Power down")
+        check("batterie vide : arrêt automatique", True)
+        state = subprocess.run(["e2fsck", "-fn", disk], capture_output=True, text=True)
+        check("/data démonté proprement", state.returncode == 0 and "recovering" not in state.stdout,
+              state.stdout + state.stderr)
+
+        m = Machine(disk=disk)
+        m.expect(b"init: stockage : vda dans /data")
+        m.send(b"\n")  # l'invite a pu s'afficher avant ce message
+        m.expect(PROMPT)
+        time.sleep(2)
+        out = m.sh("cat /data/essai /data/journal.txt")
+        check("fichiers et journal gardés entre deux démarrages", "bonjour" in out
+              and out.count("--- demarrage ---") == 2 and "batterie vide, arret" in out, out)
+        out = m.sh("sleep 3; ps")
+        check("service lancé au démarrage suivant", "sleep 1000" in out, out)
+        m.send(b"rm /data/services/test\n")
+        m.expect(b"init: service test arrete")
+        out = m.sh("sleep 1; ps")
+        check("service supprimé : ses programmes s'arrêtent", "sleep 1000" not in out, out)
+        m.sh("echo 'trap : TERM; while :; do sleep 1; done' > /data/services/sourd")
+        m.send(b"chmod +x /data/services/sourd\n")
+        m.expect(b"init: service sourd lance")
+        time.sleep(1)
+        m.send(b"rm /data/services/sourd\n")
+        m.expect(b"init: service sourd force a s'arreter")
+        out = m.sh("sleep 2; ps")
+        check("un service qui ignore la demande est arrêté de force", "services/sourd" not in out, out)
+        m.send(b"reboot\n")
+        m.finish(b"reboot: Restarting system")
+        check("reboot redémarre la machine", True)
+        # Le journal, affiché plus haut, garde le message du premier démarrage, sans « init: ».
+        check("/data n'est agrandi qu'une fois", "init: stockage agrandi" not in m.log.decode(errors="replace"))
+
+
+def user_of(m, program):
+    """Utilisateur d'un programme qui tourne, ou None."""
+    found = re.search(rf"^\s*(\d+)\s+{re.escape(program)}", m.sh("ps -o user,args"), re.M)
+    return found and int(found[1])
+
+
+def apps():
+    print("--- applis", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk, package = os.path.join(folder, "data.img"), os.path.join(folder, "snake.rustine")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "snake", package], check=True)
+        # Le même programme, sous un autre nom : une appli ajoutée par l'utilisateur.
+        with open(package, "rb") as archive:
+            added = archive.read().replace(b'id = "snake"\nnom = "Snake"', b'id = "essai"\nnom = "Essai"', 1)
+        for name, data in (("essai", added), ("casse", added[:5000])):
+            with open(os.path.join(folder, name), "wb") as archive:
+                archive.write(data)
+        commands = ["mkdir applis", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse"))]
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli essai installee")
+        check("un paquet posé dans /data/applis est installé", True)
+        time.sleep(2)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("ls /data/applis")
+        check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
+        time.sleep(3)
+        tap(m, 265, 636)  # la huitième tuile
+        m.expect(b"interface: ouvre Essai")
+        time.sleep(1)
+        check("l'appli ajoutée s'ouvre", user_of(m, "/data/applis/essai/appli"), m.sh("ps -o user,args"))
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+
+        open_app(m, "Horloge")
+        time.sleep(1)
+        user = user_of(m, "/applis/horloge/appli")
+        check("chaque appli a son utilisateur, jamais root", user and user >= 10000
+              and user != user_of(m, "/data/applis/essai/appli"), user)
+        tap(m, 180, 750)  # « Minuteur »
+        time.sleep(1)
+        tap(m, 180, 676)  # « Démarrer »
+        time.sleep(1)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        time.sleep(1)
+        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 220)) == "ff6b2c")
+
+        open_app(m, "Bloc-notes")
+        time.sleep(1)
+        tap(m, 180, 740)  # « Nouvelle note »
+        time.sleep(1)
+        type_text(m, "bonjour a tous")
+        time.sleep(1)
+        m.screenshot()
+        tap(m, *BACK)  # la note
+        time.sleep(1)
+        tap(m, *BACK)  # la liste
+        m.expect(b"interface: accueil")
+        out = m.sh("cd /data/donnees; ls -ld bloc-notes; cat bloc-notes/note-1; cd /")
+        check("une note tapée est gardée dans un dossier privé", "drwx------" in out
+              and "bonjour a tous" in out.lower(), out)
+
+        open_app(m, "Snake")
+        time.sleep(1)
+        tap(m, 180, 740)  # « Jouer »
+        time.sleep(1)
+        m.send(b"killall -9 appli\n")
+        m.expect(b"interface: accueil")
+        check("une appli qui plante ramène à l'accueil", True)
+        open_app(m, "Snake")
+        time.sleep(1)
+        m.send(b"killall -STOP appli\n")
+        time.sleep(1)
+        tap(m, *BACK)
+        m.expect(b"interface: snake ne repond plus")
+        check("une appli bloquée est arrêtée", True)
+        m.send(b"rm -r /data/applis/essai\n")
+        m.expect(PROMPT)
+        time.sleep(4)
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(265, 600)) == "14171a")
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

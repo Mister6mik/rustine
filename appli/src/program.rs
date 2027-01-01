@@ -1,0 +1,205 @@
+//! Fait tourner une appli : reçoit les touchers, dessine et envoie l'image.
+
+use std::{
+    env,
+    fs::File,
+    io,
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::fs::FileExt,
+    },
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use nix::{
+    errno::Errno,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+};
+
+pub use crate::protocol::{Action, Header, Sign};
+use crate::{
+    canvas::Canvas,
+    protocol::{FromApp, SIZE, ToApp, post, receive},
+    theme,
+    widgets::Touch,
+};
+
+/// Ce qui arrive à une appli, en dehors des touchers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Elle est affichée.
+    Show,
+    /// Elle est cachée, ou l'écran s'éteint : enregistrer, et mettre en pause.
+    Hide,
+    /// Flèche retour, seulement si l'en-tête la demande.
+    Back,
+    /// Action de l'en-tête.
+    Action,
+}
+
+/// Une appli. Les positions commencent sous l'en-tête.
+pub trait Program {
+    /// En-tête voulu. Il est relu après chaque événement.
+    fn header(&self) -> Header;
+
+    /// Dessine ce qui a changé, ou tout si `full`. La toile est alors déjà effacée.
+    fn draw(&mut self, canvas: &mut Canvas, full: bool);
+
+    /// Un doigt se pose, bouge ou se lève.
+    fn touch(&mut self, touch: Touch, system: &mut System) {
+        let _ = (touch, system);
+    }
+
+    /// Un événement du téléphone.
+    fn event(&mut self, event: Event, system: &mut System) {
+        let _ = (event, system);
+    }
+
+    /// Moment où `tick` doit être appelé, même si l'appli est cachée.
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Appelé après chaque attente, parfois avant `deadline`.
+    fn tick(&mut self, system: &mut System) {
+        let _ = system;
+    }
+
+    /// Vrai si l'appli travaille même cachée : sa tuile porte alors une pastille.
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+/// Ce qu'une appli peut demander au téléphone.
+#[derive(Debug, Default)]
+pub struct System {
+    requests: Vec<FromApp>,
+}
+
+impl System {
+    /// Fait vibrer le téléphone, une seconde au plus.
+    pub fn vibrate(&mut self, milliseconds: u16) {
+        self.requests.push(FromApp::Vibrate(milliseconds));
+    }
+
+    /// Passe au premier plan, et rallume l'écran.
+    pub fn come_forward(&mut self) {
+        self.requests.push(FromApp::Forward);
+    }
+
+    /// Ramène à l'accueil.
+    pub fn go_home(&mut self) {
+        self.requests.push(FromApp::Home);
+    }
+}
+
+/// Fait tourner l'appli jusqu'à ce que l'interface la ferme.
+pub fn run(program: impl Program) -> ExitCode {
+    let size = env::var(SIZE).ok();
+    let size = size.as_deref().and_then(|size| {
+        let (width, height) = size.split_once('x')?;
+        Some((width.parse().ok()?, height.parse().ok()?))
+    });
+    let Some(size) = size else {
+        eprintln!("Cette appli se lance depuis l'accueil de Rustine.");
+        return ExitCode::FAILURE;
+    };
+    match serve(program, size) {
+        // L'interface a fermé la prise : c'est la fin normale.
+        Err(e) if e.kind() != io::ErrorKind::UnexpectedEof => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Result<()> {
+    let input = io::stdin();
+    let socket = input.as_fd();
+    let image = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let mut canvas = Canvas::new(width, height).map_err(io::Error::other)?;
+    let mut system = System::default();
+    let (mut visible, mut full, mut waiting) = (false, false, false);
+    let mut header = None;
+    let mut busy = false;
+    loop {
+        wait(socket, program.deadline())?;
+        while let Some(message) = receive(socket)? {
+            match message {
+                ToApp::Show => {
+                    (visible, full) = (true, true);
+                    program.event(Event::Show, &mut system);
+                }
+                ToApp::Hide => {
+                    visible = false;
+                    program.event(Event::Hide, &mut system);
+                    system.requests.push(FromApp::Hidden);
+                }
+                ToApp::Shown => waiting = false,
+                ToApp::Back => program.event(Event::Back, &mut system),
+                ToApp::Action => program.event(Event::Action, &mut system),
+                ToApp::Touch(touch) => program.touch(touch, &mut system),
+            }
+        }
+        program.tick(&mut system);
+
+        let wanted = program.header();
+        if header.as_ref() != Some(&wanted) {
+            post(socket, &FromApp::Header(wanted.clone()))?;
+            header = Some(wanted);
+        }
+        if busy != program.is_busy() {
+            busy = !busy;
+            post(socket, &FromApp::Busy(busy))?;
+        }
+        for request in system.requests.drain(..) {
+            post(socket, &request)?;
+        }
+        if visible && !waiting {
+            if std::mem::take(&mut full) {
+                canvas.clear(theme::BACKGROUND);
+                program.draw(&mut canvas, true);
+            } else {
+                program.draw(&mut canvas, false);
+            }
+            waiting = send_image(&mut canvas, &image, socket, width)?;
+        }
+    }
+}
+
+/// Écrit les lignes changées. Renvoie `false` s'il n'y en avait pas.
+fn send_image(
+    canvas: &mut Canvas,
+    image: &File,
+    socket: BorrowedFd<'_>,
+    width: usize,
+) -> io::Result<bool> {
+    let (rows, pixels) = canvas.take_pixels();
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let number = |n: usize| u32::try_from(n).map_err(io::Error::other);
+    let offset = u64::try_from(rows.start * width * 3).map_err(io::Error::other)?;
+    image.write_all_at(pixels.as_flattened(), offset)?;
+    post(
+        socket,
+        &FromApp::Frame(number(rows.start)?..number(rows.end)?),
+    )?;
+    Ok(true)
+}
+
+/// Attend un message, ou le moment prévu.
+fn wait(socket: BorrowedFd<'_>, deadline: Option<Instant>) -> io::Result<()> {
+    let timeout = deadline.map_or(PollTimeout::NONE, |deadline| {
+        // Arrondi au-dessus, sinon la dernière milliseconde tournerait à vide.
+        let left = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX)
+    });
+    match poll(&mut [PollFd::new(socket, PollFlags::POLLIN)], timeout) {
+        Ok(_) | Err(Errno::EINTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
