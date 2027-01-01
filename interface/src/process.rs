@@ -1,0 +1,115 @@
+//! Un programme dans un pseudo-terminal.
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Command, Stdio},
+};
+
+use nix::{
+    fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
+    libc::STDIN_FILENO,
+    pty::{Winsize, openpty},
+    unistd::setsid,
+};
+
+use crate::log::log;
+
+nix::ioctl_write_int_bad!(
+    /// Fait du terminal le terminal de contrôle de la session (pour Ctrl+C).
+    set_controlling_tty,
+    nix::libc::TIOCSCTTY
+);
+
+/// Un programme lancé, et notre côté de son terminal.
+#[derive(Debug)]
+pub struct Process {
+    child: Child,
+    terminal: File,
+}
+
+impl Process {
+    /// Lance `/bin/sh` avec ces arguments dans un terminal de cette taille.
+    pub fn shell(arguments: &[&str], rows: usize, columns: usize) -> io::Result<Self> {
+        let size = |n: usize| u16::try_from(n).map_err(io::Error::other);
+        let window = Winsize {
+            ws_row: size(rows)?,
+            ws_col: size(columns)?,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = openpty(&window, None)?;
+        // Sans CLOEXEC, le programme garderait notre côté ouvert et ne verrait jamais
+        // l'interface disparaître. Lire et écrire ne doivent jamais bloquer l'interface.
+        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+        fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+        let slave = File::from(pty.slave);
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(arguments)
+            .env_clear()
+            .env("PATH", "/bin:/sbin:/usr/bin:/usr/sbin")
+            .env("HOME", "/root")
+            .env("TERM", "linux")
+            .current_dir("/")
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
+        // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
+        // permises. La closure ne fait que setsid(2) et ioctl(2), et convertir un errno en
+        // io::Error n'alloue pas. Elle ne capture rien, et le descripteur 0 est le
+        // terminal, que `Command` installe avant de l'appeler.
+        unsafe {
+            command.pre_exec(|| {
+                setsid()?;
+                set_controlling_tty(STDIN_FILENO, 0)?;
+                Ok(())
+            });
+        }
+        let child = command.spawn()?;
+        Ok(Self {
+            child,
+            terminal: File::from(pty.master),
+        })
+    }
+
+    pub fn descriptor(&self) -> BorrowedFd<'_> {
+        self.terminal.as_fd()
+    }
+
+    /// Lit la sortie disponible. `Ok(None)` s'il n'y a rien, une erreur si c'est fini.
+    pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+        loop {
+            return match self.terminal.read(buffer) {
+                Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(length) => Ok(Some(length)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => Err(e),
+            };
+        }
+    }
+
+    /// Envoie des touches. Elles sont perdues si le programme ne lit plus rien.
+    pub fn write(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Err(e) = self.terminal.write_all(bytes) {
+            log(&format!("touches perdues : {e}"));
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Fermer le terminal envoie ensuite SIGHUP aux programmes encore au premier plan.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

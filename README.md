@@ -2,7 +2,7 @@
 
 Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premier programme (`/init`, PID 1) est écrit en Rust.
 
-**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), et donne un shell par USB. Le reste est testé dans QEMU (ARM 32 bits).**
+**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), avec un shell par USB, du stockage et le tactile. L'interface n'est testée que dans QEMU (ARM 32 bits) pour l'instant.**
 
 ## Compiler
 
@@ -12,7 +12,7 @@ Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne 
 sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev
 qemu/build-kernel.sh          # environ 2 min sur 4 cœurs
 qemu/build-busybox.sh         # demande les sources apt (deb-src)
-sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init
+sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init et l'interface
 ```
 
 Le résultat va dans `qemu/out/`.
@@ -42,9 +42,7 @@ Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur *
 |---|---|
 | `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
 | `alive.rs` | signe de vie au démarrage : vibration et clignotement de l'écran |
-| `screen.rs` | dessine sur `/dev/fb0` : le logo et des disques de couleur |
-| `input.rs` | lit le tactile et les boutons dans `/dev/input` |
-| `ui.rs` | première interface : dessin au doigt, luminosité, bouton Power |
+| `interface.rs` | lance l'interface et la relance si elle plante |
 | `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
 | `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
@@ -54,7 +52,31 @@ Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur *
 | `storage.rs` | monte `/data` et y tient le journal |
 | `power.rs` | `poweroff` et `reboot` propres |
 
-Sur le téléphone, chaque doigt dessine un trait. Les boutons de volume règlent la luminosité. Power éteint l'écran puis le rallume sur le logo, et un appui de 1,5 seconde arrête le téléphone.
+## L'interface
+
+Un second programme, `/sbin/interface`, dessine l'écran d'accueil et les applis. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
+
+- **Dessin** : chaque doigt laisse un trait de sa couleur.
+- **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
+- **Journal** : le journal de l'init, en direct.
+- **Réglages** : batterie, place occupée, luminosité.
+
+Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+
+| Fichier de `interface/src` | Rôle |
+|---|---|
+| `main.rs` | boucle principale et liste des applis |
+| `ui.rs` | passe d'un écran à l'autre, dessine la barre d'état et l'en-tête |
+| `app.rs` | ce qu'une appli doit fournir |
+| `home.rs`, `dialog.rs`, `settings.rs`, `drawing.rs`, `terminal.rs` | les écrans |
+| `grid.rs`, `keyboard.rs`, `process.rs` | émulateur de terminal, clavier, programme dans un pseudo-terminal |
+| `canvas.rs`, `text.rs`, `icons.rs`, `theme.rs`, `widgets.rs` | dessin des formes, du texte et des icônes |
+| `display.rs`, `input.rs` | `/dev/fb0`, tactile et boutons |
+| `phone.rs`, `clock.rs` | batterie, USB, luminosité, heure de Paris |
+
+Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test -p interface` y enregistre des images PPM.
+
+## Fichiers et services
 
 Rustine garde ses fichiers dans `/data` si une partition ext4 nommée `RUSTINE` existe. Aucune autre partition n'est montée. Le journal de l'init est dans `/data/journal.txt`.
 
@@ -79,4 +101,4 @@ Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le rempliss
 
 ## Licence
 
-Le code de ce dépôt est sous licence [MIT](LICENSE). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).
+Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `interface/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](interface/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).

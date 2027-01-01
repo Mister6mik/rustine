@@ -161,8 +161,8 @@ impl Services {
     }
 }
 
-/// Attente avant de relancer un service qui a tenu `lasted`.
-fn next_delay(previous: Duration, lasted: Duration) -> Duration {
+/// Attente avant de relancer un programme qui a tenu `lasted`.
+pub fn next_delay(previous: Duration, lasted: Duration) -> Duration {
     let shortest = Duration::from_secs(1);
     if lasted >= HEALTHY {
         shortest

@@ -14,7 +14,7 @@ use std::{
 
 use nix::libc::{O_NONBLOCK, c_ulong};
 
-use crate::{devices, log::log};
+use crate::log::log;
 
 /// Nombre de doigts suivis. Le contrôleur du Wiko en gère 10.
 pub const FINGERS: usize = 10;
@@ -257,11 +257,11 @@ impl Inputs {
         if fresh.is_empty() {
             return;
         }
-        // Sans devtmpfs, personne d'autre ne crée le fichier d'un périphérique tardif.
-        devices::populate();
         for name in fresh {
             match open(&name) {
                 Ok(source) => self.sources.push(source),
+                // Sans devtmpfs, l'init crée le fichier un peu plus tard : on réessaiera.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) if !self.failed.contains(&name) => {
                     log(&format!("entree {name} : {e}"));
                     self.failed.push(name);

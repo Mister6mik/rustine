@@ -1,0 +1,383 @@
+//! Toile : les cinq primitives du design system, dessinées dans une image en mémoire.
+//!
+//! Les positions sont en unités logiques : l'écran du Wiko en fait 360 par 780, et une
+//! unité y vaut 2 pixels.
+
+// Les conversions entre positions et pixels sont partout ici. `as` sature sur un
+// flottant trop grand ou invalide, et chaque accès à l'image est vérifié ensuite.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use std::ops::Range;
+
+use crate::{
+    text::{Fonts, Style},
+    theme::Rgb,
+};
+
+/// Largeur de l'écran en unités logiques.
+pub const WIDTH: f32 = 360.0;
+
+/// Un point, en unités logiques.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Raccourci pour écrire un point.
+pub const fn at(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+/// Un rectangle, en unités logiques.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(self, point: Point) -> bool {
+        (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
+    }
+
+    /// Rétrécit de `margin` de chaque côté (agrandit si négatif).
+    pub fn inset(self, margin: f32) -> Self {
+        Self::new(
+            self.x + margin,
+            self.y + margin,
+            self.w - 2.0 * margin,
+            self.h - 2.0 * margin,
+        )
+    }
+
+    pub fn center(self) -> Point {
+        at(self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
+
+/// L'image en cours de dessin.
+pub struct Canvas {
+    width: usize,
+    height: usize,
+    /// Pixels par unité logique.
+    scale: f32,
+    pixels: Vec<Rgb>,
+    /// Lignes où il est permis de dessiner.
+    clip: Range<usize>,
+    /// Lignes modifiées depuis le dernier envoi à l'écran.
+    dirty: Range<usize>,
+    fonts: Fonts,
+}
+
+impl Canvas {
+    pub fn new(width: usize, height: usize) -> Result<Self, &'static str> {
+        Ok(Self {
+            width,
+            height,
+            scale: width as f32 / WIDTH,
+            pixels: vec![[0; 3]; width * height],
+            clip: 0..height,
+            dirty: 0..height,
+            fonts: Fonts::load()?,
+        })
+    }
+
+    /// Hauteur de l'écran en unités logiques.
+    pub fn height(&self) -> f32 {
+        self.height as f32 / self.scale
+    }
+
+    /// Lignes de l'image, et l'intervalle de celles qui ont changé depuis le dernier appel.
+    pub fn take_changes(&mut self) -> (Range<usize>, impl Iterator<Item = &[Rgb]>) {
+        let rows = std::mem::take(&mut self.dirty);
+        let lines = self
+            .pixels
+            .chunks_exact(self.width)
+            .skip(rows.start)
+            .take(rows.len());
+        (rows, lines)
+    }
+
+    /// Dessine en ne touchant qu'à la bande horizontale `top..bottom`.
+    pub fn clipped(&mut self, top: f32, bottom: f32, draw: impl FnOnce(&mut Self)) {
+        let rows = (top * self.scale) as usize..((bottom * self.scale) as usize).min(self.height);
+        let previous = std::mem::replace(&mut self.clip, rows);
+        draw(self);
+        self.clip = previous;
+    }
+
+    /// Couvre tout l'écran d'une couleur.
+    pub fn clear(&mut self, color: Rgb) {
+        let height = self.height();
+        self.fill(Rect::new(0.0, 0.0, WIDTH, height), color);
+    }
+
+    /// Aplat.
+    pub fn fill(&mut self, rect: Rect, color: Rgb) {
+        let (columns, rows) = self.bounds(rect);
+        self.touch(&rows);
+        for row in rows {
+            if let Some(line) = self.span(row, columns.clone()) {
+                line.fill(color);
+            }
+        }
+    }
+
+    /// Rectangle arrondi.
+    pub fn rounded(&mut self, rect: Rect, radius: f32, color: Rgb) {
+        // Le milieu est un simple aplat : seules les bandes des coins sont calculées.
+        self.fill(
+            Rect::new(rect.x, rect.y + radius, rect.w, rect.h - 2.0 * radius),
+            color,
+        );
+        let (center, half) = (
+            rect.center(),
+            (rect.w / 2.0 - radius, rect.h / 2.0 - radius),
+        );
+        for y in [rect.y, rect.y + rect.h - radius] {
+            self.cover(Rect::new(rect.x, y, rect.w, radius), color, |p| {
+                let dx = ((p.x - center.x).abs() - half.0).max(0.0);
+                let dy = ((p.y - center.y).abs() - half.1).max(0.0);
+                dx.hypot(dy) - radius
+            });
+        }
+    }
+
+    /// Disque.
+    pub fn disc(&mut self, center: Point, radius: f32, color: Rgb) {
+        let side = 2.0 * radius;
+        let bounds = Rect::new(center.x - radius, center.y - radius, side, side);
+        self.cover(bounds.inset(-1.0), color, |p| {
+            (p.x - center.x).hypot(p.y - center.y) - radius
+        });
+    }
+
+    /// Ligne brisée à bouts ronds.
+    pub fn stroke(&mut self, points: &[Point], width: f32, color: Rgb) {
+        let Some(first) = points.first() else {
+            return;
+        };
+        let (mut low, mut high) = (*first, *first);
+        for p in points {
+            low = at(low.x.min(p.x), low.y.min(p.y));
+            high = at(high.x.max(p.x), high.y.max(p.y));
+        }
+        let bounds = Rect::new(low.x, low.y, high.x - low.x, high.y - low.y);
+        self.cover(bounds.inset(-width / 2.0 - 1.0), color, |p| {
+            let nearest = points.iter().zip(points.iter().skip(1));
+            nearest
+                .map(|(a, b)| distance(p, *a, *b))
+                .fold(f32::MAX, f32::min)
+                - width / 2.0
+        });
+    }
+
+    /// Texte, dont `origin` est le coin haut gauche de la ligne. Renvoie sa largeur.
+    pub fn text(&mut self, origin: Point, style: Style, color: Rgb, text: &str) -> f32 {
+        let px = style.size * self.scale;
+        let baseline = (origin.y * self.scale + self.fonts.baseline(style, self.scale)).round();
+        let mut pen = origin.x * self.scale;
+        for c in text.chars() {
+            let (advance, left, top, width) = {
+                let glyph = self.fonts.glyph(style.face, c, px);
+                (glyph.advance, glyph.left, glyph.top, glyph.width)
+            };
+            let (x, y) = (pen.round() + left, baseline - top);
+            self.glyph((x, y), (style, c, px), width, color);
+            pen += advance + style.spacing * px;
+        }
+        pen / self.scale - origin.x
+    }
+
+    /// Largeur d'un texte sans le dessiner.
+    pub fn measure(&mut self, style: Style, text: &str) -> f32 {
+        let px = style.size * self.scale;
+        let advance = |c| self.fonts.glyph(style.face, c, px).advance + style.spacing * px;
+        text.chars().map(advance).sum::<f32>() / self.scale
+    }
+
+    /// Texte centré dans un rectangle, pour les libellés de boutons et de touches.
+    pub fn centered(&mut self, rect: Rect, style: Style, color: Rgb, text: &str) {
+        let width = self.measure(style, text);
+        let center = rect.center();
+        let origin = at(center.x - width / 2.0, center.y - style.line / 2.0);
+        self.text(origin, style, color, text);
+    }
+
+    /// Pose une lettre déjà calculée, dont le coin haut gauche est en pixels.
+    fn glyph(
+        &mut self,
+        (x, y): (f32, f32),
+        (style, c, px): (Style, char, f32),
+        width: usize,
+        color: Rgb,
+    ) {
+        if width == 0 {
+            return;
+        }
+        let image = &self.fonts.glyph(style.face, c, px).image;
+        let rows = y.max(0.0) as usize..(y + (image.len() / width) as f32).max(0.0) as usize;
+        for (row, line) in (y as i64..).zip(image.chunks_exact(width)) {
+            let Some(row) = usize::try_from(row).ok().filter(|r| self.clip.contains(r)) else {
+                continue;
+            };
+            let Some(pixels) = self.pixels.chunks_exact_mut(self.width).nth(row) else {
+                continue;
+            };
+            for (column, coverage) in (x as i64..).zip(line) {
+                let pixel = usize::try_from(column).ok().and_then(|c| pixels.get_mut(c));
+                if let Some(pixel) = pixel {
+                    *pixel = mix(*pixel, color, *coverage);
+                }
+            }
+        }
+        self.touch(&rows);
+    }
+
+    /// Remplit une forme décrite par la distance à son bord (négative à l'intérieur).
+    fn cover(&mut self, bounds: Rect, color: Rgb, distance: impl Fn(Point) -> f32) {
+        let (columns, rows) = self.bounds(bounds);
+        let scale = self.scale;
+        self.touch(&rows);
+        for row in rows {
+            let y = (row as f32 + 0.5) / scale;
+            let Some(line) = self.span(row, columns.clone()) else {
+                continue;
+            };
+            for (column, pixel) in columns.clone().zip(line) {
+                let distance = distance(at((column as f32 + 0.5) / scale, y)) * scale;
+                let coverage = (0.5 - distance).clamp(0.0, 1.0);
+                *pixel = mix(*pixel, color, (coverage * 255.0) as u8);
+            }
+        }
+    }
+
+    /// Colonnes et lignes de pixels couvertes, limitées à la zone permise.
+    fn bounds(&self, rect: Rect) -> (Range<usize>, Range<usize>) {
+        let pixel = |value: f32| (value * self.scale).round() as usize;
+        let columns = pixel(rect.x).min(self.width)..pixel(rect.x + rect.w).min(self.width);
+        let rows = pixel(rect.y).clamp(self.clip.start, self.clip.end)
+            ..pixel(rect.y + rect.h).clamp(self.clip.start, self.clip.end);
+        (columns, rows)
+    }
+
+    fn span(&mut self, row: usize, columns: Range<usize>) -> Option<&mut [Rgb]> {
+        let start = row * self.width;
+        self.pixels
+            .get_mut(start..start + self.width)?
+            .get_mut(columns)
+    }
+
+    fn touch(&mut self, rows: &Range<usize>) {
+        if rows.is_empty() {
+            return;
+        }
+        let rows = rows.start..rows.end.min(self.height);
+        self.dirty = if self.dirty.is_empty() {
+            rows
+        } else {
+            self.dirty.start.min(rows.start)..self.dirty.end.max(rows.end)
+        };
+    }
+
+    #[cfg(test)]
+    pub fn pixel(&self, x: f32, y: f32) -> Option<Rgb> {
+        let (x, y) = ((x * self.scale) as usize, (y * self.scale) as usize);
+        self.pixels.get(y * self.width + x).copied()
+    }
+
+    /// Enregistre l'image au format PPM, pour la regarder sur un ordinateur.
+    #[cfg(test)]
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut data = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
+        data.extend(self.pixels.iter().flatten());
+        std::fs::write(path, data)
+    }
+}
+
+/// Distance d'un point au segment `a`-`b`.
+fn distance(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length = dx * dx + dy * dy;
+    let along = if length > 0.0 {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.x - a.x - along * dx).hypot(p.y - a.y - along * dy)
+}
+
+/// Mélange deux couleurs, pour adoucir les bords.
+fn mix(under: Rgb, over: Rgb, coverage: u8) -> Rgb {
+    match coverage {
+        0 => under,
+        255 => over,
+        coverage => {
+            let (over_part, under_part) = (u32::from(coverage), 255 - u32::from(coverage));
+            let [r, g, b] = under;
+            let [or, og, ob] = over;
+            let channel = |under: u8, over: u8| {
+                ((u32::from(under) * under_part + u32::from(over) * over_part) / 255) as u8
+            };
+            [channel(r, or), channel(g, og), channel(b, ob)]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{text, theme};
+
+    #[test]
+    fn shapes_stay_inside_their_bounds_and_the_clip() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        canvas.clear(theme::BACKGROUND);
+        canvas.clipped(100.0, 200.0, |c| {
+            c.disc(at(180.0, 100.0), 50.0, theme::PATCH);
+            c.disc(at(-500.0, 9000.0), 50.0, theme::PATCH);
+            c.stroke(&[at(-50.0, 150.0), at(900.0, 150.0)], 4.0, theme::TEXT);
+            c.text(
+                at(-20.0, 195.0),
+                text::TITLE,
+                theme::TEXT,
+                "Débordement sur la droite",
+            );
+        });
+        assert_eq!(canvas.pixel(180.0, 99.0), Some(theme::BACKGROUND));
+        assert_eq!(canvas.pixel(180.0, 101.0), Some(theme::PATCH));
+        assert_eq!(canvas.pixel(359.0, 150.0), Some(theme::TEXT));
+        assert_eq!(canvas.pixel(20.0, 205.0), Some(theme::BACKGROUND));
+        Ok(())
+    }
+
+    #[test]
+    fn reports_only_changed_rows_once() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        assert_eq!(canvas.take_changes().0, 0..1560);
+        canvas.fill(Rect::new(0.0, 10.0, 5.0, 5.0), theme::TEXT);
+        canvas.fill(Rect::new(0.0, 100.0, 5.0, 5.0), theme::TEXT);
+        let (rows, lines) = canvas.take_changes();
+        assert_eq!((rows, lines.count()), (20..210, 190));
+        assert_eq!(canvas.take_changes().0, 0..0);
+        Ok(())
+    }
+
+    #[test]
+    fn mixing_is_exact_at_both_ends() {
+        assert_eq!(mix([1, 2, 3], [200, 100, 0], 0), [1, 2, 3]);
+        assert_eq!(mix([1, 2, 3], [200, 100, 0], 255), [200, 100, 0]);
+        assert_eq!(mix([0, 0, 0], [255, 255, 255], 128), [128, 128, 128]);
+    }
+}

@@ -1,0 +1,192 @@
+//! État du téléphone : heure, batterie, USB et luminosité.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use commun::{Reading, backlights, battery};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+
+use crate::{
+    clock::Clock,
+    log::log,
+    theme::{GLUE, Rgb, VALVE},
+};
+
+const BRIGHTNESS_STEP: u8 = 32;
+/// Luminosité la plus basse au réglage : l'écran doit rester lisible.
+pub const BRIGHTNESS_MIN: u8 = 16;
+
+/// Ce que montre la barre d'état.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub clock: Clock,
+    pub battery: Option<Reading>,
+    /// Vrai si un ordinateur a reconnu le port USB.
+    pub usb: bool,
+}
+
+/// Comment arrêter le téléphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    PowerOff,
+    Reboot,
+}
+
+/// Le téléphone, tel que l'interface le voit.
+#[derive(Debug, Default)]
+pub struct Phone {
+    pub status: Status,
+    backlights: Vec<PathBuf>,
+    /// Luminosité à rétablir si l'écran est éteint.
+    asleep: Option<u8>,
+}
+
+impl Phone {
+    pub fn new() -> Self {
+        let mut phone = Self::with_backlights(backlights(Path::new("/sys/class")));
+        phone.update();
+        phone
+    }
+
+    pub fn with_backlights(backlights: Vec<PathBuf>) -> Self {
+        Self {
+            backlights,
+            ..Self::default()
+        }
+    }
+
+    /// Relit l'état. Renvoie `true` s'il a changé.
+    pub fn update(&mut self) -> bool {
+        let status = Status {
+            clock: Clock::now(),
+            // La tension bouge sans arrêt et la barre ne la montre pas.
+            battery: battery(Path::new("/sys/class/power_supply")).map(|reading| Reading {
+                microvolts: None,
+                ..reading
+            }),
+            usb: usb_connected(),
+        };
+        let changed = status != self.status;
+        self.status = status;
+        changed
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.asleep.is_some()
+    }
+
+    pub fn brightness(&self) -> u8 {
+        self.asleep.unwrap_or_else(|| {
+            self.backlights
+                .iter()
+                .find_map(|path| fs::read_to_string(path).ok()?.trim().parse().ok())
+                .unwrap_or(128)
+        })
+    }
+
+    pub fn set_brightness(&mut self, level: u8) {
+        if !self.is_asleep() {
+            self.write(level.max(BRIGHTNESS_MIN));
+        }
+    }
+
+    /// Un cran de plus ou de moins, pour les boutons de volume.
+    pub fn step_brightness(&mut self, up: bool) {
+        let level = self.brightness();
+        self.set_brightness(if up {
+            level.saturating_add(BRIGHTNESS_STEP)
+        } else {
+            level.saturating_sub(BRIGHTNESS_STEP)
+        });
+        log(&format!("luminosite {}", self.brightness()));
+    }
+
+    pub fn sleep(&mut self) {
+        if !self.is_asleep() {
+            self.asleep = Some(self.brightness().max(BRIGHTNESS_MIN));
+            self.write(0);
+            log("ecran eteint");
+        }
+    }
+
+    pub fn wake(&mut self) {
+        if let Some(level) = self.asleep.take() {
+            self.write(level);
+            log("ecran rallume");
+        }
+    }
+
+    fn write(&self, level: u8) {
+        for path in &self.backlights {
+            // Rien de mieux à faire qu'ignorer un écran qui refuse.
+            let _ = fs::write(path, level.to_string());
+        }
+    }
+}
+
+/// État particulier de la batterie, et sa couleur. `None` s'il n'y a rien à signaler.
+pub fn battery_state(battery: &Reading) -> Option<(&'static str, Rgb)> {
+    if battery.charging {
+        Some(("En charge", VALVE))
+    } else if battery.percent < 20 {
+        Some(("Faible, à brancher", GLUE))
+    } else {
+        None
+    }
+}
+
+/// Demande l'arrêt à l'init, comme les commandes `poweroff` et `reboot`.
+pub fn stop(stop: Stop) {
+    let signal = match stop {
+        Stop::PowerOff => Signal::SIGUSR2,
+        Stop::Reboot => Signal::SIGTERM,
+    };
+    log(&format!("arret demande : {stop:?}"));
+    if let Err(e) = kill(Pid::from_raw(1), signal) {
+        log(&format!("arret impossible : {e}"));
+    }
+}
+
+fn usb_connected() -> bool {
+    fs::read_dir("/sys/class/udc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|port| fs::read_to_string(port.path().join("state")).ok())
+        .any(|state| state.trim() == "configured")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs, process};
+
+    use super::Phone;
+
+    #[test]
+    fn brightness_is_kept_while_asleep_and_never_black() -> std::io::Result<()> {
+        let path = env::temp_dir().join(format!("rustine-lumiere-{}", process::id()));
+        fs::write(&path, "200\n")?;
+        let mut phone = Phone::with_backlights(vec![path.clone()]);
+        phone.step_brightness(true);
+        phone.step_brightness(true);
+        assert_eq!(fs::read_to_string(&path)?, "255");
+        phone.step_brightness(false);
+        phone.sleep();
+        assert_eq!(fs::read_to_string(&path)?, "0");
+        phone.step_brightness(true);
+        phone.sleep();
+        assert_eq!(fs::read_to_string(&path)?, "0", "écran éteint");
+        phone.wake();
+        assert_eq!(fs::read_to_string(&path)?, "223");
+        for _ in 0..20 {
+            phone.step_brightness(false);
+        }
+        assert_eq!(fs::read_to_string(&path)?, "16", "jamais noir au réglage");
+        fs::remove_file(path)
+    }
+}

@@ -1,0 +1,247 @@
+//! Icônes : grille de 24, traits de 2 à bouts ronds, et au plus une pastille pleine.
+//!
+//! Les tracés sont ceux des fichiers SVG du design system, lus par un petit analyseur.
+
+use std::f32::consts::{PI, TAU};
+
+use crate::{
+    canvas::{Canvas, Point, at},
+    theme::Rgb,
+};
+
+/// Une icône.
+#[derive(Clone, Copy, Debug)]
+pub struct Icon {
+    /// Attribut `d` d'un `<path>` SVG, limité à `M L H V A Z`.
+    path: &'static str,
+    /// Pastille : centre et rayon.
+    dot: Option<(f32, f32, f32)>,
+}
+
+const fn icon(path: &'static str, x: f32, y: f32, radius: f32) -> Icon {
+    Icon {
+        path,
+        dot: Some((x, y, radius)),
+    }
+}
+
+/// Signe de navigation : sans pastille.
+const fn sign(path: &'static str) -> Icon {
+    Icon { path, dot: None }
+}
+
+pub const TERMINAL: Icon = icon("M5 6l6 6-6 6", 17.0, 18.0, 2.5);
+pub const JOURNAL: Icon = icon("M4 6h16M4 12h16M4 18h8", 17.5, 18.0, 2.5);
+pub const SETTINGS: Icon = icon("M4 7h7M19 7h1M4 17h16", 15.0, 7.0, 3.0);
+/// Absente du design system, dessinée selon ses règles.
+pub const DRAWING: Icon = icon(
+    "M3 15a3.5 3.5 0 0 1 7 0a3.5 3.5 0 0 0 7 0v-3",
+    17.0,
+    7.0,
+    2.5,
+);
+pub const BATTERY: Icon = icon(
+    "M4 7h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM21.5 11v2",
+    8.0,
+    12.0,
+    2.5,
+);
+pub const USB: Icon = icon("M12 19V4M12 15l5-3V8M12 12L7 9V6", 12.0, 20.0, 2.5);
+pub const POWER_OFF: Icon = icon("M7 6.5a8 8 0 1 0 10 0", 12.0, 5.0, 2.5);
+pub const REBOOT: Icon = icon("M19 12a7 7 0 1 1-2.2-5.1M17 3v4h-4", 12.0, 12.0, 2.5);
+pub const BACK: Icon = sign("M15 5l-7 7 7 7");
+pub const ERASE: Icon = sign("M9 6h11v12H9l-6-6ZM12 10l4 4M16 10l-4 4");
+pub const LEFT: Icon = sign("M19 12H5M11 6l-6 6 6 6");
+pub const RIGHT: Icon = sign("M5 12h14M13 6l6 6-6 6");
+pub const UP: Icon = sign("M12 19V5M6 11l6-6 6 6");
+pub const DOWN: Icon = sign("M12 5v14M6 13l6 6 6-6");
+
+/// Dessine une icône de `side` unités de côté.
+pub fn draw(canvas: &mut Canvas, icon: Icon, corner: Point, side: f32, color: Rgb) {
+    let unit = side / 24.0;
+    let place = |p: Point| at(corner.x + p.x * unit, corner.y + p.y * unit);
+    for line in parse(icon.path) {
+        let line: Vec<_> = line.into_iter().map(place).collect();
+        canvas.stroke(&line, 2.0 * unit, color);
+    }
+    if let Some((x, y, radius)) = icon.dot {
+        canvas.disc(place(at(x, y)), radius * unit, color);
+    }
+}
+
+/// Découpe un tracé SVG en lignes brisées. S'arrête au premier élément inconnu.
+fn parse(path: &str) -> Vec<Vec<Point>> {
+    let mut lines: Vec<Vec<Point>> = Vec::new();
+    let mut rest = path;
+    let mut command = ' ';
+    let mut pen = Point::default();
+    loop {
+        rest = rest.trim_start();
+        let Some(next) = rest.chars().next() else {
+            return lines;
+        };
+        if next.is_ascii_alphabetic() {
+            command = next;
+            rest = rest.get(1..).unwrap_or_default();
+            if command.eq_ignore_ascii_case(&'z') {
+                if let Some(line) = lines.last_mut()
+                    && let Some(first) = line.first().copied()
+                {
+                    line.push(first);
+                    pen = first;
+                }
+                continue;
+            }
+        }
+        let mut number = || {
+            let (value, after) = read_number(rest)?;
+            rest = after;
+            Some(value)
+        };
+        let origin = if command.is_ascii_lowercase() {
+            pen
+        } else {
+            Point::default()
+        };
+        let drawn = (|| {
+            Some(match command.to_ascii_lowercase() {
+                'm' | 'l' => vec![at(origin.x + number()?, origin.y + number()?)],
+                'h' => vec![at(origin.x + number()?, pen.y)],
+                'v' => vec![at(pen.x, origin.y + number()?)],
+                'a' => {
+                    let radius = number()?;
+                    let (_, _) = (number()?, number()?);
+                    let (large, sweep) = (number()? > 0.0, number()? > 0.0);
+                    let end = at(origin.x + number()?, origin.y + number()?);
+                    arc(pen, end, radius, large, sweep)
+                }
+                _ => return None,
+            })
+        })();
+        let Some(drawn) = drawn else {
+            return lines;
+        };
+        if let Some(last) = drawn.last() {
+            pen = *last;
+        }
+        match lines.last_mut() {
+            Some(line) if !command.eq_ignore_ascii_case(&'m') => line.extend(drawn),
+            _ => {
+                lines.push(drawn);
+                // D'autres positions après un « M » sont des lignes.
+                command = if command == 'm' { 'l' } else { 'L' };
+            }
+        }
+    }
+}
+
+/// Lit un nombre. Un signe ou un second point commence le nombre suivant.
+fn read_number(text: &str) -> Option<(f32, &str)> {
+    let text = text.trim_start_matches([' ', ',']);
+    let mut point = false;
+    let end = text
+        .char_indices()
+        .find(|(i, c)| match c {
+            '0'..='9' => false,
+            '-' => *i > 0,
+            '.' => std::mem::replace(&mut point, true),
+            _ => true,
+        })
+        .map_or(text.len(), |(i, _)| i);
+    let (number, rest) = text.split_at_checked(end)?;
+    Some((number.parse().ok()?, rest))
+}
+
+/// Arc de cercle SVG, remplacé par des segments courts. Le départ n'est pas répété.
+fn arc(from: Point, to: Point, radius: f32, large: bool, sweep: bool) -> Vec<Point> {
+    const STEPS: u8 = 24;
+    let (dx, dy) = ((to.x - from.x) / 2.0, (to.y - from.y) / 2.0);
+    let half = dx.hypot(dy);
+    if half == 0.0 {
+        return vec![to];
+    }
+    let radius = radius.max(half);
+    // Le centre est sur la médiatrice, d'un côté ou de l'autre selon les drapeaux.
+    let side = (radius * radius - half * half).max(0.0).sqrt() / half;
+    let side = if large == sweep { -side } else { side };
+    let center = at(from.x + dx - side * dy, from.y + dy + side * dx);
+    let start = (from.y - center.y).atan2(from.x - center.x);
+    let end = (to.y - center.y).atan2(to.x - center.x);
+    let mut turn = (end - start).rem_euclid(TAU);
+    if !sweep {
+        turn -= TAU;
+    }
+    // Un demi-tour exact peut tomber du mauvais côté de l'arrondi.
+    if !large && turn.abs() > PI + 0.01 {
+        turn -= TAU.copysign(turn);
+    }
+    (1..=STEPS)
+        .map(|step| {
+            let angle = start + turn * f32::from(step) / f32::from(STEPS);
+            at(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: Point, b: Point) -> bool {
+        (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+    }
+
+    #[test]
+    fn every_icon_stays_in_its_grid() {
+        for icon in [
+            TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, POWER_OFF, REBOOT, BACK, ERASE,
+            LEFT, RIGHT, UP, DOWN,
+        ] {
+            let lines = parse(icon.path);
+            let moves = icon.path.matches(['M', 'm']).count();
+            assert_eq!(lines.len(), moves, "{}", icon.path);
+            for p in lines.iter().flatten() {
+                assert!(
+                    (1.0..=23.0).contains(&p.x) && (1.0..=23.0).contains(&p.y),
+                    "{p:?} dans {}",
+                    icon.path
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closed_paths_return_to_their_start() {
+        let lines = parse("M9 6h11v12H9l-6-6Z");
+        let expected = [(9, 6), (20, 6), (20, 18), (9, 18), (3, 12), (9, 6)];
+        let expected = expected.map(|(x, y): (i8, i8)| at(x.into(), y.into()));
+        assert_eq!(lines, [expected]);
+    }
+
+    #[test]
+    fn arcs_follow_the_svg_flags() {
+        // Quart de cercle vers la droite puis le bas : il passe par (0,71 ; 0,29).
+        let quarter = arc(at(0.0, 0.0), at(1.0, 1.0), 1.0, false, true);
+        assert!(
+            close(
+                quarter.get(11).copied().unwrap_or_default(),
+                at(0.707, 0.293)
+            ),
+            "{:?}",
+            quarter.get(11).copied().unwrap_or_default()
+        );
+        let long = arc(at(7.0, 6.5), at(17.0, 6.5), 8.0, true, false);
+        assert!(long.iter().any(|p| p.y > 20.0), "{long:?}");
+        assert!(long.last().is_some_and(|p| close(*p, at(17.0, 6.5))));
+    }
+
+    #[test]
+    fn unknown_commands_stop_without_panic() {
+        for path in ["M", "M1", "Z", "Q1 2", "M1 1 é", "M1 1 C 1"] {
+            parse(path);
+        }
+    }
+}

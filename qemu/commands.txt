@@ -56,3 +56,5 @@ xargs
 tar
 gzip
 uptime
+hwclock
+pidof

@@ -1,0 +1,13 @@
+[package]
+name = "commun"
+description = "Ce que l'init et l'interface de Rustine lisent toutes deux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+

@@ -103,6 +103,11 @@ def check(name, ok, detail=""):
         sys.exit(1)
 
 
+def shell_pid(m):
+    """Numéro du shell. Un message du noyau peut se glisser autour de la réponse."""
+    return re.search(r"^(\d+)\r?$", m.sh("echo $$"), re.M)[1]
+
+
 def common(m):
     m.expect(PROMPT)
     out = m.sh("uname -m; cat /proc/1/comm; ls -l /proc/1/exe")
@@ -139,44 +144,104 @@ def usb(m):
     check("l'init réactive le port et le shell USB revient", "RETOUR-42 /dev/ttyGS0" in out, out + m.tail())
 
 
-def screen(m):
-    time.sleep(1)
-    color = m.screenshot()
-    # Points de la grille de 64 du symbole : 6 pixels par unité, coin en (168, 588).
-    for name, x, y, expected in (("rectangle", 20, 45, "eef2f4"), ("pastille", 39, 19, "ff6b2c"),
-                                 ("découpe", 39, 34, "14171a"), ("fond", 60, 60, "14171a")):
-        seen = color(168 + x * 6, 588 + y * 6)
-        check(f"logo à l'écran : {name}", seen == expected, seen + m.tail())
+def unit(x, y):
+    """Convertit des unités logiques de l'interface en pixels."""
+    return round(x * 2), round(y * 2)
 
-    m.swipe(0, (100, 200), (600, 200))
-    m.swipe(1, (100, 1400), (600, 1500))
+
+TILES = {"Dessin": (95, 510), "Terminal": (265, 510), "Journal": (95, 635), "Réglages": (265, 635)}
+BACK = (28, 60)
+
+
+def tap(m, x, y):
+    m.swipe(0, unit(x, y))
+
+
+def open_app(m, name):
+    tap(m, *TILES[name])
+    m.expect(f"interface: ouvre {name}".encode())
+
+
+def type_text(m, text):
+    """Tape des lettres minuscules, des espaces et Entrée sur le clavier de l'écran."""
+    for c in text:
+        for row, keys in enumerate(("azertyuiop", "qsdfghjklm", "wxcvbn")):
+            if c in keys:
+                x = (72 + 36 * keys.index(c)) if row == 2 else (19.8 + 35.6 * keys.index(c))
+                tap(m, x, 592 + 52 * row)
+        if c in " \n":
+            tap(m, {" ": 170, "\n": 322}[c], 748)
+        time.sleep(0.05)
+
+
+def screen(m):
+    time.sleep(3)  # le logo cède la place à l'accueil
+    color = m.screenshot()
+    seen = color(*unit(100, 480)), color(*unit(5, 480))
+    check("accueil : les tuiles sont affichées", seen == ("1e2327", "14171a"), seen + (m.tail(),))
+
+    open_app(m, "Dessin")
+    m.swipe(0, unit(50, 200), unit(300, 200))
+    m.swipe(1, unit(50, 400), unit(300, 450))
     time.sleep(1)
     color = m.screenshot()
-    seen = color(350, 200), color(350, 1450), color(350, 300)
+    seen = color(*unit(175, 200)), color(*unit(175, 425)), color(*unit(175, 250))
     check("chaque doigt laisse un trait continu de sa couleur", seen == ("ff6b2c", "5cc8de", "14171a"), seen)
 
     m.press("power")
-    m.expect(b"init: ecran eteint")
+    m.expect(b"interface: ecran eteint")
     m.press("power")
-    m.expect(b"init: ecran rallume")
+    m.expect(b"interface: ecran rallume")
     time.sleep(1)
-    check("Power éteint, puis rallume sur le logo", m.screenshot()(350, 200) == "14171a")
+    check("Power éteint puis rallume l'écran, sans rien perdre", m.screenshot()(*unit(175, 200)) == "ff6b2c")
     m.press("volumeup")
-    m.expect(b"init: luminosite")
+    m.expect(b"interface: luminosite")
     check("le bouton de volume règle la luminosité", True)
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+
+    open_app(m, "Terminal")
+    time.sleep(1)
+    type_text(m, "touch essai\n")
+    time.sleep(1)
+    m.send(b"\n")
+    m.expect(PROMPT)
+    out = m.sh("ls -l /essai; ps -o pid,ppid,tty,comm | grep sh")
+    check("une commande tapée au clavier tactile s'exécute", out.startswith("-rw"), out)
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+    time.sleep(1)
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(332, 468)) == "ff6b2c")
+    open_app(m, "Terminal")
+    type_text(m, "exit\n")
+    m.expect(b"interface: accueil")
+    check("exit ramène à l'accueil", True)
+    open_app(m, "Journal")
+    time.sleep(1)
+    m.screenshot()
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+
+    m.send(b"killall interface\n")
+    m.expect(b"init: interface terminee, relance")
+    m.expect(b"interface: ecran :")
+    time.sleep(2)
+    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(100, 480)) == "1e2327")
+    m.send(b"\n")
+    m.expect(PROMPT)
 
 
 def with_devtmpfs():
     m = Machine()
     common(m)
     check("le shell a un terminal de contrôle", "can't access tty" not in m.log.decode(errors="replace"))
-    pid = m.sh("echo $$").strip()
+    pid = shell_pid(m)
 
     m.send(b"sleep 1000\n")
     time.sleep(1)
     m.send(b"\x03")
     m.expect(PROMPT)
-    check("Ctrl+C arrête la commande, pas le shell", m.sh("echo $$").strip() == pid)
+    check("Ctrl+C arrête la commande, pas le shell", shell_pid(m) == pid)
 
     # Chaque sous-shell meurt avant son "sleep", qui devient orphelin.
     m.sh("for i in 1 2 3 4 5; do (sleep 1 &) ; done; sleep 3")
@@ -186,7 +251,7 @@ def with_devtmpfs():
     m.send(b"exit\n")
     m.expect(b"shell termine sur Console, relance")
     m.expect(PROMPT)
-    check("shell relancé après exit", m.sh("echo $$").strip() != pid)
+    check("shell relancé après exit", shell_pid(m) != pid)
     m.send(b"kill -9 $$\n")
     m.expect(b"shell termine sur Console, relance")
     m.expect(PROMPT)
@@ -195,10 +260,13 @@ def with_devtmpfs():
     screen(m)
     usb(m)
 
-    m.press("power", hold=2500)
-    m.expect(b"init: appui long sur Power")
+    m.press("power", hold=2000)
+    m.expect(b"interface: appui long sur Power")
+    time.sleep(1)
+    tap(m, 265, 740)  # « Éteindre », dans la demande de confirmation
+    m.expect(b"interface: arret demande : PowerOff")
     m.finish(b"reboot: Power down")
-    check("un appui long sur Power éteint la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+    check("un appui long sur Power propose d'éteindre, puis éteint", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
 def without_devtmpfs():
@@ -208,8 +276,7 @@ def without_devtmpfs():
     out = m.sh("mount")
     check("/dev est un tmpfs rempli par l'init", "tmpfs on /dev type tmpfs" in out and "devtmpfs on" not in out, out)
     usb(m)
-    m.swipe(0, (360, 200), (360, 300))
-    m.expect(b"init: premier toucher")
+    open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
     m.send(b"reboot\n")
     m.finish(b"reboot: Restarting system")

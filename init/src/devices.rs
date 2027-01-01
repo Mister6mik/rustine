@@ -3,9 +3,12 @@
 //! Le noyau décrit chaque périphérique dans `/sys/dev/{char,block}/M:m/uevent`.
 
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::{DirBuilderExt, symlink},
     path::{Component, Path},
+    thread,
+    time::Duration,
 };
 
 use nix::{
@@ -92,6 +95,32 @@ pub fn populate() -> usize {
     }
     umask(previous_mask);
     created
+}
+
+/// Crée aussi les périphériques tardifs : le tactile du Wiko n'apparaît qu'une seconde
+/// environ après le lancement de l'init.
+pub fn watch() {
+    let spawned = thread::Builder::new()
+        .name("peripheriques".into())
+        .spawn(|| {
+            let mut known = BTreeSet::new();
+            loop {
+                let inputs: BTreeSet<_> = fs::read_dir("/sys/class/input")
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.file_name())
+                    .collect();
+                if inputs != known {
+                    known = inputs;
+                    populate();
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        });
+    if let Err(e) = spawned {
+        log(&format!("surveillance des peripheriques impossible : {e}"));
+    }
 }
 
 fn create(device: &Device<'_>, kind: SFlag) -> Result<(), Errno> {
