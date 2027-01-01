@@ -3,6 +3,7 @@ name = "init"
 version = "0.1.0"
 edition = "2024"
 description = "PID 1 de Rustine, un petit OS sur noyau Linux pour le Wiko Y62"
+license = "MIT"
 publish = false
 
 [dependencies]

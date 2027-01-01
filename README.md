@@ -44,3 +44,7 @@ Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le rempliss
 - Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
 - Le shell par USB est testé avec un port USB simulé (`dummy_hcd`), pas avec le contrôleur USB du Wiko.
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès.
+
+## Licence
+
+Le code de ce dépôt est sous licence [MIT](LICENSE). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).
