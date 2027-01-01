@@ -1,12 +1,14 @@
 //! Fichiers gardés entre deux démarrages, dans `/data`.
 //!
 //! On ne monte qu'une partition ext4 nommée `RUSTINE`, quel que soit son emplacement.
+//! S'il y en a plusieurs, la plus grande l'emporte. Le système de fichiers est agrandi au
+//! besoin : on peut donc écrire une petite image dans une grande partition.
 //! Celles d'Android ne portent pas ce nom : elles sont lues pour le vérifier, jamais montées.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::FileExt,
+    os::{fd::AsRawFd, unix::fs::FileExt},
     path::Path,
     sync::{
         OnceLock,
@@ -22,6 +24,14 @@ use nix::{
 };
 
 use crate::log::{log, take_pending};
+
+nix::ioctl_write_ptr!(
+    /// `EXT4_IOC_RESIZE_FS` : nouvelle taille d'un système ext4 monté, en blocs.
+    resize_fs,
+    b'f',
+    16,
+    u64
+);
 
 const LABEL: &[u8] = b"RUSTINE";
 const DATA: &str = "/data";
@@ -100,29 +110,81 @@ fn run() {
 }
 
 fn open() -> io::Result<File> {
-    let device = find(Path::new("/sys/class/block"), Path::new("/dev"))
+    let found = find(Path::new("/sys/class/block"), Path::new("/dev"))
         .ok_or_else(|| io::Error::other("aucune partition RUSTINE, rien ne sera garde"))?;
+    let device = &found.name;
     fs::create_dir_all(DATA)?;
     let flags = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOATIME;
     let path = format!("/dev/{device}");
     mount(Some(path.as_str()), DATA, Some("ext4"), flags, None::<&str>)?;
     log(&format!("stockage : {device} dans {DATA}"));
+    if let Some(blocks) = found.grown_blocks() {
+        match grow(blocks) {
+            Ok(()) => log("stockage agrandi a toute la partition"),
+            Err(e) => log(&format!("stockage pas agrandi : {e}")),
+        }
+    }
     READY.store(true, Ordering::SeqCst);
     open_journal()
 }
 
-/// Cherche la partition ou le disque qui porte notre nom.
-fn find(blocks: &Path, dev: &Path) -> Option<String> {
-    fs::read_dir(blocks).ok()?.flatten().find_map(|entry| {
+/// Agrandit le système de fichiers monté, sans toucher à ce qu'il contient.
+fn grow(blocks: u64) -> io::Result<()> {
+    let folder = File::open(DATA)?;
+    // SAFETY: le descripteur est ouvert, et `blocks` est un entier de 64 bits que
+    // l'ioctl ne fait que lire.
+    unsafe { resize_fs(folder.as_raw_fd(), &raw const blocks) }?;
+    Ok(())
+}
+
+/// Une partition à notre nom, et ce que dit son superbloc.
+#[derive(Debug, PartialEq, Eq)]
+struct Partition {
+    name: String,
+    /// Taille de la partition, en octets.
+    size: u64,
+    block_size: u64,
+    /// Taille du système de fichiers, en blocs.
+    blocks: u64,
+}
+
+impl Partition {
+    /// Nouvelle taille en blocs, si la partition est nettement plus grande.
+    fn grown_blocks(&self) -> Option<u64> {
+        let possible = self.size / self.block_size;
+        // Un petit reste ne suffit pas à former un groupe : inutile d'y revenir sans fin.
+        (possible > self.blocks + self.blocks / 8).then_some(possible)
+    }
+}
+
+/// Cherche la plus grande partition (ou disque) qui porte notre nom.
+fn find(blocks: &Path, dev: &Path) -> Option<Partition> {
+    let partitions = fs::read_dir(blocks).ok()?.flatten().filter_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
         let device = File::open(dev.join(&name)).ok()?;
-        // Les champs utiles du superbloc ext4, qui commence à l'octet 1024.
+        // Le superbloc ext4 commence à l'octet 1024.
         let (mut magic, mut label) = ([0; 2], [0; 16]);
         device.read_exact_at(&mut magic, 1024 + 0x38).ok()?;
         device.read_exact_at(&mut label, 1024 + 0x78).ok()?;
         let label = label.split(|byte| *byte == 0).next();
-        (magic == [0x53, 0xef] && label == Some(LABEL)).then_some(name)
-    })
+        if magic != [0x53, 0xef] || label != Some(LABEL) {
+            return None;
+        }
+        let number = |offset: u64| {
+            let mut bytes = [0; 4];
+            device.read_exact_at(&mut bytes, 1024 + offset).ok()?;
+            Some(u32::from_le_bytes(bytes))
+        };
+        let sectors = fs::read_to_string(entry.path().join("size")).ok()?;
+        Some(Partition {
+            name,
+            size: sectors.trim().parse::<u64>().ok()?.checked_mul(512)?,
+            // 64 Kio au plus : une autre valeur signale un superbloc abîmé.
+            block_size: 1024 << number(0x18).filter(|log| *log <= 6)?,
+            blocks: number(0x04)?.into(),
+        })
+    });
+    partitions.max_by_key(|partition| partition.size)
 }
 
 fn open_journal() -> io::Result<File> {
@@ -159,28 +221,47 @@ mod tests {
 
     use super::find;
 
-    fn add(root: &Path, name: &str, magic: [u8; 2], label: &[u8]) -> std::io::Result<()> {
+    /// Partition de `sectors` secteurs, avec un système de 16 blocs de 4 Kio.
+    fn add(
+        root: &Path,
+        name: &str,
+        magic: [u8; 2],
+        label: &[u8],
+        sectors: u32,
+    ) -> std::io::Result<()> {
         let mut image = vec![0; 1024 + 0x78];
+        image.splice(1024 + 0x04..1024 + 0x08, 16_u32.to_le_bytes());
+        image.splice(1024 + 0x18..1024 + 0x1c, 2_u32.to_le_bytes());
         image.splice(1024 + 0x38..1024 + 0x3a, magic);
         image.extend(label);
         image.resize(4096, 0);
         fs::create_dir_all(root.join("sys").join(name))?;
         fs::create_dir_all(root.join("dev"))?;
+        fs::write(
+            root.join("sys").join(name).join("size"),
+            format!("{sectors}\n"),
+        )?;
         fs::write(root.join("dev").join(name), image)
     }
 
     #[test]
-    fn mounts_only_the_partition_with_our_name() -> std::io::Result<()> {
+    fn mounts_only_the_largest_partition_with_our_name() -> std::io::Result<()> {
         let root = env::temp_dir().join(format!("rustine-stockage-{}", process::id()));
-        let look = || find(&root.join("sys"), &root.join("dev"));
-        add(&root, "mmcblk0p1", [0; 2], b"RUSTINE")?;
-        add(&root, "mmcblk0p37", [0x53, 0xef], b"cache")?;
-        add(&root, "mmcblk0p38", [0x53, 0xef], b"RUSTINE2")?;
-        add(&root, "mmcblk0p39", [0x53, 0xef], b"")?;
+        let look = || {
+            let found = find(&root.join("sys"), &root.join("dev"));
+            found.map(|p| (p.name.clone(), p.grown_blocks()))
+        };
+        let ext4 = [0x53, 0xef];
+        add(&root, "mmcblk0p1", [0; 2], b"RUSTINE", 9999)?;
+        add(&root, "mmcblk0p37", ext4, b"cache", 9999)?;
+        add(&root, "mmcblk0p38", ext4, b"RUSTINE2", 9999)?;
+        add(&root, "mmcblk0p39", ext4, b"", 9999)?;
         fs::write(root.join("dev/mmcblk0p1"), "trop court")?;
         assert_eq!(look(), None);
-        add(&root, "mmcblk0p30", [0x53, 0xef], b"RUSTINE")?;
-        assert_eq!(look().as_deref(), Some("mmcblk0p30"));
+        add(&root, "mmcblk0p30", ext4, b"RUSTINE", 16 * 8)?;
+        assert_eq!(look(), Some(("mmcblk0p30".into(), None)));
+        add(&root, "mmcblk0p42", ext4, b"RUSTINE", 1000 * 8)?;
+        assert_eq!(look(), Some(("mmcblk0p42".into(), Some(1000))));
         fs::remove_dir_all(root)
     }
 }

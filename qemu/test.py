@@ -278,9 +278,12 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    m.send(b"reboot\n")
-    m.finish(b"reboot: Restarting system")
-    check("reboot redémarre la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+    tap(m, 180, 610)  # « Installer une version »
+    time.sleep(1)
+    tap(m, 265, 740)
+    m.expect(b"interface: arret demande : Fastboot")
+    m.finish(b"reboot: Restarting system with command 'bootloader'")
+    check("les réglages redémarrent vers fastboot", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
 def storage():
@@ -288,10 +291,13 @@ def storage():
     with tempfile.TemporaryDirectory() as folder:
         disk = os.path.join(folder, "data.img")
         subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        os.truncate(disk, 4 << 30)  # petite image dans une grande partition
         m = Machine(disk=disk)
-        m.expect(b"init: stockage : vda dans /data")
+        m.expect(b"init: stockage agrandi a toute la partition")
         m.send(b"\n")  # l'invite a pu s'afficher avant ce message
         m.expect(PROMPT)
+        out = m.sh("df -m /data")
+        check("/data occupe toute la partition", int(out.split("/data")[0].split()[-4]) > 3900, out)
         m.sh("echo bonjour > /data/essai")
         # Le service dure, ou meurt tout de suite si /tmp/vite existe.
         m.sh("mkdir /data/services; echo 'echo debut; [ -f /tmp/vite ] || exec sleep 1000' > /data/services/test")
@@ -330,8 +336,11 @@ def storage():
         m.expect(b"init: service test arrete")
         out = m.sh("sleep 1; ps")
         check("service supprimé : ses programmes s'arrêtent", "sleep 1000" not in out, out)
-        m.send(b"poweroff\n")
-        m.finish(b"reboot: Power down")
+        m.send(b"reboot\n")
+        m.finish(b"reboot: Restarting system")
+        check("reboot redémarre la machine", True)
+        # Le journal, affiché plus haut, garde le message du premier démarrage, sans « init: ».
+        check("/data n'est agrandi qu'une fois", "init: stockage agrandi" not in m.log.decode(errors="replace"))
 
 
 SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage}

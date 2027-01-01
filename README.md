@@ -2,7 +2,7 @@
 
 Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premier programme (`/init`, PID 1) est écrit en Rust.
 
-**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), avec un shell par USB, du stockage et le tactile. L'interface n'est testée que dans QEMU (ARM 32 bits) pour l'instant.**
+**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), avec un shell par USB, du stockage et une interface tactile. Les tests automatiques tournent dans QEMU (ARM 32 bits).**
 
 ## Compiler
 
@@ -34,7 +34,9 @@ python3 telephone/fabriquer_recovery.py recovery.bin qemu/out/initramfs.gz recov
 
 Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur **ton** téléphone. Le script garde son noyau, ses device trees et sa signature, et ne remplace que le ramdisk par Rustine. Il ne communique pas avec le téléphone. L'image produite ne démarre que si le bootloader est déverrouillé. Ne publie ni tes sauvegardes, ni l'image produite, qui contient le noyau du fabricant.
 
-`telephone/fabriquer_data.sh rustine-data.img` fabrique le système de fichiers de `/data`, vide, à écrire dans une partition dont tu n'as pas besoin. Cela efface tout ce qu'elle contient. Sur le Wiko, `vendor_boot` est vide d'origine et fait la bonne taille.
+`telephone/fabriquer_data.sh rustine-data.img` fabrique le système de fichiers de `/data`, vide, à écrire dans une partition dont tu n'as pas besoin. Cela efface tout ce qu'elle contient. Sur le Wiko, `vendor_boot` est vide d'origine et fait la bonne taille. Dans une partition plus grande, Rustine agrandit le système de fichiers au premier démarrage. Si plusieurs partitions portent le nom `RUSTINE`, la plus grande est utilisée.
+
+Pour installer la version suivante, ouvre Réglages puis « Installer une version », ou tape `fastboot` dans un shell de Rustine. Le téléphone redémarre dans son chargeur, prêt pour la commande `fastboot flash` de l'ordinateur.
 
 ## Ce que fait l'init
 
@@ -59,7 +61,7 @@ Un second programme, `/sbin/interface`, dessine l'écran d'accueil et les applis
 - **Dessin** : chaque doigt laisse un trait de sa couleur.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, luminosité.
+- **Réglages** : batterie, place occupée, luminosité, et redémarrage vers fastboot pour installer une version.
 
 Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 

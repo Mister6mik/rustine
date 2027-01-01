@@ -14,6 +14,9 @@ install -m 755 "$bin/interface" "$root/sbin/interface"
 install -m 755 "$out/busybox" "$root/bin/busybox"
 # Liens relatifs : ils restent valables une fois dans l'initramfs.
 for cmd in $(cat "$here/commands.txt"); do ln -s busybox "$root/bin/$cmd"; done
+# SIGQUIT à PID 1 : redémarrage vers fastboot.
+printf '#!/bin/sh\nkill -QUIT 1\n' > "$root/bin/fastboot"
+chmod 755 "$root/bin/fastboot"
 # Nécessaires avant que l'init ne monte /dev : le noyau y ouvre la console, et la
 # bibliothèque standard de Rust s'arrête si stdin est fermé et /dev/null absent.
 mknod -m 600 "$root/dev/console" c 5 1

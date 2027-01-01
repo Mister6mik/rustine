@@ -52,9 +52,15 @@ impl Dialog {
         if !full && self.shown == pressed {
             return;
         }
-        let (question, verb) = match self.stop {
-            Stop::PowerOff => ("Éteindre le téléphone ?", "Éteindre"),
-            Stop::Reboot => ("Redémarrer ?", "Redémarrer"),
+        let closing = "Les programmes ouverts seront fermés.";
+        let (question, consequence, verb) = match self.stop {
+            Stop::PowerOff => ("Éteindre le téléphone ?", closing, "Éteindre"),
+            Stop::Reboot => ("Redémarrer ?", closing, "Redémarrer"),
+            Stop::Fastboot => (
+                "Passer en fastboot ?",
+                "L'ordinateur pourra installer une version.",
+                "Passer",
+            ),
         };
         let bottom = canvas.height();
         let top = bottom - HEIGHT;
@@ -65,7 +71,7 @@ impl Dialog {
             at(MARGIN, top + 66.0),
             text::BODY,
             theme::TEXT_SOFT,
-            "Les programmes ouverts seront fermés.",
+            consequence,
         );
         let width = (WIDTH - 2.0 * MARGIN - 12.0) / 2.0;
         self.places = [MARGIN, MARGIN + width + 12.0]

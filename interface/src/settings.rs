@@ -8,10 +8,10 @@ use crate::{
     app::{App, TOP},
     canvas::{Canvas, Rect, WIDTH, at},
     icons::{self, Icon},
-    phone::{Phone, battery_state},
+    phone::{Phone, Stop, battery_state},
     text,
     theme::{self, MARGIN},
-    widgets::{self, GAUGE, Phase, Touch},
+    widgets::{self, GAUGE, Kind, Phase, Press, TOUCH, Touch},
 };
 
 /// Une section : son titre, puis sa jauge.
@@ -22,6 +22,7 @@ const SECTION: f32 = 28.0 + GAUGE + 24.0;
 struct Shown {
     battery: Option<(u32, bool)>,
     brightness: u8,
+    pressed: bool,
 }
 
 /// L'écran des réglages.
@@ -34,6 +35,8 @@ pub struct Settings {
     sliding: Option<usize>,
     /// Zone à toucher de cette jauge, connue au premier dessin.
     slider: Rect,
+    press: Press,
+    button: Rect,
 }
 
 impl App for Settings {
@@ -51,9 +54,13 @@ impl App for Settings {
 
     fn close(&mut self) {
         self.sliding = None;
+        self.press = Press::default();
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
+        if self.press.handle(touch, &[self.button]).is_some() {
+            phone.wanted_stop = Some(Stop::Fastboot);
+        }
         if touch.phase == Phase::Down && self.sliding.is_none() && self.slider.contains(touch.at) {
             self.sliding = Some(touch.finger);
         }
@@ -77,6 +84,7 @@ impl App for Settings {
                 .as_ref()
                 .map(|b| (b.percent, b.charging)),
             brightness: phone.brightness(),
+            pressed: self.press.current().is_some(),
         };
         if !full && self.shown.as_ref() == Some(&shown) {
             return;
@@ -120,8 +128,18 @@ impl App for Settings {
         let version = format!("Rustine {}, {kernel}", env!("CARGO_PKG_VERSION"));
         canvas.text(line, text::DETAIL, theme::TEXT_SOFT, &version);
 
-        // Ce qui se règle est en bas, sous le pouce.
-        let top = heading(canvas, height - MARGIN - SECTION, "Luminosité");
+        // Ce qui se touche est en bas, sous le pouce.
+        let bottom = height - MARGIN - SECTION;
+        self.button = Rect::new(MARGIN, bottom - 24.0 - TOUCH, WIDTH - 2.0 * MARGIN, TOUCH);
+        widgets::button(
+            canvas,
+            self.button,
+            Kind::Secondary,
+            Some(icons::USB),
+            "Installer une version",
+            shown.pressed,
+        );
+        let top = heading(canvas, bottom, "Luminosité");
         let level = percent(shown.brightness.into(), 255);
         let state = ("Glisse pour régler", theme::TEXT_SOFT);
         widgets::gauge(canvas, top, level, &format!("{level} %"), state);

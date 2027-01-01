@@ -242,6 +242,9 @@ impl Ui {
                     if let Some(app) = self.apps.get_mut(index) {
                         app.touch(touch, &mut self.phone);
                     }
+                    if let Some(stop) = self.phone.wanted_stop.take() {
+                        self.ask(stop);
+                    }
                 }
             },
             Target::Screen(_) => {}
@@ -520,6 +523,9 @@ mod tests {
         tap(&mut ui, 265.0, 600.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
+        tap(&mut ui, 180.0, 610.0);
+        assert!(ui.dialog.is_some());
+        capture(&mut ui, "fastboot");
         Ok(())
     }
 

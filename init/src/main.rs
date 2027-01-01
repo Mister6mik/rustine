@@ -51,6 +51,7 @@ fn main() -> ExitCode {
         Signal::SIGALRM,
         Signal::SIGTERM,
         Signal::SIGINT,
+        Signal::SIGQUIT,
         Signal::SIGUSR1,
         Signal::SIGUSR2,
     ]

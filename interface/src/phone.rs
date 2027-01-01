@@ -35,12 +35,16 @@ pub struct Status {
 pub enum Stop {
     PowerOff,
     Reboot,
+    /// Redémarrer vers fastboot, pour installer une nouvelle version.
+    Fastboot,
 }
 
 /// Le téléphone, tel que l'interface le voit.
 #[derive(Debug, Default)]
 pub struct Phone {
     pub status: Status,
+    /// Arrêt demandé par une appli, à confirmer par l'utilisateur.
+    pub wanted_stop: Option<Stop>,
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
@@ -150,6 +154,7 @@ pub fn stop(stop: Stop) {
     let signal = match stop {
         Stop::PowerOff => Signal::SIGUSR2,
         Stop::Reboot => Signal::SIGTERM,
+        Stop::Fastboot => Signal::SIGQUIT,
     };
     log(&format!("arret demande : {stop:?}"));
     if let Err(e) = kill(Pid::from_raw(1), signal) {
