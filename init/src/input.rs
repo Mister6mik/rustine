@@ -254,7 +254,7 @@ impl Inputs {
             .filter(|name| !self.sources.iter().any(|s| s.name == *name))
             .collect();
         self.failed.retain(|name| fresh.contains(name));
-        if fresh.iter().all(|name| self.failed.contains(name)) {
+        if fresh.is_empty() {
             return;
         }
         // Sans devtmpfs, personne d'autre ne crée le fichier d'un périphérique tardif.
