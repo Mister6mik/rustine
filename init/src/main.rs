@@ -1,7 +1,7 @@
 //! Premier programme lancé par le noyau (PID 1).
 //!
 //! Il monte les systèmes de fichiers virtuels, ouvre un shell sur la console
-//! et un autre par USB, lance l'interface, les relance s'ils se terminent, récupère les processus orphelins et éteint ou
+//! et un autre par USB, lance l'interface et le Wi-Fi, les relance s'ils se terminent, récupère les processus orphelins et éteint ou
 //! redémarre proprement la machine.
 //!
 //! Règle de base : PID 1 ne doit jamais se terminer, sinon le noyau panique.
@@ -10,10 +10,10 @@
 mod alive;
 mod battery;
 mod devices;
-mod interface;
 mod log;
 mod mounts;
 mod power;
+mod programs;
 mod services;
 mod shell;
 mod storage;
@@ -21,7 +21,6 @@ mod usb;
 
 use std::{convert::Infallible, process::ExitCode, thread, time::Duration};
 
-use interface::Interface;
 use log::log;
 use nix::{
     errno::Errno,
@@ -32,6 +31,7 @@ use nix::{
     unistd::{Pid, alarm},
 };
 use power::Action;
+use programs::Program;
 use services::Services;
 use shell::{Session, Terminal};
 
@@ -79,8 +79,8 @@ fn main() -> ExitCode {
 fn supervise(signals: &SigSet) -> Infallible {
     let mut sessions = [Terminal::Console, Terminal::Usb].map(Session::new);
     let mut services = Services::default();
-    let mut interface = Interface::new();
-    start_missing(&mut sessions, &mut services, &mut interface);
+    let mut programs = Program::all();
+    start_missing(&mut sessions, &mut services, &mut programs);
     loop {
         match signals.wait() {
             Ok(Signal::SIGCHLD) => {
@@ -90,12 +90,14 @@ fn supervise(signals: &SigSet) -> Infallible {
                         session.process_died(pid);
                     }
                     services.process_died(pid);
-                    interface.process_died(pid);
+                    for program in &mut programs {
+                        program.process_died(pid);
+                    }
                 }
                 // Le délai évite de saturer le CPU si un shell meurt aussitôt lancé.
                 alarm::set(RETRY_SECONDS);
             }
-            Ok(Signal::SIGALRM) => start_missing(&mut sessions, &mut services, &mut interface),
+            Ok(Signal::SIGALRM) => start_missing(&mut sessions, &mut services, &mut programs),
             Ok(signal) => {
                 if let Some(action) = Action::from_signal(signal) {
                     power::shutdown(action);
@@ -103,8 +105,8 @@ fn supervise(signals: &SigSet) -> Infallible {
                     // été tués et déjà récupérés : on repart de zéro.
                     sessions = [Terminal::Console, Terminal::Usb].map(Session::new);
                     services = Services::default();
-                    interface = Interface::new();
-                    start_missing(&mut sessions, &mut services, &mut interface);
+                    programs = Program::all();
+                    start_missing(&mut sessions, &mut services, &mut programs);
                 }
             }
             Err(e) => {
@@ -116,9 +118,11 @@ fn supervise(signals: &SigSet) -> Infallible {
 }
 
 /// Lance ce qui manque et programme un nouvel essai s'il en manque encore.
-fn start_missing(sessions: &mut [Session], services: &mut Services, interface: &mut Interface) {
-    let mut complete = interface.ensure_running();
-    complete &= services.update();
+fn start_missing(sessions: &mut [Session], services: &mut Services, programs: &mut [Program]) {
+    let mut complete = services.update();
+    for program in programs {
+        complete &= program.ensure_running();
+    }
     for session in sessions {
         complete &= session.ensure_running();
     }

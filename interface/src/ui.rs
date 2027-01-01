@@ -537,6 +537,16 @@ impl Ui {
             "Rustine".to_owned()
         };
         canvas.text(at(MARGIN, 6.0), text::DETAIL, theme::TEXT, &left);
+        if status.wifi {
+            let right = MARGIN + canvas.measure(text::DETAIL, &left);
+            icons::draw(
+                canvas,
+                &icons::WIFI,
+                at(right + 8.0, 6.0),
+                20.0,
+                theme::TEXT,
+            );
+        }
 
         // L'encoche du Wiko cache le milieu : l'état se résume à droite, sans mot. Les
         // icônes l'accompagnent, et les réglages l'écrivent en toutes lettres.
@@ -632,6 +642,7 @@ mod tests {
     fn ui() -> Result<Ui, &'static str> {
         let mut phone = Phone::default();
         phone.status.usb = true;
+        phone.status.wifi = true;
         phone.status.battery = Some(Reading {
             percent: 100,
             estimated: true,
@@ -741,6 +752,30 @@ mod tests {
         tap(&mut ui, 30.0, 690.0);
         ui.finger(0, Some(at(20.0, 60.0)));
         capture(&mut ui, "clavier-accents");
+        Ok(())
+    }
+
+    #[test]
+    fn wifi_screens_fit() -> Result<(), &'static str> {
+        use commun::wifi::Phase;
+        for (phase, name) in [(Phase::Connected, "connecte"), (Phase::Off, "eteint")] {
+            let mut ui = ui()?;
+            let panel = crate::wifi::tests::panel(phase);
+            ui.apps = vec![Box::new(Settings::with_wifi(panel))];
+            ui.current = Some(0);
+            capture(&mut ui, &format!("wifi-{name}"));
+            if phase == Phase::Connected {
+                tap(&mut ui, 100.0, 190.0);
+                capture(&mut ui, "wifi-reseau");
+                tap(&mut ui, 24.0, 60.0);
+                tap(&mut ui, 100.0, 250.0);
+                for x in [30.0, 66.0, 102.0] {
+                    tap(&mut ui, x, 600.0);
+                }
+                capture(&mut ui, "wifi-mot-de-passe");
+                assert_eq!(ui.header.title, "Mot de passe");
+            }
+        }
         Ok(())
     }
 }

@@ -9,9 +9,10 @@ Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premie
 Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne sont pas dans le dépôt : il faut les compiler une première fois.
 
 ```sh
-sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev
+sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev fdisk
 qemu/build-kernel.sh          # environ 2 min sur 4 cœurs
 qemu/build-busybox.sh         # demande les sources apt (deb-src)
+qemu/build-hostapd.sh         # borne Wi-Fi des tests
 sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init, l'interface et les applis
 ```
 
@@ -44,7 +45,7 @@ Pour installer la version suivante, ouvre Réglages puis « Installer une versio
 |---|---|
 | `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
 | `alive.rs` | signe de vie au démarrage : vibration et clignotement de l'écran |
-| `interface.rs` | lance l'interface et la relance si elle plante |
+| `programs.rs` | lance l'interface et le service Wi-Fi, et les relance s'ils plantent |
 | `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
 | `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
@@ -71,7 +72,7 @@ Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran
 | `ui.rs` | passe d'un écran à l'autre, dessine la barre d'état et l'en-tête |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
-| `home.rs`, `settings.rs`, `drawing.rs`, `terminal.rs` | les écrans |
+| `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
 | `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
 | `display.rs`, `input.rs`, `phone.rs` | `/dev/fb0`, tactile et boutons, batterie et luminosité |
 
@@ -118,6 +119,31 @@ chmod +x /data/services/releve
 Il démarre aussitôt, puis à chaque démarrage. Sa sortie va dans `/data/services-sortie/releve.txt`, sans limite de taille. Supprime le fichier pour l'arrêter.
 
 Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le remplissage manuel de `/dev`.
+
+## Le Wi-Fi
+
+Dans les réglages, « Wi-Fi » allume la radio, montre les réseaux et demande le mot de passe. Rustine se reconnecte ensuite toute seule, aussi après un redémarrage. Elle gère les réseaux WPA2 à mot de passe et les réseaux ouverts, pas encore WPA3.
+
+Dans un shell, `wifi` montre les réseaux, `wifi NOM` se connecte, `wifi --oublier NOM` oublie un réseau et `wifi --non` éteint la radio.
+
+Le pilote et le firmware appartiennent au fabricant. Ils ne sont ni dans ce dépôt ni dans l'image : Rustine les lit dans la partition `vendor` du téléphone, en lecture seule. Il faut donc garder la partition `super` d'origine.
+
+Un service, `wifi --service`, fait tout le travail. L'init le lance et le relance. Si le téléphone redémarre moins d'une minute après l'allumage de la radio, le Wi-Fi reste éteint au démarrage suivant : un pilote qui plante ne peut pas bloquer le téléphone.
+
+| Fichier de `wifi/src` | Rôle |
+|---|---|
+| `service.rs` | le service : allume, se connecte, se reconnecte |
+| `partitions.rs` | trouve `vendor` dans `super` et la monte |
+| `chip.rs` | charge le pilote, allume la puce et lui donne son firmware |
+| `netlink.rs`, `radio.rs` | commandent la radio par `nl80211` |
+| `scan.rs` | lit ce qu'annoncent les bornes |
+| `packets.rs`, `wpa.rs` | prouvent qu'on a le mot de passe et reçoivent les clés (WPA2) |
+| `known.rs` | garde les réseaux connus dans `/data/wifi`, lisible par root seulement |
+| `report.rs` | écrit le déroulement dans `/data/wifi.txt` et le journal, sans mot de passe ni nom de réseau |
+
+L'adresse IP vient de `udhcpc`, de BusyBox, avec le script `qemu/adresse.sh`. Le mot de passe n'est pas gardé, mais la clé qui en est tirée suffit pour entrer sur ce réseau.
+
+Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus dans une sauvegarde de `super`.
 
 ## Limites
 

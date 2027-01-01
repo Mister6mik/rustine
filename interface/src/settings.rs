@@ -1,6 +1,6 @@
-//! Réglages : batterie, place libre et luminosité.
+//! Réglages : batterie, place libre, Wi-Fi et luminosité.
 
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 use nix::sys::{statvfs::statvfs, utsname::uname};
 
@@ -8,10 +8,12 @@ use crate::{
     app::{App, TOP},
     packages::data_is_mounted,
     phone::{Phone, Stop, battery_state},
+    wifi::Panel,
 };
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     icons::{self, Icon},
+    protocol::Header,
     text,
     theme::{self, MARGIN},
     widgets::{self, GAUGE, Kind, Phase, Press, TOUCH, Touch},
@@ -25,13 +27,14 @@ const SECTION: f32 = 28.0 + GAUGE + 24.0;
 struct Shown {
     battery: Option<(u32, bool)>,
     brightness: u8,
-    pressed: bool,
+    pressed: Option<usize>,
 }
 
 /// L'écran des réglages.
 #[derive(Default)]
 pub struct Settings {
     shown: Option<Shown>,
+    height: f32,
     /// Octets utilisés et total de `/data`, s'il existe.
     storage: Option<(u64, u64)>,
     /// Doigt posé sur la jauge de luminosité.
@@ -39,7 +42,10 @@ pub struct Settings {
     /// Zone à toucher de cette jauge, connue au premier dessin.
     slider: Rect,
     press: Press,
-    button: Rect,
+    /// « Wi-Fi », puis « Installer une version ».
+    buttons: [Rect; 2],
+    /// Écran Wi-Fi, s'il est ouvert.
+    wifi: Option<Panel>,
 }
 
 impl App for Settings {
@@ -51,6 +57,38 @@ impl App for Settings {
         icons::SETTINGS
     }
 
+    fn header(&self) -> Header {
+        let panel = self.wifi.as_ref().map(Panel::header);
+        panel.unwrap_or_else(|| Header::new(self.name()))
+    }
+
+    fn back(&mut self) -> bool {
+        let Some(panel) = &mut self.wifi else {
+            return false;
+        };
+        if !panel.back() {
+            self.wifi = None;
+            self.shown = None;
+        }
+        true
+    }
+
+    fn sleep(&mut self) {
+        if let Some(panel) = &mut self.wifi {
+            panel.release();
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.wifi.as_ref().map(Panel::deadline)
+    }
+
+    fn tick(&mut self) {
+        if let Some(panel) = &mut self.wifi {
+            panel.tick();
+        }
+    }
+
     fn open(&mut self) {
         self.storage = storage();
     }
@@ -58,11 +96,23 @@ impl App for Settings {
     fn close(&mut self) {
         self.sliding = None;
         self.press = Press::default();
+        self.wifi = None;
+        self.shown = None;
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
-        if self.press.handle(touch, &[self.button]).is_some() {
-            phone.wanted_stop = Some(Stop::Fastboot);
+        if let Some(panel) = &mut self.wifi {
+            panel.touch(touch, self.height);
+            return;
+        }
+        match self.press.handle(touch, &self.buttons) {
+            Some(0) => {
+                self.sliding = None;
+                self.wifi = Some(Panel::new());
+                return;
+            }
+            Some(_) => phone.wanted_stop = Some(Stop::Fastboot),
+            None => {}
         }
         if touch.phase == Phase::Down && self.sliding.is_none() && self.slider.contains(touch.at) {
             self.sliding = Some(touch.finger);
@@ -80,6 +130,12 @@ impl App for Settings {
     }
 
     fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, full: bool) {
+        self.height = canvas.height();
+        if let Some(panel) = &mut self.wifi {
+            // L'écran vient d'être ouvert si celui des réglages était encore affiché.
+            panel.draw(canvas, full || self.shown.take().is_some());
+            return;
+        }
         let shown = Shown {
             battery: phone
                 .status
@@ -87,7 +143,7 @@ impl App for Settings {
                 .as_ref()
                 .map(|b| (b.percent, b.charging)),
             brightness: phone.brightness(),
-            pressed: self.press.current().is_some(),
+            pressed: self.press.current(),
         };
         if !full && self.shown.as_ref() == Some(&shown) {
             return;
@@ -133,15 +189,17 @@ impl App for Settings {
 
         // Ce qui se touche est en bas, sous le pouce.
         let bottom = height - MARGIN - SECTION;
-        self.button = Rect::new(MARGIN, bottom - 24.0 - TOUCH, WIDTH - 2.0 * MARGIN, TOUCH);
-        widgets::button(
-            canvas,
-            self.button,
-            Kind::Secondary,
-            Some(icons::USB),
-            "Installer une version",
-            shown.pressed,
-        );
+        let labels = [
+            (icons::WIFI, "Wi-Fi"),
+            (icons::USB, "Installer une version"),
+        ];
+        let install = bottom - 24.0 - TOUCH;
+        self.buttons = [install - 12.0 - TOUCH, install]
+            .map(|top| Rect::new(MARGIN, top, WIDTH - 2.0 * MARGIN, TOUCH));
+        for (index, (place, (icon, label))) in self.buttons.iter().zip(labels).enumerate() {
+            let pressed = shown.pressed == Some(index);
+            widgets::button(canvas, *place, Kind::Secondary, Some(icon), label, pressed);
+        }
         let top = heading(canvas, bottom, "Luminosité");
         let level = percent(shown.brightness.into(), 255);
         let state = ("Glisse pour régler", theme::TEXT_SOFT);
@@ -175,6 +233,17 @@ fn storage() -> Option<(u64, u64)> {
         u64::from(info.blocks_free()),
     );
     Some((total.saturating_sub(free) * size, total * size))
+}
+
+#[cfg(test)]
+impl Settings {
+    /// Réglages ouverts sur l'écran Wi-Fi, avec un état inventé.
+    pub fn with_wifi(panel: Panel) -> Self {
+        Self {
+            wifi: Some(panel),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]

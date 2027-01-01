@@ -58,6 +58,13 @@ pub const BATTERY: Icon = icon(
 );
 /// Port USB.
 pub const USB: Icon = icon("M12 19V4M12 15l5-3V8M12 12L7 9V6", 12.0, 20.0, 2.5);
+/// Wi-Fi, connecté.
+pub const WIFI: Icon = icon(
+    "M4 10a11.5 11.5 0 0 1 16 0M7.5 14a6.5 6.5 0 0 1 9 0",
+    12.0,
+    18.5,
+    2.5,
+);
 /// Attention.
 pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 /// Éteindre.

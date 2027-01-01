@@ -1,4 +1,6 @@
-//! Lecture de la batterie et du rétroéclairage dans `/sys`.
+//! Lecture de la batterie et du rétroéclairage dans `/sys`, et dialogue avec le Wi-Fi.
+
+pub mod wifi;
 
 use std::{
     fs,
