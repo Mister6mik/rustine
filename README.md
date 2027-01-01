@@ -2,7 +2,7 @@
 
 Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premier programme (`/init`, PID 1) est écrit en Rust.
 
-**État : fonctionne dans QEMU (ARM 32 bits). Jamais encore lancé sur le téléphone.**
+**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), et donne un shell par USB. Le reste est testé dans QEMU (ARM 32 bits).**
 
 ## Compiler
 
@@ -32,6 +32,7 @@ python3 qemu/test.py # vérifie automatiquement le comportement
 |---|---|
 | `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
 | `alive.rs` | signe de vie au démarrage : vibration et clignotement de l'écran |
+| `screen.rs` | dessine le logo sur `/dev/fb0` au démarrage |
 | `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
 | `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
@@ -43,7 +44,8 @@ Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le rempliss
 ## Limites
 
 - Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
-- Le shell par USB est testé avec un port USB simulé (`dummy_hcd`), pas avec le contrôleur USB du Wiko.
+- Les tests automatiques simulent le port USB (`dummy_hcd`) et l'écran (`virtio-gpu`) : ils ne remplacent pas un essai sur le Wiko.
+- L'affichage demande un écran `fbdev` en 32 bits par pixel.
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès.
 
 ## Licence

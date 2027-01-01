@@ -1,7 +1,12 @@
 #!/bin/sh
 # Démarre le mini-OS dans QEMU avec 1 Go de RAM, comme le Wiko. Ctrl+A puis X pour quitter.
 # Les arguments sont ajoutés à la ligne de commande du noyau.
+# RUSTINE_QMP=chemin ouvre une prise de contrôle QEMU, utilisée par les tests pour capturer l'écran.
 here=$(cd "$(dirname "$0")" && pwd)
+qmp=${RUSTINE_QMP:+-qmp unix:$RUSTINE_QMP,server=on,wait=off}
+# $qmp sans guillemets : vide, il ne doit donner aucun argument.
+# shellcheck disable=SC2086
 exec qemu-system-arm -M virt -cpu cortex-a7 -smp 4 -m 1024 -nographic -no-reboot \
+    -global virtio-mmio.force-legacy=false -device virtio-gpu-device,xres=720,yres=1560 $qmp \
     -kernel "$here/out/zImage" -initrd "$here/out/initramfs.gz" \
     -append "console=ttyAMA0 panic=-1 $*"
