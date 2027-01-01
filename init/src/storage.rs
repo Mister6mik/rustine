@@ -37,6 +37,12 @@ static WORKER: OnceLock<Thread> = OnceLock::new();
 /// L'arrêt est en cours : `/data` doit être libéré.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// Vrai si `/data` est monté et n'est pas en cours de fermeture.
+pub fn is_ready() -> bool {
+    READY.load(Ordering::SeqCst) && !CLOSING.load(Ordering::SeqCst)
+}
 
 /// Ouvre `/data` et y tient le journal, dans un thread à part.
 pub fn start() {
@@ -84,6 +90,7 @@ fn run() {
         if let Some(mut file) = journal {
             let _ = flush(&mut file);
         }
+        READY.store(false, Ordering::SeqCst);
         unmount();
         CLOSED.store(true, Ordering::SeqCst);
         while CLOSING.load(Ordering::SeqCst) {
@@ -100,6 +107,7 @@ fn open() -> io::Result<File> {
     let path = format!("/dev/{device}");
     mount(Some(path.as_str()), DATA, Some("ext4"), flags, None::<&str>)?;
     log(&format!("stockage : {device} dans {DATA}"));
+    READY.store(true, Ordering::SeqCst);
     open_journal()
 }
 

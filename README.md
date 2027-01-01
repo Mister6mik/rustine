@@ -50,12 +50,23 @@ Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur *
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
 | `usb.rs` | fait du téléphone un port série USB (ACM), vu comme un port COM sous Windows |
 | `battery.rs` | suit la batterie, et arrête le téléphone quand elle est vide |
+| `services.rs` | lance les programmes de `/data/services` et les relance |
 | `storage.rs` | monte `/data` et y tient le journal |
 | `power.rs` | `poweroff` et `reboot` propres |
 
 Sur le téléphone, chaque doigt dessine un trait. Les boutons de volume règlent la luminosité. Power éteint l'écran puis le rallume sur le logo, et un appui de 1,5 seconde arrête le téléphone.
 
 Rustine garde ses fichiers dans `/data` si une partition ext4 nommée `RUSTINE` existe. Aucune autre partition n'est montée. Le journal de l'init est dans `/data/journal.txt`.
+
+Pour ajouter un service, mets un programme ou un script dans `/data/services` et rends-le exécutable :
+
+```sh
+mkdir -p /data/services
+echo 'while true; do uptime; sleep 60; done' > /data/services/releve
+chmod +x /data/services/releve
+```
+
+Il démarre aussitôt, puis à chaque démarrage. Sa sortie va dans `/data/services-sortie/releve.txt`, sans limite de taille. Supprime le fichier pour l'arrêter.
 
 Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le remplissage manuel de `/dev`.
 
