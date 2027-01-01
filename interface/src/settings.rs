@@ -100,7 +100,7 @@ impl App for Settings {
         if let Some(battery) = &phone.status.battery {
             let percent = percent(battery.percent.into(), 100);
             let state = battery_state(battery).unwrap_or(("Sur batterie", theme::TEXT_SOFT));
-            widgets::gauge(canvas, top, percent, &format!("{percent} %"), state);
+            widgets::gauge(canvas, top, percent, &battery.label(), state);
         } else {
             canvas.text(at(MARGIN, top), text::BODY, theme::TEXT, "Aucune batterie.");
         }

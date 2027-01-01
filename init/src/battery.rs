@@ -31,7 +31,7 @@ fn describe(reading: &Reading) -> String {
     let volts = reading.microvolts.map_or_else(String::new, |v| {
         format!(", {},{:02} V", v / 1_000_000, v / 10_000 % 100)
     });
-    format!("batterie : {} %, {state}{volts}", reading.percent)
+    format!("batterie : {}, {state}{volts}", reading.label())
 }
 
 /// Surveille la batterie dans un thread à part.
@@ -47,9 +47,9 @@ fn run() {
     let mut low = 0;
     loop {
         if let Some(reading) = battery(Path::new("/sys/class/power_supply")) {
-            // Une ligne par tranche de 10 % ou par branchement : le journal reste lisible.
+            // Une ligne tous les 10 % ou par branchement : le journal reste lisible.
             let news = reported.as_ref().is_none_or(|old| {
-                old.charging != reading.charging || old.percent / 10 != reading.percent / 10
+                old.charging != reading.charging || old.percent.abs_diff(reading.percent) >= 10
             });
             low = if is_low(&reading) { low + 1 } else { 0 };
             if news || low == 1 {
@@ -73,6 +73,7 @@ mod tests {
     fn describes_the_reading_for_the_journal() {
         let reading = Reading {
             percent: 63,
+            estimated: false,
             charging: true,
             microvolts: Some(3_871_000),
         };
@@ -91,11 +92,11 @@ mod tests {
             ("Discharging", "-1", false),
         ] {
             let uevent = format!(
-                "POWER_SUPPLY_STATUS={status}\nPOWER_SUPPLY_CAPACITY=5\n\
+                "POWER_SUPPLY_STATUS={status}\nPOWER_SUPPLY_CAPACITY=-1\n\
                  POWER_SUPPLY_VOLTAGE_NOW={volts}\n"
             );
             let reading = Reading::parse(&uevent);
-            assert_eq!(reading.map(|r| is_low(&r)), Some(low), "{status} {volts}");
+            assert_eq!(reading.is_some_and(|r| is_low(&r)), low, "{status} {volts}");
         }
     }
 }

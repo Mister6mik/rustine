@@ -361,7 +361,7 @@ impl Ui {
         let mut right = WIDTH - MARGIN;
         if let Some(battery) = &status.battery {
             let color = phone::battery_state(battery).map_or(theme::TEXT, |(_, color)| color);
-            let label = format!("{} %", battery.percent);
+            let label = battery.label();
             right -= canvas.measure(text::DETAIL, &label);
             canvas.text(at(right, 6.0), text::DETAIL, color, &label);
             right -= 24.0;
@@ -451,6 +451,7 @@ mod tests {
         phone.status.usb = true;
         phone.status.battery = Some(Reading {
             percent: 100,
+            estimated: true,
             charging: true,
             microvolts: None,
         });

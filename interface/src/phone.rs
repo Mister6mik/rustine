@@ -71,7 +71,7 @@ impl Phone {
             // La tension bouge sans arrêt et la barre ne la montre pas.
             battery: battery(Path::new("/sys/class/power_supply")).map(|reading| Reading {
                 microvolts: None,
-                ..reading
+                ..reading.steadied(self.status.battery.as_ref())
             }),
             usb: usb_connected(),
         };
