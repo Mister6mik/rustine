@@ -31,6 +31,7 @@ python3 qemu/test.py # vérifie automatiquement le comportement
 | Fichier | Rôle |
 |---|---|
 | `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
+| `alive.rs` | signe de vie au démarrage : vibration et clignotement de l'écran |
 | `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
 | `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
