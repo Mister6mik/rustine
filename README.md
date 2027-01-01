@@ -12,7 +12,7 @@ Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne 
 sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev
 qemu/build-kernel.sh          # environ 2 min sur 4 cœurs
 qemu/build-busybox.sh         # demande les sources apt (deb-src)
-sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init et l'interface
+sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init, l'interface et les applis
 ```
 
 Le résultat va dans `qemu/out/`.
@@ -24,7 +24,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-`qemu/test.py devtmpfs` et `qemu/test.py nodevtmpfs` lancent chacun une moitié des vérifications, et peuvent tourner en même temps.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage` et `applis` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -56,7 +56,7 @@ Pour installer la version suivante, ouvre Réglages puis « Installer une versio
 
 ## L'interface
 
-Un second programme, `/sbin/interface`, dessine l'écran d'accueil et les applis. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
+Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre applis intégrées. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
 
 - **Dessin** : chaque doigt laisse un trait de sa couleur.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
@@ -67,16 +67,41 @@ Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
-| `main.rs` | boucle principale et liste des applis |
+| `main.rs` | boucle principale et liste des applis intégrées |
 | `ui.rs` | passe d'un écran à l'autre, dessine la barre d'état et l'en-tête |
-| `app.rs` | ce qu'une appli doit fournir |
-| `home.rs`, `dialog.rs`, `settings.rs`, `drawing.rs`, `terminal.rs` | les écrans |
-| `grid.rs`, `keyboard.rs`, `process.rs` | émulateur de terminal, clavier, programme dans un pseudo-terminal |
-| `canvas.rs`, `text.rs`, `icons.rs`, `theme.rs`, `widgets.rs` | dessin des formes, du texte et des icônes |
-| `display.rs`, `input.rs` | `/dev/fb0`, tactile et boutons |
-| `phone.rs`, `clock.rs` | batterie, USB, luminosité, heure de Paris |
+| `app.rs` | ce qu'une appli doit fournir à l'interface |
+| `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
+| `home.rs`, `settings.rs`, `drawing.rs`, `terminal.rs` | les écrans |
+| `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
+| `display.rs`, `input.rs`, `phone.rs` | `/dev/fb0`, tactile et boutons, batterie et luminosité |
 
-Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test -p interface` y enregistre des images PPM.
+Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test` y enregistre des images PPM.
+
+## Les applis
+
+Trois applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
+
+- **Horloge** : l'heure, un minuteur et un chronomètre avec des tours. Le minuteur continue en arrière-plan, et revient à l'écran quand il sonne.
+- **Bloc-notes** : des notes enregistrées toutes seules.
+- **Snake** : glisse le doigt pour tourner. Le record est gardé.
+
+Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête et revient à l'accueil. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
+
+### Écrire une appli
+
+Une appli utilise la bibliothèque `appli` : dessin, texte, boutons, clavier, et les échanges avec l'interface. Il y a un exemple minimal en tête de `appli/src/lib.rs`, et Snake est un bon modèle complet. Crée un dossier `applis/<id>` avec :
+
+- `Cargo.toml`, dont le paquet porte le même nom que le dossier, et `src/main.rs` ;
+- `appli.toml` : trois lignes `id = "snake"`, `nom = "Snake"` et `version = "1"` ;
+- `icone.svg` : 24 unités de côté, un seul `<path>` en traits et au plus un `<circle>`, la pastille.
+
+`sudo -E qemu/build-initramfs.sh` la livre alors avec Rustine. Pour l'ajouter à un téléphone sans changer d'image, fabrique son paquet :
+
+```sh
+applis/fabriquer.sh <id>     # donne qemu/out/applis/<id>.rustine
+```
+
+Un paquet `.rustine` est une archive `tar` de trois fichiers : `appli.toml`, `icone.svg` et `appli`, un programme ARM 32 bits statique. Posé dans `/data/applis`, il est installé dès que l'accueil est affiché. Un paquet refusé est renommé en `.refuse`, et le journal dit pourquoi. Pour retirer une appli : `rm -r /data/applis/<id>`.
 
 ## Fichiers et services
 
@@ -103,4 +128,4 @@ Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le rempliss
 
 ## Licence
 
-Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `interface/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](interface/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).
+Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `appli/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](appli/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).

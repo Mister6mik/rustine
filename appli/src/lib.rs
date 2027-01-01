@@ -1,7 +1,7 @@
 //! Tout ce qu'il faut pour écrire une appli Rustine.
 //!
 //! Une appli est un programme à part, qui dessine dans la zone sous l'en-tête : 360 unités
-//! de large, et 692 de haut sur le Wiko. Elle fournit le trait [`Program`], puis appelle
+//! de large, et 692 de haut sur le Wiko. Elle fournit le trait [`Program`](program::Program), puis appelle
 //! [`run`]. L'interface de Rustine se sert des mêmes outils de dessin.
 //!
 //! ```no_run

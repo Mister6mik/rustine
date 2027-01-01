@@ -149,7 +149,8 @@ def unit(x, y):
     return round(x * 2), round(y * 2)
 
 
-TILES = {"Dessin": (95, 510), "Terminal": (265, 510), "Journal": (95, 635), "Réglages": (265, 635)}
+TILES = {"Horloge": (95, 264), "Bloc-notes": (265, 264), "Snake": (95, 388), "Dessin": (265, 388),
+         "Terminal": (95, 512), "Journal": (265, 512), "Réglages": (95, 636)}
 BACK = (28, 60)
 
 
@@ -163,7 +164,7 @@ def open_app(m, name):
 
 
 def type_text(m, text):
-    """Tape des lettres minuscules, des espaces et Entrée sur le clavier de l'écran."""
+    """Tape des lettres, des espaces et Entrée sur le clavier de l'écran."""
     for c in text:
         for row, keys in enumerate(("azertyuiop", "qsdfghjklm", "wxcvbn")):
             if c in keys:
@@ -211,7 +212,7 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     time.sleep(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(332, 468)) == "ff6b2c")
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 468)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -369,6 +370,96 @@ def storage():
         check("/data n'est agrandi qu'une fois", "init: stockage agrandi" not in m.log.decode(errors="replace"))
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage}
+def user_of(m, program):
+    """Utilisateur d'un programme qui tourne, ou None."""
+    found = re.search(rf"^\s*(\d+)\s+{re.escape(program)}", m.sh("ps -o user,args"), re.M)
+    return found and int(found[1])
+
+
+def apps():
+    print("--- applis", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk, package = os.path.join(folder, "data.img"), os.path.join(folder, "snake.rustine")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "snake", package], check=True)
+        # Le même programme, sous un autre nom : une appli ajoutée par l'utilisateur.
+        with open(package, "rb") as archive:
+            added = archive.read().replace(b'id = "snake"\nnom = "Snake"', b'id = "essai"\nnom = "Essai"', 1)
+        for name, data in (("essai", added), ("casse", added[:5000])):
+            with open(os.path.join(folder, name), "wb") as archive:
+                archive.write(data)
+        commands = ["mkdir applis", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse"))]
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli essai installee")
+        check("un paquet posé dans /data/applis est installé", True)
+        time.sleep(2)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("ls /data/applis")
+        check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
+        time.sleep(3)
+        tap(m, 265, 636)  # la huitième tuile
+        m.expect(b"interface: ouvre Essai")
+        time.sleep(1)
+        check("l'appli ajoutée s'ouvre", user_of(m, "/data/applis/essai/appli"), m.sh("ps -o user,args"))
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+
+        open_app(m, "Horloge")
+        time.sleep(1)
+        user = user_of(m, "/applis/horloge/appli")
+        check("chaque appli a son utilisateur, jamais root", user and user >= 10000
+              and user != user_of(m, "/data/applis/essai/appli"), user)
+        tap(m, 180, 750)  # « Minuteur »
+        time.sleep(1)
+        tap(m, 180, 676)  # « Démarrer »
+        time.sleep(1)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        time.sleep(1)
+        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 220)) == "ff6b2c")
+
+        open_app(m, "Bloc-notes")
+        time.sleep(1)
+        tap(m, 180, 740)  # « Nouvelle note »
+        time.sleep(1)
+        type_text(m, "bonjour a tous")
+        time.sleep(1)
+        m.screenshot()
+        tap(m, *BACK)  # la note
+        time.sleep(1)
+        tap(m, *BACK)  # la liste
+        m.expect(b"interface: accueil")
+        out = m.sh("cd /data/donnees; ls -ld bloc-notes; cat bloc-notes/note-1; cd /")
+        check("une note tapée est gardée dans un dossier privé", "drwx------" in out
+              and "bonjour a tous" in out.lower(), out)
+
+        open_app(m, "Snake")
+        time.sleep(1)
+        tap(m, 180, 740)  # « Jouer »
+        time.sleep(1)
+        m.send(b"killall -9 appli\n")
+        m.expect(b"interface: accueil")
+        check("une appli qui plante ramène à l'accueil", True)
+        open_app(m, "Snake")
+        time.sleep(1)
+        m.send(b"killall -STOP appli\n")
+        time.sleep(1)
+        tap(m, *BACK)
+        m.expect(b"interface: snake ne repond plus")
+        check("une appli bloquée est arrêtée", True)
+        m.send(b"rm -r /data/applis/essai\n")
+        m.expect(PROMPT)
+        time.sleep(4)
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(265, 600)) == "14171a")
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

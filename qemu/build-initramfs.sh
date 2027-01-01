@@ -1,5 +1,5 @@
 #!/bin/sh
-# Assemble l'initramfs : init et interface Rust + BusyBox. À lancer en root (ou via fakeroot) à cause de mknod.
+# Assemble l'initramfs : init, interface et applis Rust + BusyBox. À lancer en root (ou via fakeroot) à cause de mknod.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/out
@@ -11,6 +11,13 @@ mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "
 bin=$here/../target/armv7-unknown-linux-musleabihf/release
 install -m 755 "$bin/init" "$root/init"
 install -m 755 "$bin/interface" "$root/sbin/interface"
+for manifest in "$here"/../applis/*/appli.toml; do
+    folder=$(dirname "$manifest")
+    id=$(basename "$folder")
+    mkdir -p "$root/applis/$id"
+    install -m 644 "$manifest" "$folder/icone.svg" "$root/applis/$id"
+    install -m 755 "$bin/$id" "$root/applis/$id/appli"
+done
 install -m 755 "$out/busybox" "$root/bin/busybox"
 # Liens relatifs : ils restent valables une fois dans l'initramfs.
 for cmd in $(cat "$here/commands.txt"); do ln -s busybox "$root/bin/$cmd"; done
