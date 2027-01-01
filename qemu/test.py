@@ -298,7 +298,7 @@ def storage():
     with tempfile.TemporaryDirectory() as folder:
         disk = os.path.join(folder, "data.img")
         subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
-        os.truncate(disk, 4 << 30)  # petite image dans une grande partition
+        os.truncate(disk, 23 << 29)  # 11,5 Gio, comme userdata sur le Wiko
         set_magic(disk, b"\0\0")
         m = Machine(disk=disk)
         m.expect(b"init: stockage : aucune partition RUSTINE")
@@ -311,7 +311,7 @@ def storage():
         m.send(b"\n")  # l'invite a pu s'afficher avant ce message
         m.expect(PROMPT)
         out = m.sh("df -m /data")
-        check("/data occupe toute la partition", int(out.split("/data")[0].split()[-4]) > 3900, out)
+        check("/data occupe toute la partition", int(out.split("/data")[0].split()[-4]) > 11300, out)
         m.sh("echo bonjour > /data/essai")
         # Le service dure, ou meurt tout de suite si /tmp/vite existe.
         m.sh("mkdir /data/services; echo 'echo debut; [ -f /tmp/vite ] || exec sleep 1000' > /data/services/test")
