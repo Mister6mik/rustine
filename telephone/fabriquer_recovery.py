@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Fabrique une image `recovery` contenant Rustine à partir de celle du téléphone.
+"""Fabrique une image `recovery` ou `boot` contenant Rustine à partir de celle du téléphone.
 
     python fabriquer_recovery.py recovery.bin initramfs.gz recovery-rustine.bin
 
 Le noyau, les device trees et la ligne de commande d'origine sont conservés : seul le ramdisk
 change. Ce script ne touche pas au téléphone et ne modifie pas l'image d'origine.
 
-La fin de la partition contient la signature Android Verified Boot (AVB). Elle est laissée à sa
-place : une fois le bootloader déverrouillé, AVB tolère une signature qui ne correspond plus,
+La fin de la partition contient la signature Android Verified Boot (AVB). Elle est gardée, et
+déplacée seulement si la nouvelle image a besoin de sa place : une fois le bootloader déverrouillé, AVB tolère une signature qui ne correspond plus,
 mais pas une signature absente.
 """
 import gzip
@@ -27,6 +27,8 @@ FIELDS = ("magic kernel_size kernel_addr ramdisk_size ramdisk_addr second_size s
 SECTIONS = ("kernel", "ramdisk", "second", "recovery_dtbo", "dtb")
 # Pied de page AVB, gros-boutiste : magie, version, taille d'origine, position et taille du bloc signé.
 FOOTER = struct.Struct(">4sIIQQQ28x")
+# Alignement du bloc signé dans la partition.
+AVB_BLOCK = 4096
 # Enveloppe que les anciens chargeurs MediaTek attendent autour du noyau et du ramdisk.
 MTK_MAGIC = b"\x88\x16\x88\x58"
 
@@ -78,14 +80,32 @@ def build(head, parts):
     return header + padding(len(header), page) + body
 
 
-def signature_start(image):
-    """Position du bloc signé AVB qui termine la partition."""
+def signature(image):
+    """Position et taille du bloc signé AVB, annoncées par le pied de page en fin de partition."""
     magic, _, _, _, offset, size = FOOTER.unpack_from(image, len(image) - FOOTER.size)
     if magic != b"AVBf":
         raise ImageError("pas de pied de page AVB : ce fichier n'est pas la partition complète")
     if offset + size > len(image) - FOOTER.size or image[offset:offset + 4] != b"AVB0":
         raise ImageError("la signature AVB est abîmée")
-    return offset
+    return offset, size
+
+
+def fit_signature(image, original):
+    """Complète `image` jusqu'à la taille de la partition, signature comprise."""
+    offset, size = signature(original)
+    if len(image) <= offset:
+        return image.ljust(offset, b"\0") + original[offset:]
+    # Trop grande : le bloc signé passe après l'image, et le pied de page suit.
+    if any(original[offset + size:-FOOTER.size]):
+        raise ImageError("des données inconnues suivent la signature AVB")
+    moved = len(image) + len(padding(len(image), AVB_BLOCK))
+    # Le dernier bloc est réservé au pied de page, comme le fait avbtool.
+    if moved + size > len(original) - AVB_BLOCK:
+        raise ImageError(f"image trop grande : {len(image)} octets pour une partition de {len(original)}")
+    magic, major, minor, *_ = FOOTER.unpack_from(original, len(original) - FOOTER.size)
+    footer = FOOTER.pack(magic, major, minor, len(image), moved, size)
+    signed = image.ljust(moved, b"\0") + original[offset:offset + size]
+    return signed.ljust(len(original) - FOOTER.size, b"\0") + footer
 
 
 def check_ramdisk(ramdisk):
@@ -106,16 +126,15 @@ def replace_ramdisk(original, ramdisk):
         raise ImageError(f"ramdisk d'origine non gzip (début : {parts['ramdisk'][:4].hex()})")
     if parts["kernel"].startswith(MTK_MAGIC):
         raise ImageError("le noyau a une enveloppe MediaTek, ce format n'est pas géré")
-    tail = signature_start(original)
-    image = build(head, {**parts, "ramdisk": ramdisk})
-    if len(image) > tail:
-        raise ImageError(f"image trop grande : {len(image)} octets pour {tail} disponibles")
-    result = image.ljust(tail, b"\0") + original[tail:]
+    result = fit_signature(build(head, {**parts, "ramdisk": ramdisk}), original)
 
     # Relecture : tout doit être identique à l'original, sauf le ramdisk.
     _, again = parse(result)
     if len(result) != len(original) or again != {**parts, "ramdisk": ramdisk}:
         raise ImageError("la relecture de l'image ne correspond pas")
+    (old, size), (new, new_size) = signature(original), signature(result)
+    if original[old:old + size] != result[new:new + new_size]:
+        raise ImageError("la signature AVB a été modifiée")
     return result
 
 
