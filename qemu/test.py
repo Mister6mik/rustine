@@ -299,6 +299,8 @@ def storage():
         disk = os.path.join(folder, "data.img")
         subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
         os.truncate(disk, 23 << 29)  # 11,5 Gio, comme userdata sur le Wiko
+        # Un dossier prend la place du journal, pour le faire échouer.
+        subprocess.run(["debugfs", "-w", "-R", "mkdir journal.txt", disk], check=True, capture_output=True)
         set_magic(disk, b"\0\0")
         m = Machine(disk=disk)
         m.expect(b"init: stockage : aucune partition RUSTINE")
@@ -308,10 +310,12 @@ def storage():
         m.expect(b"init: stockage : vda dans /data")
         check("une partition tardive est ouverte", True)
         m.expect(b"init: stockage agrandi a toute la partition")
+        m.expect(b"init: journal : Is a directory")
         m.send(b"\n")  # l'invite a pu s'afficher avant ce message
         m.expect(PROMPT)
         out = m.sh("df -m /data")
         check("/data occupe toute la partition", int(out.split("/data")[0].split()[-4]) > 11300, out)
+        m.sh("rm -r /data/journal.txt")  # il est rouvert un peu plus tard, voir la suite
         m.sh("echo bonjour > /data/essai")
         # Le service dure, ou meurt tout de suite si /tmp/vite existe.
         m.sh("mkdir /data/services; echo 'echo debut; [ -f /tmp/vite ] || exec sleep 1000' > /data/services/test")
@@ -350,6 +354,14 @@ def storage():
         m.expect(b"init: service test arrete")
         out = m.sh("sleep 1; ps")
         check("service supprimé : ses programmes s'arrêtent", "sleep 1000" not in out, out)
+        m.sh("echo 'trap : TERM; while :; do sleep 1; done' > /data/services/sourd")
+        m.send(b"chmod +x /data/services/sourd\n")
+        m.expect(b"init: service sourd lance")
+        time.sleep(1)
+        m.send(b"rm /data/services/sourd\n")
+        m.expect(b"init: service sourd force a s'arreter")
+        out = m.sh("sleep 2; ps")
+        check("un service qui ignore la demande est arrêté de force", "services/sourd" not in out, out)
         m.send(b"reboot\n")
         m.finish(b"reboot: Restarting system")
         check("reboot redémarre la machine", True)

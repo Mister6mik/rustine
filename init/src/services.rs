@@ -17,6 +17,7 @@ use std::{
 };
 
 use nix::{
+    errno::Errno,
     sys::signal::{SigSet, Signal, kill, killpg},
     unistd::{Pid, setsid},
 };
@@ -28,6 +29,8 @@ const SCAN_PERIOD: Duration = Duration::from_secs(2);
 /// Un service qui tient moins longtemps est considéré comme en échec.
 const HEALTHY: Duration = Duration::from_secs(10);
 const MAX_DELAY: Duration = Duration::from_secs(60);
+/// Temps laissé à un service supprimé pour s'arrêter de lui-même.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `$0` est le nom du service. L'ancienne sortie est gardée, pour comprendre un plantage.
 const LAUNCHER: &str = r#"
@@ -88,14 +91,23 @@ struct Service {
     delay: Duration,
 }
 
+/// Un service supprimé, dont des programmes tournent encore.
+#[derive(Debug)]
+struct Stopping {
+    name: String,
+    group: Pid,
+    since: Instant,
+}
+
 /// Les services connus de PID 1.
 #[derive(Debug, Default)]
 pub struct Services {
     known: Vec<Service>,
+    stopping: Vec<Stopping>,
 }
 
 impl Services {
-    /// Lance et arrête ce qu'il faut. Renvoie `true` s'il ne reste rien à lancer.
+    /// Lance et arrête ce qu'il faut. Renvoie `true` s'il ne reste rien à faire.
     pub fn update(&mut self) -> bool {
         let wanted = WANTED
             .lock()
@@ -107,9 +119,21 @@ impl Services {
                 log(&format!("service {} arrete", service.name));
                 // Le service est chef de son groupe : ses enfants partent avec lui.
                 let _ = killpg(pid, Signal::SIGTERM);
+                self.stopping.push(Stopping {
+                    name: service.name.clone(),
+                    group: pid,
+                    since: Instant::now(),
+                });
             }
             keep
         });
+        self.forget_stopped();
+        for service in &self.stopping {
+            if service.since.elapsed() >= STOP_TIMEOUT {
+                log(&format!("service {} force a s'arreter", service.name));
+                let _ = killpg(service.group, Signal::SIGKILL);
+            }
+        }
         for name in wanted {
             if !self.known.iter().any(|service| service.name == name) {
                 self.known.push(Service {
@@ -121,9 +145,11 @@ impl Services {
             }
         }
 
-        let mut complete = true;
+        let mut complete = self.stopping.is_empty();
         for service in &mut self.known {
-            if service.pid.is_none() && service.started.elapsed() >= service.delay {
+            // Remis aussitôt après avoir été supprimé, il attend la fin de l'ancien.
+            let stopping = self.stopping.iter().any(|old| old.name == service.name);
+            if service.pid.is_none() && !stopping && service.started.elapsed() >= service.delay {
                 service.started = Instant::now();
                 match spawn(&service.name) {
                     Ok(pid) => {
@@ -143,6 +169,7 @@ impl Services {
 
     /// Signale la mort d'un processus. Le service sera relancé si c'était lui.
     pub fn process_died(&mut self, pid: Pid) {
+        self.forget_stopped();
         for service in &mut self.known {
             if service.pid == Some(pid) {
                 service.pid = None;
@@ -158,6 +185,12 @@ impl Services {
                 ));
             }
         }
+    }
+
+    /// Oublie les services supprimés dont il ne reste aucun programme.
+    fn forget_stopped(&mut self) {
+        self.stopping
+            .retain(|service| killpg(service.group, None) != Err(Errno::ESRCH));
     }
 }
 

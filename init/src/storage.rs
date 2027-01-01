@@ -42,6 +42,8 @@ const JOURNAL_MAX: u64 = 1 << 20;
 const PERIOD: Duration = Duration::from_secs(1);
 /// Au-delà, on considère qu'il n'y a pas de partition à ouvrir.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Attente avant de rouvrir le journal après un échec.
+const JOURNAL_RETRY: Duration = Duration::from_secs(10);
 /// Une mémoire en panne ne doit pas empêcher l'arrêt.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -91,26 +93,43 @@ fn run() {
     loop {
         let started = Instant::now();
         let mut error = String::new();
+        // La même erreur n'est écrite qu'une fois de suite.
+        let mut report = |message: String| {
+            if message != error {
+                log(&message);
+                error = message;
+            }
+        };
         let mut journal = None;
+        let mut journal_at = started;
+        let mut header = "\n--- demarrage ---\n";
         while !CLOSING.load(Ordering::SeqCst) {
             // Une partition peut apparaître un peu après l'init.
             if !READY.load(Ordering::SeqCst) && started.elapsed() < OPEN_TIMEOUT {
                 match open() {
-                    Ok(file) => journal = Some(file),
+                    Ok(()) => READY.store(true, Ordering::SeqCst),
+                    Err(e) => report(format!("stockage : {e}")),
+                }
+            }
+            // Un journal en échec n'empêche pas de se servir de `/data` : on réessaie plus tard.
+            if READY.load(Ordering::SeqCst) && journal.is_none() && Instant::now() >= journal_at {
+                match open_journal(header) {
+                    Ok(file) => {
+                        journal = Some(file);
+                        header = "";
+                    }
                     Err(e) => {
-                        let message = format!("stockage : {e}");
-                        if message != error {
-                            log(&message);
-                            error = message;
-                        }
+                        report(format!("journal : {e}"));
+                        journal_at = Instant::now() + JOURNAL_RETRY;
                     }
                 }
             }
             if let Some(file) = &mut journal
                 && let Err(e) = flush(file)
             {
-                log(&format!("journal : {e}"));
+                report(format!("journal : {e}"));
                 journal = None;
+                journal_at = Instant::now() + JOURNAL_RETRY;
             }
             thread::park_timeout(PERIOD);
         }
@@ -126,7 +145,8 @@ fn run() {
     }
 }
 
-fn open() -> io::Result<File> {
+/// Monte `/data` et l'agrandit au besoin.
+fn open() -> io::Result<()> {
     let found = find(Path::new("/sys/class/block"), Path::new("/dev"))
         .ok_or_else(|| io::Error::other("aucune partition RUSTINE, rien ne sera garde"))?;
     let device = &found.name;
@@ -141,8 +161,7 @@ fn open() -> io::Result<File> {
             Err(e) => log(&format!("stockage pas agrandi : {e}")),
         }
     }
-    READY.store(true, Ordering::SeqCst);
-    open_journal()
+    Ok(())
 }
 
 /// Agrandit le système de fichiers monté, sans toucher à ce qu'il contient.
@@ -204,12 +223,13 @@ fn find(blocks: &Path, dev: &Path) -> Option<Partition> {
     partitions.max_by_key(|partition| partition.size)
 }
 
-fn open_journal() -> io::Result<File> {
+/// Ouvre le journal et y écrit `header`.
+fn open_journal(header: &str) -> io::Result<File> {
     if fs::metadata(JOURNAL).is_ok_and(|info| info.len() > JOURNAL_MAX) {
         fs::rename(JOURNAL, OLD_JOURNAL)?;
     }
     let mut journal = OpenOptions::new().create(true).append(true).open(JOURNAL)?;
-    journal.write_all(b"\n--- demarrage ---\n")?;
+    journal.write_all(header.as_bytes())?;
     Ok(journal)
 }
 
