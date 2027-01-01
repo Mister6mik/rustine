@@ -1,22 +1,20 @@
-//! Premier pixel : dessine le symbole de Rustine au centre de l'écran.
+//! Écran : le symbole de Rustine et des disques de couleur.
 //!
 //! L'écran passe par l'interface `fbdev` (`/dev/fb0`), que le noyau du Wiko fournit
 //! encore. On écrit les pixels avec `write` : pas de mémoire partagée à gérer.
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Write},
-    os::fd::AsRawFd,
+    io,
+    ops::Range,
+    os::{fd::AsRawFd, unix::fs::FileExt},
     path::Path,
-    thread,
 };
 
 use nix::libc::{c_char, c_ulong};
 
-use crate::log::log;
-
 /// Couleurs du thème « nuit » : rouge, vert, bleu.
-type Rgb = [u8; 3];
+pub type Rgb = [u8; 3];
 const BACKGROUND: Rgb = [0x14, 0x17, 0x1a];
 const TEXT: Rgb = [0xee, 0xf2, 0xf4];
 const PATCH: Rgb = [0xff, 0x6b, 0x2c];
@@ -92,48 +90,137 @@ mod ioctl {
     nix::ioctl_readwrite_bad!(pan_display, 0x4606, VarInfo);
 }
 
-/// Dessine sans retarder le démarrage : un pilote d'écran bloqué n'arrête pas PID 1.
-pub fn show_logo() {
-    let spawned =
-        thread::Builder::new()
-            .name("ecran".into())
-            .spawn(|| match draw(Path::new("/dev/fb0")) {
-                Ok(description) => log(&format!("ecran : {description}")),
-                Err(e) => log(&format!("ecran : {e}")),
-            });
-    if let Err(e) = spawned {
-        log(&format!("ecran impossible : {e}"));
+/// L'écran, prêt à recevoir des dessins.
+///
+/// On dessine dans une copie en mémoire : chaque rafraîchissement n'envoie ainsi les
+/// lignes modifiées qu'une fois, même si des dizaines de disques se recouvrent.
+pub struct Display {
+    file: File,
+    var: VarInfo,
+    line_length: u32,
+    image: Vec<u8>,
+    /// Lignes modifiées depuis le dernier rafraîchissement.
+    dirty: Range<usize>,
+}
+
+impl Display {
+    /// Ouvre l'écran et vérifie que son format est géré.
+    pub fn open(device: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(device)?;
+        let (mut var, fix) = read_info(&file)?;
+        // On dessine toujours dans la première page de la mémoire.
+        var.xoffset = 0;
+        var.yoffset = 0;
+        let mut display = Self {
+            file,
+            var,
+            line_length: fix.line_length,
+            image: Vec::new(),
+            dirty: 0..0,
+        };
+        let description = display.description();
+        display.image = render(&display.var, display.line_length)
+            .ok_or_else(|| io::Error::other(format!("format non gere : {description}")))?;
+        Ok(display)
+    }
+
+    /// Format de l'écran, pour le journal.
+    pub fn description(&self) -> String {
+        let var = &self.var;
+        format!(
+            "{}x{} (virtuel {}x{}), {} bits, ligne {} octets, r{} v{} b{} a{}/{}",
+            var.xres,
+            var.yres,
+            var.xres_virtual,
+            var.yres_virtual,
+            var.bits_per_pixel,
+            self.line_length,
+            var.red.offset,
+            var.green.offset,
+            var.blue.offset,
+            var.transp.offset,
+            var.transp.length
+        )
+    }
+
+    /// Efface l'écran et dessine le symbole de Rustine.
+    pub fn logo(&mut self) -> io::Result<()> {
+        self.image = render(&self.var, self.line_length)
+            .ok_or_else(|| io::Error::other("format non gere"))?;
+        self.dirty = 0..usize::MAX;
+        self.refresh()
+    }
+
+    /// Convertit une position en 65536es de l'écran en pixels.
+    pub fn locate(&self, x: u32, y: u32) -> (u32, u32) {
+        let scale = |part: u32, size: u32| {
+            let pixel = (u64::from(part) * u64::from(size)) >> 16;
+            u32::try_from(pixel).unwrap_or(0).min(size - 1)
+        };
+        (scale(x, self.var.xres), scale(y, self.var.yres))
+    }
+
+    /// Dessine un disque plein, coupé au bord de l'écran. Visible après `refresh`.
+    pub fn disc(&mut self, x: u32, y: u32, radius: u32, color: Rgb) {
+        let Some(pixel) = encode(&self.var, color) else {
+            return;
+        };
+        let index = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+        let (top, bottom) = (
+            y.saturating_sub(radius),
+            (y + radius + 1).min(self.var.yres),
+        );
+        for row in top..bottom {
+            let dy = row.abs_diff(y);
+            let half = (radius * radius - dy * dy).isqrt();
+            let columns = index(x.saturating_sub(half))..index((x + half + 1).min(self.var.xres));
+            let line = self
+                .image
+                .chunks_exact_mut(index(self.line_length))
+                .nth(index(row));
+            let pixels = line.and_then(|line| line.as_chunks_mut().0.get_mut(columns));
+            if let Some(pixels) = pixels {
+                pixels.fill(pixel);
+            }
+        }
+        let (top, bottom) = (index(top), index(bottom));
+        self.dirty = if self.dirty.is_empty() {
+            top..bottom
+        } else {
+            self.dirty.start.min(top)..self.dirty.end.max(bottom)
+        };
+    }
+
+    /// Montre ce qui a été dessiné.
+    ///
+    /// Sans cet appel, le Wiko garde l'ancienne image : il ne relit pas la mémoire seul.
+    pub fn refresh(&mut self) -> io::Result<()> {
+        let rows = std::mem::take(&mut self.dirty);
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let line = usize::try_from(self.line_length).unwrap_or(usize::MAX);
+        let start = rows.start.saturating_mul(line).min(self.image.len());
+        let end = rows.end.saturating_mul(line).min(self.image.len());
+        let offset = u64::try_from(start).unwrap_or(u64::MAX);
+        self.file
+            .write_all_at(self.image.get(start..end).unwrap_or_default(), offset)?;
+        let mut var = self.var;
+        // SAFETY: le descripteur est ouvert et `var` a la taille exacte attendue par
+        // FBIOPAN_DISPLAY, qui peut la modifier mais n'en garde pas l'adresse.
+        unsafe { ioctl::pan_display(self.file.as_raw_fd(), &raw mut var) }?;
+        Ok(())
     }
 }
 
-fn draw(device: &Path) -> io::Result<String> {
-    let mut file = OpenOptions::new().read(true).write(true).open(device)?;
-    let (mut var, fix) = read_info(&file)?;
-    let description = format!(
-        "{}x{} (virtuel {}x{}), {} bits, ligne {} octets, r{} v{} b{} a{}/{}",
-        var.xres,
-        var.yres,
-        var.xres_virtual,
-        var.yres_virtual,
-        var.bits_per_pixel,
-        fix.line_length,
-        var.red.offset,
-        var.green.offset,
-        var.blue.offset,
-        var.transp.offset,
-        var.transp.length
-    );
-    let image = render(&var, fix.line_length)
-        .ok_or_else(|| io::Error::other(format!("format non gere : {description}")))?;
-    // Le fichier est au début : l'image va dans la première page, affichée ensuite.
-    file.write_all(&image)?;
-    var.xoffset = 0;
-    var.yoffset = 0;
-    // Sans cet appel, le Wiko garde l'ancienne image : il ne relit pas la mémoire seul.
-    // SAFETY: le descripteur est ouvert et `var` a la taille exacte attendue par
-    // FBIOPAN_DISPLAY, qui peut la modifier mais n'en garde pas l'adresse.
-    unsafe { ioctl::pan_display(file.as_raw_fd(), &raw mut var) }?;
-    Ok(description)
+/// Vrai si l'écran est en 32 bits, de taille raisonnable et cohérent.
+fn supported(var: &VarInfo, line_length: u32) -> bool {
+    let sizes = 1..=8192;
+    var.bits_per_pixel == 32
+        && sizes.contains(&var.xres)
+        && sizes.contains(&var.yres)
+        && (var.xres * 4..=1 << 16).contains(&line_length)
+        && encode(var, BACKGROUND).is_some()
 }
 
 fn read_info(file: &File) -> io::Result<(VarInfo, FixInfo)> {
@@ -148,15 +235,14 @@ fn read_info(file: &File) -> io::Result<(VarInfo, FixInfo)> {
     Ok((var, fix))
 }
 
-/// Calcule une page entière. `None` si l'écran n'est pas en 32 bits ou est incohérent.
+/// Calcule une page entière. `None` si le format de l'écran n'est pas géré.
 fn render(var: &VarInfo, line_length: u32) -> Option<Vec<u8>> {
-    let (width, height) = (i64::from(var.xres), i64::from(var.yres));
-    let line = usize::try_from(line_length).ok()?;
-    let row_bytes = usize::try_from(var.xres).ok()?.checked_mul(4)?;
-    let sane = (1..=8192).contains(&width) && (1..=8192).contains(&height);
-    if var.bits_per_pixel != 32 || !sane || row_bytes > line || line > 1 << 16 {
+    if !supported(var, line_length) {
         return None;
     }
+    let (width, height) = (i64::from(var.xres), i64::from(var.yres));
+    let line = usize::try_from(line_length).ok()?;
+    let row_bytes = usize::try_from(var.xres).ok()? * 4;
     let background = encode(var, BACKGROUND)?;
     // 192 unités sur une dalle de 360 par 780, comme dans la maquette.
     let side = (width * 192 / 360).min(height * 192 / 780);

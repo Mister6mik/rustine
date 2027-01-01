@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "process", "reboot", "signal", "term"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "poll", "process", "reboot", "signal", "term"] }
 
 [profile.release]
 opt-level = "s"

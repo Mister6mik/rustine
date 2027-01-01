@@ -9,11 +9,13 @@
 
 mod alive;
 mod devices;
+mod input;
 mod log;
 mod mounts;
 mod power;
 mod screen;
 mod shell;
+mod ui;
 mod usb;
 
 use std::{convert::Infallible, process::ExitCode, thread, time::Duration};
@@ -57,7 +59,7 @@ fn main() -> ExitCode {
 
     mounts::setup();
     log("Rustine demarre");
-    screen::show_logo();
+    ui::start();
     alive::announce();
 
     match supervise(&signals) {}
