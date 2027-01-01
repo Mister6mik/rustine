@@ -12,6 +12,7 @@ mod devices;
 mod log;
 mod mounts;
 mod power;
+mod screen;
 mod shell;
 mod usb;
 
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
 
     mounts::setup();
     log("Rustine demarre");
+    screen::show_logo();
     alive::announce();
 
     match supervise(&signals) {}

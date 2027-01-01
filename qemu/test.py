@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import os, re, selectors, subprocess, sys, time
+import json, os, re, selectors, socket, subprocess, sys, tempfile, time
 
 RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")
 PROMPT = b"/ # "
@@ -8,8 +8,10 @@ PROMPT = b"/ # "
 
 class Machine:
     def __init__(self, *options):
+        self.dir = tempfile.TemporaryDirectory()
+        self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT)
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
         self.log, self.pos = b"", 0
@@ -42,6 +44,27 @@ class Machine:
         out = self.expect(b"FIN\r\n")
         self.expect(PROMPT)
         return re.sub(r"\x1b\[[0-9;]*m", "", out.split("\n", 1)[1])  # sans les couleurs
+
+    def screenshot(self):
+        """Capture l'écran simulé : (largeur, hauteur, pixels en RVB)."""
+        image = os.path.join(self.dir.name, "ecran.ppm")
+        with socket.socket(socket.AF_UNIX) as link:
+            link.connect(self.qmp)
+            stream = link.makefile("rw")
+            stream.readline()  # bannière
+            for command in ({"execute": "qmp_capabilities"},
+                            {"execute": "screendump", "arguments": {"filename": image}}):
+                stream.write(json.dumps(command) + "\n")
+                stream.flush()
+                while "return" not in (reply := json.loads(stream.readline())):
+                    assert "error" not in reply, reply
+        with open(image, "rb") as ppm:
+            data = ppm.read()
+        if os.environ.get("RUSTINE_CAPTURE"):
+            with open(os.environ["RUSTINE_CAPTURE"], "wb") as copy:
+                copy.write(data)
+        header = re.match(rb"P6\s(\d+) (\d+)\s255\s", data)
+        return int(header[1]), int(header[2]), data[header.end():]
 
     def finish(self, text):
         self.expect(text)
@@ -91,6 +114,17 @@ def usb(m):
     check("l'init réactive le port et le shell USB revient", "RETOUR-42 /dev/ttyGS0" in out, out + m.tail())
 
 
+def screen(m):
+    time.sleep(1)
+    width, height, pixels = m.screenshot()
+    check("écran de 720x1560, comme le Wiko", (width, height) == (720, 1560), (width, height))
+    # Points de la grille de 64 du symbole : 6 pixels par unité, coin en (168, 588).
+    for name, x, y, color in (("rectangle", 20, 45, "eef2f4"), ("pastille", 39, 19, "ff6b2c"),
+                              ("découpe", 39, 34, "14171a"), ("fond", 60, 60, "14171a")):
+        at = ((588 + y * 6) * width + 168 + x * 6) * 3
+        check(f"logo à l'écran : {name}", pixels[at:at + 3].hex() == color, pixels[at:at + 3].hex() + m.tail())
+
+
 def with_devtmpfs():
     m = Machine()
     common(m)
@@ -117,6 +151,7 @@ def with_devtmpfs():
     m.expect(PROMPT)
     check("shell relancé après kill -9", True)
 
+    screen(m)
     usb(m)
 
     m.send(b"poweroff\n")
