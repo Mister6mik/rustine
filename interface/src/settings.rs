@@ -1,51 +1,89 @@
-//! Réglages : batterie, place libre, Wi-Fi et luminosité.
+//! Réglages : ce qui se lit, batterie et place libre, puis ce qui se règle.
 
 use std::{path::Path, time::Instant};
 
-use nix::sys::{statvfs::statvfs, utsname::uname};
+use commun::wifi::{self, Name};
+use nix::sys::statvfs::statvfs;
 
 use crate::{
     app::{App, TOP},
     packages::data_is_mounted,
+    page::{Button, End, Hit, Item, Lead, Page, Row},
     phone::{Phone, Stop, battery_state},
+    preferences::{Colors, Preferences},
     wifi::Panel,
 };
 use appli::{
-    canvas::{Canvas, Rect, WIDTH, at},
+    canvas::Canvas,
     icons::{self, Icon},
     protocol::Header,
-    text,
-    theme::{self, MARGIN},
-    widgets::{self, GAUGE, Kind, Phase, Press, TOUCH, Touch},
+    theme::{self, Size},
+    widgets::{Kind, Touch},
 };
 
-/// Une section : son titre, puis sa jauge.
-const SECTION: f32 = 28.0 + GAUGE + 24.0;
+/// Ce que fait un appui.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    OpenWifi,
+    OpenDisplay,
+    ToggleVibration,
+    Stop(Stop),
+    Colors(Colors),
+    Size(Size),
+}
 
-/// Ce qui est affiché. L'écran est redessiné quand cela change.
-#[derive(Clone, Debug, PartialEq)]
-struct Shown {
-    battery: Option<(u32, bool)>,
-    brightness: u8,
-    pressed: Option<usize>,
+/// Écran ouvert depuis les réglages.
+#[derive(Default)]
+enum Inner {
+    #[default]
+    Nothing,
+    Wifi(Box<Panel>),
+    Display,
 }
 
 /// L'écran des réglages.
 #[derive(Default)]
 pub struct Settings {
-    shown: Option<Shown>,
+    page: Page<Action>,
+    inner: Inner,
     height: f32,
     /// Octets utilisés et total de `/data`, s'il existe.
     storage: Option<(u64, u64)>,
-    /// Doigt posé sur la jauge de luminosité.
-    sliding: Option<usize>,
-    /// Zone à toucher de cette jauge, connue au premier dessin.
-    slider: Rect,
-    press: Press,
-    /// « Wi-Fi », puis « Installer une version ».
-    buttons: [Rect; 2],
-    /// Écran Wi-Fi, s'il est ouvert.
-    wifi: Option<Panel>,
+    /// Un écran vient de s'ouvrir ou de se fermer.
+    redraw: bool,
+}
+
+impl Settings {
+    fn show(&mut self, inner: Inner) {
+        self.inner = inner;
+        self.page = Page::default();
+        self.redraw = true;
+    }
+
+    fn act(&mut self, action: Action, phone: &mut Phone) {
+        let preferences = phone.preferences();
+        match action {
+            Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
+            Action::OpenDisplay => self.show(Inner::Display),
+            Action::Stop(stop) => phone.wanted_stop = Some(stop),
+            Action::ToggleVibration => {
+                phone.set_preferences(Preferences {
+                    vibration: !preferences.vibration,
+                    ..preferences
+                });
+                // Un petit rappel de ce qui vient d'être rendu.
+                phone.vibrate(60);
+            }
+            Action::Colors(colors) => phone.set_preferences(Preferences {
+                colors,
+                ..preferences
+            }),
+            Action::Size(size) => phone.set_preferences(Preferences {
+                size,
+                ..preferences
+            }),
+        }
+    }
 }
 
 impl App for Settings {
@@ -58,33 +96,50 @@ impl App for Settings {
     }
 
     fn header(&self) -> Header {
-        let panel = self.wifi.as_ref().map(Panel::header);
-        panel.unwrap_or_else(|| Header::new(self.name()))
+        match &self.inner {
+            Inner::Nothing => Header::new(self.name()),
+            Inner::Wifi(panel) => panel.header(),
+            Inner::Display => Header {
+                back: true,
+                ..Header::new("Affichage")
+            },
+        }
     }
 
     fn back(&mut self) -> bool {
-        let Some(panel) = &mut self.wifi else {
-            return false;
+        let stays = match &mut self.inner {
+            Inner::Nothing => return false,
+            Inner::Wifi(panel) => panel.back(),
+            Inner::Display => false,
         };
-        if !panel.back() {
-            self.wifi = None;
-            self.shown = None;
+        if !stays {
+            self.show(Inner::Nothing);
         }
         true
     }
 
+    fn action(&mut self) {
+        if let Inner::Wifi(panel) = &mut self.inner {
+            panel.action();
+        }
+    }
+
     fn sleep(&mut self) {
-        if let Some(panel) = &mut self.wifi {
+        self.page.release();
+        if let Inner::Wifi(panel) = &mut self.inner {
             panel.release();
         }
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.wifi.as_ref().map(Panel::deadline)
+        match &self.inner {
+            Inner::Wifi(panel) => Some(panel.deadline()),
+            _ => None,
+        }
     }
 
     fn tick(&mut self) {
-        if let Some(panel) = &mut self.wifi {
+        if let Inner::Wifi(panel) = &mut self.inner {
             panel.tick();
         }
     }
@@ -94,118 +149,157 @@ impl App for Settings {
     }
 
     fn close(&mut self) {
-        self.sliding = None;
-        self.press = Press::default();
-        self.wifi = None;
-        self.shown = None;
+        self.show(Inner::Nothing);
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
-        if let Some(panel) = &mut self.wifi {
+        if let Inner::Wifi(panel) = &mut self.inner {
             panel.touch(touch, self.height);
             return;
         }
-        match self.press.handle(touch, &self.buttons) {
-            Some(0) => {
-                self.sliding = None;
-                self.wifi = Some(Panel::new());
-                return;
-            }
-            Some(_) => phone.wanted_stop = Some(Stop::Fastboot),
+        match self.page.touch(touch) {
+            Some(Hit::Chosen(action)) => self.act(action, phone),
+            // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Some(Hit::Slid(level)) => phone.set_brightness((level * 255.0) as u8),
             None => {}
         }
-        if touch.phase == Phase::Down && self.sliding.is_none() && self.slider.contains(touch.at) {
-            self.sliding = Some(touch.finger);
-        }
-        if self.sliding != Some(touch.finger) {
-            return;
-        }
-        if touch.phase == Phase::Up {
-            self.sliding = None;
-            return;
-        }
-        // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        phone.set_brightness((widgets::gauge_value(touch.at.x) * 255.0) as u8);
     }
 
     fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, full: bool) {
         self.height = canvas.height();
-        if let Some(panel) = &mut self.wifi {
-            // L'écran vient d'être ouvert si celui des réglages était encore affiché.
-            panel.draw(canvas, full || self.shown.take().is_some());
-            return;
-        }
-        let shown = Shown {
-            battery: phone
-                .status
-                .battery
-                .as_ref()
-                .map(|b| (b.percent, b.charging)),
-            brightness: phone.brightness(),
-            pressed: self.press.current(),
+        let full = std::mem::take(&mut self.redraw) || full;
+        let items = match &mut self.inner {
+            Inner::Wifi(panel) => {
+                panel.draw(canvas, full);
+                return;
+            }
+            Inner::Nothing => main_items(phone, self.storage),
+            Inner::Display => display_items(phone),
         };
-        if !full && self.shown.as_ref() == Some(&shown) {
-            return;
-        }
-        let height = canvas.height();
-        canvas.fill(Rect::new(0.0, TOP, WIDTH, height - TOP), theme::BACKGROUND);
-        let heading = |canvas: &mut Canvas, top: f32, title: &str| {
-            canvas.text(at(MARGIN, top), text::DETAIL, theme::TEXT_SOFT, title);
-            top + 24.0
-        };
+        self.page.set(items);
+        self.page.draw(canvas, (TOP, self.height), full);
+    }
+}
 
-        let top = heading(canvas, TOP + 16.0, "Batterie");
-        if let Some(battery) = &phone.status.battery {
-            let percent = percent(battery.percent.into(), 100);
-            let state = battery_state(battery).unwrap_or(("Sur batterie", theme::TEXT_SOFT));
-            widgets::gauge(canvas, top, percent, &battery.label(), state);
-        } else {
-            canvas.text(at(MARGIN, top), text::BODY, theme::TEXT, "Aucune batterie.");
-        }
+fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
+    let soft = theme::TEXT_SOFT;
+    let battery = phone.status.battery.as_ref().map_or_else(
+        || Item::Level("Batterie", "absente".to_owned(), soft, 0),
+        |battery| {
+            let state = battery_state(battery);
+            let word = state.map_or(String::new(), |(word, _)| format!(", {word}"));
+            let color = state.map_or(soft, |(_, color)| color);
+            let level = percent(battery.percent.into(), 100);
+            Item::Level("Batterie", battery.label() + &word, color, level)
+        },
+    );
+    let storage = storage.map_or_else(
+        || Item::Level("Stockage", "absent, rien n'est gardé".to_owned(), soft, 0),
+        |(used, total)| {
+            let state = format!("{} sur {}", amount(used), amount(total));
+            Item::Level("Stockage", state, soft, percent(used, total))
+        },
+    );
+    let preferences = phone.preferences();
+    let vibration = if preferences.vibration {
+        "Activé"
+    } else {
+        "Désactivé, l'écran s'allume à la place"
+    };
+    let colors = match preferences.colors {
+        Colors::Automatic => "Automatique",
+        Colors::Night => "Nuit",
+        Colors::Day => "Jour",
+    };
+    let display = format!(
+        "{colors}, texte {}",
+        size_name(preferences.size).to_lowercase()
+    );
+    let version = concat!("Rustine ", env!("CARGO_PKG_VERSION"));
+    let button = |label, icon, stop| Button {
+        label,
+        icon: Some(icon),
+        kind: Kind::Secondary,
+        action: Action::Stop(stop),
+    };
+    vec![
+        battery,
+        storage,
+        Item::Rows(vec![
+            Row::new("Wi-Fi", wifi_state(phone.wifi.as_ref()), Action::OpenWifi)
+                .icon(icons::WIFI)
+                .end(End::Open),
+            Row::new("Affichage", display, Action::OpenDisplay)
+                .icon(icons::SUN)
+                .end(End::Open),
+            Row::new("Vibration", vibration, Action::ToggleVibration)
+                .icon(icons::VIBRATION)
+                .end(End::Switch(preferences.vibration)),
+            Row::new(
+                "Installer une version",
+                version,
+                Action::Stop(Stop::Fastboot),
+            )
+            .icon(icons::USB)
+            .end(End::Open),
+        ]),
+        Item::Buttons(vec![
+            button("Redémarrer", icons::REBOOT, Stop::Reboot),
+            button("Éteindre", icons::POWER_OFF, Stop::PowerOff),
+        ]),
+    ]
+}
 
-        let top = heading(canvas, TOP + 16.0 + SECTION, "Mémoire de Rustine");
-        if let Some((used, total)) = self.storage {
-            let value = format!("{} utilisés", megabytes(used));
-            let state = format!("sur {}", megabytes(total));
-            let percent = percent(used, total);
-            widgets::gauge(canvas, top, percent, &value, (&state, theme::TEXT_SOFT));
-        } else {
-            canvas.text(
-                at(MARGIN, top),
-                text::BODY,
-                theme::TEXT,
-                "Absente. Rien ne sera gardé.",
-            );
-        }
+fn display_items(phone: &Phone) -> Vec<Item<Action>> {
+    let preferences = phone.preferences();
+    let colors = [
+        (Colors::Automatic, "Automatique", "Jour de 7 h à 20 h"),
+        (Colors::Night, "Nuit", ""),
+        (Colors::Day, "Jour", "Plus lisible au soleil"),
+    ];
+    let colors = colors.map(|(colors, name, detail)| Row {
+        lead: Lead::Choice(colors == preferences.colors),
+        ..Row::new(name, detail, Action::Colors(colors))
+    });
+    let sizes = Size::ALL.map(|size| Row {
+        lead: Lead::Choice(size == preferences.size),
+        exactly: Some(size.factor()),
+        ..Row::new(size_name(size), "", Action::Size(size))
+    });
+    let level = percent(phone.brightness().into(), 255);
+    vec![
+        Item::Heading("Couleurs".to_owned()),
+        Item::Rows(colors.into()),
+        Item::Heading("Taille du texte".to_owned()),
+        Item::Rows(sizes.into()),
+        Item::Slider("Luminosité", level),
+    ]
+}
 
-        let line = at(MARGIN, TOP + 16.0 + 2.0 * SECTION);
-        let kernel = uname().map_or_else(
-            |_| String::new(),
-            |name| format!("Linux {}", name.release().to_string_lossy()),
-        );
-        let version = format!("Rustine {}, {kernel}", env!("CARGO_PKG_VERSION"));
-        canvas.text(line, text::DETAIL, theme::TEXT_SOFT, &version);
+fn size_name(size: Size) -> &'static str {
+    match size {
+        Size::Normal => "Normal",
+        Size::Large => "Grand",
+        Size::Largest => "Très grand",
+    }
+}
 
-        // Ce qui se touche est en bas, sous le pouce.
-        let bottom = height - MARGIN - SECTION;
-        let labels = [
-            (icons::WIFI, "Wi-Fi"),
-            (icons::USB, "Installer une version"),
-        ];
-        let install = bottom - 24.0 - TOUCH;
-        self.buttons = [install - 12.0 - TOUCH, install]
-            .map(|top| Rect::new(MARGIN, top, WIDTH - 2.0 * MARGIN, TOUCH));
-        for (index, (place, (icon, label))) in self.buttons.iter().zip(labels).enumerate() {
-            let pressed = shown.pressed == Some(index);
-            widgets::button(canvas, *place, Kind::Secondary, Some(icon), label, pressed);
-        }
-        let top = heading(canvas, bottom, "Luminosité");
-        let level = percent(shown.brightness.into(), 255);
-        let state = ("Glisse pour régler", theme::TEXT_SOFT);
-        widgets::gauge(canvas, top, level, &format!("{level} %"), state);
-        self.slider = Rect::new(0.0, top + 20.0, WIDTH, 60.0);
-        self.shown = Some(shown);
+/// Le Wi-Fi en une phrase.
+fn wifi_state(state: Option<&wifi::State>) -> String {
+    let Some(state) = state else {
+        return "Indisponible".to_owned();
+    };
+    let name = state
+        .current
+        .as_ref()
+        .map_or(String::new(), Name::to_string);
+    match state.phase {
+        wifi::Phase::Off => "Désactivé".to_owned(),
+        wifi::Phase::Starting => "Allumage".to_owned(),
+        wifi::Phase::On => "Activé, non connecté".to_owned(),
+        wifi::Phase::Connecting => format!("Connexion à {name}"),
+        wifi::Phase::Connected => format!("Connecté à {name}"),
     }
 }
 
@@ -214,9 +308,16 @@ fn percent(part: u64, whole: u64) -> u8 {
     u8::try_from(percent.min(100)).unwrap_or(100)
 }
 
-fn megabytes(bytes: u64) -> String {
-    let tenths = bytes / 100_000;
-    format!("{},{} Mo", tenths / 10, tenths % 10)
+/// Une taille en Mo, ou en Go au-delà de mille.
+fn amount(bytes: u64) -> String {
+    const MEGA: u64 = 1_000_000;
+    let (unit, name) = if bytes < 1000 * MEGA {
+        (MEGA, "Mo")
+    } else {
+        (1000 * MEGA, "Go")
+    };
+    let tenths = bytes / (unit / 10);
+    format!("{},{} {name}", tenths / 10, tenths % 10)
 }
 
 /// Octets utilisés et total de `/data`, si une partition y est montée.
@@ -240,7 +341,15 @@ impl Settings {
     /// Réglages ouverts sur l'écran Wi-Fi, avec un état inventé.
     pub fn with_wifi(panel: Panel) -> Self {
         Self {
-            wifi: Some(panel),
+            inner: Inner::Wifi(Box::new(panel)),
+            ..Self::default()
+        }
+    }
+
+    /// Réglages d'un téléphone dont la mémoire est utilisée à un dixième.
+    pub fn with_storage() -> Self {
+        Self {
+            storage: Some((1_243_000_000, 11_420_000_000)),
             ..Self::default()
         }
     }
@@ -248,12 +357,14 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{megabytes, percent};
+    use super::{amount, percent};
 
     #[test]
     fn numbers_are_readable_and_bounded() {
-        assert_eq!(megabytes(62_412_800), "62,4 Mo");
-        assert_eq!(megabytes(0), "0,0 Mo");
+        assert_eq!(amount(62_412_800), "62,4 Mo");
+        assert_eq!(amount(0), "0,0 Mo");
+        assert_eq!(amount(999_999_999), "999,9 Mo");
+        assert_eq!(amount(11_420_000_000), "11,4 Go");
         assert_eq!((percent(1, 3), percent(5, 0), percent(9, 3)), (33, 0, 100));
     }
 }

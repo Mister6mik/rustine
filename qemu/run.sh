@@ -8,7 +8,8 @@ qmp=${RUSTINE_QMP:+-qmp unix:$RUSTINE_QMP,server=on,wait=off}
 disk=${RUSTINE_DISQUE:+-drive if=none,id=data,format=raw,file=$RUSTINE_DISQUE -device virtio-blk-device,drive=data}
 # $qmp et $disk sans guillemets : vides, ils ne doivent donner aucun argument.
 # shellcheck disable=SC2086
-exec qemu-system-arm -M virt -cpu cortex-a7 -smp 4 -m 1024 -nographic -no-reboot \
+# Les essais fixent l'heure, dont dépendent les couleurs.
+exec qemu-system-arm -M virt -cpu cortex-a7 -smp 4 -m 1024 -nographic -no-reboot -rtc "base=${RUSTINE_HEURE:-utc}" \
     -global virtio-mmio.force-legacy=false -device virtio-gpu-device,xres=720,yres=1560 \
     -device virtio-multitouch-device -device virtio-keyboard-device $qmp $disk \
     -kernel "$here/out/zImage" -initrd "$here/out/initramfs.gz" \

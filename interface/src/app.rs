@@ -5,7 +5,7 @@
 
 use std::{os::fd::BorrowedFd, time::Instant};
 
-use appli::{canvas::Canvas, icons::Icon, protocol::Header, widgets::Touch};
+use appli::{canvas::Canvas, icons::Icon, protocol::Header, theme::Look, widgets::Touch};
 
 use crate::{packages::Package, phone::Phone};
 
@@ -48,6 +48,12 @@ pub trait App {
     /// Vrai si l'appli travaille même cachée : sa tuile porte alors une pastille.
     fn is_running(&self) -> bool {
         false
+    }
+
+    /// Les couleurs ou la taille du texte ont changé. `height` est celle de l'écran. Un
+    /// dessin complet suit.
+    fn set_look(&mut self, look: Look, height: f32) {
+        let _ = (look, height);
     }
 
     /// L'appli va être affichée.

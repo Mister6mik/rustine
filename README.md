@@ -59,12 +59,12 @@ Pour installer la version suivante, ouvre Réglages puis « Installer une versio
 
 Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre applis intégrées. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
 
-- **Dessin** : chaque doigt laisse un trait de sa couleur.
+- **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, luminosité, et redémarrage vers fastboot pour installer une version.
+- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, vibration, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
 
-Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
@@ -73,6 +73,7 @@ Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
 | `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
+| `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
 | `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
 | `display.rs`, `input.rs`, `phone.rs` | `/dev/fb0`, tactile et boutons, batterie et luminosité |
 

@@ -11,10 +11,14 @@ use nix::{
     unistd::Pid,
 };
 
-use crate::log::log;
+use crate::{
+    log::log,
+    packages::data_is_mounted,
+    preferences::{self, Preferences},
+};
 use appli::{
     clock::Clock,
-    theme::{GLUE, Rgb, VALVE},
+    theme::{Color, GLUE, Look, VALVE},
 };
 
 const BRIGHTNESS_STEP: u8 = 32;
@@ -50,6 +54,13 @@ pub struct Phone {
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
+    /// Luminosité à rétablir après un signal lumineux.
+    flashing: Option<u8>,
+    /// État du Wi-Fi. `None` si son service ne tourne pas.
+    pub wifi: Option<wifi::State>,
+    preferences: Preferences,
+    /// Le fichier des réglages est lu, ou n'a plus à l'être.
+    loaded: bool,
 }
 
 impl Phone {
@@ -68,6 +79,14 @@ impl Phone {
 
     /// Relit l'état. Renvoie `true` s'il a changé.
     pub fn update(&mut self) -> bool {
+        // `/data` est montée un peu après le lancement de l'interface.
+        if !self.loaded && data_is_mounted() {
+            self.loaded = true;
+            if let Ok(text) = fs::read_to_string(preferences::FILE) {
+                self.preferences = Preferences::parse(&text);
+            }
+        }
+        self.wifi = wifi::State::read();
         let status = Status {
             clock: Clock::now(),
             // La tension bouge sans arrêt et la barre ne la montre pas.
@@ -76,11 +95,54 @@ impl Phone {
                 ..reading.steadied(self.status.battery.as_ref())
             }),
             usb: usb_connected(),
-            wifi: wifi::State::read().is_some_and(|state| state.phase == wifi::Phase::Connected),
+            wifi: (self.wifi.as_ref()).is_some_and(|state| state.phase == wifi::Phase::Connected),
         };
         let changed = status != self.status;
         self.status = status;
         changed
+    }
+
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
+    }
+
+    /// Change les réglages, et les garde s'il y a où les écrire.
+    pub fn set_preferences(&mut self, wanted: Preferences) {
+        self.preferences = wanted;
+        self.loaded = true;
+        if data_is_mounted()
+            && let Err(e) = wanted.save(Path::new(preferences::FILE))
+        {
+            log(&format!("reglages : {e}"));
+        }
+    }
+
+    /// Couleurs et taille du texte du moment.
+    pub fn look(&self) -> Look {
+        self.preferences.look(self.status.clock.is_day())
+    }
+
+    /// Fait vibrer le téléphone, si l'utilisateur le veut bien.
+    pub fn vibrate(&self, milliseconds: u16) {
+        if self.preferences.vibration {
+            vibrate(milliseconds);
+        }
+    }
+
+    /// Sans vibration, un signal se voit : l'écran passe à sa pleine luminosité, jusqu'au
+    /// prochain geste.
+    pub fn flash(&mut self) {
+        if !self.preferences.vibration && self.flashing.is_none() && !self.is_asleep() {
+            self.flashing = Some(self.brightness());
+            self.write(u8::MAX);
+        }
+    }
+
+    /// Le signal est vu.
+    pub fn stop_flash(&mut self) {
+        if let Some(level) = self.flashing.take() {
+            self.write(level);
+        }
     }
 
     pub fn is_asleep(&self) -> bool {
@@ -104,6 +166,7 @@ impl Phone {
 
     /// Un cran de plus ou de moins, pour les boutons de volume.
     pub fn step_brightness(&mut self, up: bool) {
+        self.stop_flash();
         let level = self.brightness();
         self.set_brightness(if up {
             level.saturating_add(BRIGHTNESS_STEP)
@@ -114,6 +177,7 @@ impl Phone {
     }
 
     pub fn sleep(&mut self) {
+        self.stop_flash();
         if !self.is_asleep() {
             self.asleep = Some(self.brightness().max(BRIGHTNESS_MIN));
             self.write(0);
@@ -137,11 +201,11 @@ impl Phone {
 }
 
 /// État particulier de la batterie, et sa couleur. `None` s'il n'y a rien à signaler.
-pub fn battery_state(battery: &Reading) -> Option<(&'static str, Rgb)> {
+pub fn battery_state(battery: &Reading) -> Option<(&'static str, Color)> {
     if battery.charging {
-        Some(("En charge", VALVE))
+        Some(("en charge", VALVE))
     } else if is_low(battery) {
-        Some(("Faible, à brancher", GLUE))
+        Some(("faible, à brancher", GLUE))
     } else {
         None
     }
@@ -166,7 +230,7 @@ pub fn stop(stop: Stop) {
 }
 
 /// Fait vibrer le téléphone, une seconde au plus.
-pub fn vibrate(milliseconds: u16) {
+fn vibrate(milliseconds: u16) {
     let time = milliseconds.min(1000).to_string();
     let led = Path::new("/sys/class/leds/vibrator");
     log(&format!("vibration {time} ms"));
@@ -190,6 +254,25 @@ mod tests {
     use std::{env, fs, process};
 
     use super::Phone;
+
+    #[test]
+    fn a_silent_phone_shines_until_it_is_touched() -> std::io::Result<()> {
+        let path = env::temp_dir().join(format!("rustine-signal-{}", process::id()));
+        fs::write(&path, "100")?;
+        let mut phone = Phone::with_backlights(vec![path.clone()]);
+        phone.flash();
+        assert_eq!(fs::read_to_string(&path)?, "100", "la vibration suffit");
+        phone.preferences.vibration = false;
+        phone.sleep();
+        phone.wake();
+        phone.flash();
+        phone.flash();
+        assert_eq!(fs::read_to_string(&path)?, "255");
+        phone.sleep();
+        phone.wake();
+        assert_eq!(fs::read_to_string(&path)?, "100");
+        fs::remove_file(path)
+    }
 
     #[test]
     fn brightness_is_kept_while_asleep_and_never_black() -> std::io::Result<()> {

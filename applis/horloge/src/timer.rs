@@ -52,14 +52,30 @@ impl Timer {
         self.minutes
     }
 
+    /// Règle la durée, d'une minute à un tour de cadran.
+    pub fn set(&mut self, minutes: u32) {
+        self.minutes = minutes.clamp(1, MAX_MINUTES);
+    }
+
     /// Une minute de plus ou de moins.
     pub fn adjust(&mut self, more: bool) {
-        let minutes = if more {
+        self.set(if more {
             self.minutes + 1
         } else {
             self.minutes - 1
-        };
-        self.minutes = minutes.clamp(1, MAX_MINUTES);
+        });
+    }
+
+    /// Règle la durée avec le doigt, arrivé devant ce point du cadran. Le zéro et le
+    /// soixante sont au même endroit : la pastille s'y arrête au lieu de refaire un tour.
+    pub fn turn_to(&mut self, point: u32) {
+        let (from, to) = (self.minutes, point % MAX_MINUTES);
+        let far = from.abs_diff(to) > MAX_MINUTES / 2;
+        self.set(match far {
+            true if from > to => MAX_MINUTES,
+            true => 1,
+            false => to,
+        });
     }
 
     fn total(&self) -> Duration {
@@ -90,10 +106,9 @@ impl Timer {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 
-    /// Point du cadran : 60 au départ, 0 à la fin.
+    /// Point du cadran, qui vaut une heure : les minutes restantes, arrondies au-dessus.
     pub fn position(&self) -> usize {
-        let position = (self.seconds() * 60).div_ceil(u64::from(self.minutes) * 60);
-        usize::try_from(position.min(59)).unwrap_or(0)
+        usize::try_from(self.seconds().div_ceil(60)).unwrap_or(0)
     }
 
     pub fn start(&mut self) {
@@ -157,9 +172,9 @@ mod tests {
         timer.adjust(false);
         assert_eq!(timer.figures(), "09:00");
         timer.start();
-        assert_eq!((timer.figures().as_str(), timer.position()), ("09:00", 59));
+        assert_eq!((timer.figures().as_str(), timer.position()), ("09:00", 9));
         timer.skip(Duration::from_secs(8 * 60 + 30));
-        assert_eq!((timer.figures().as_str(), timer.position()), ("00:30", 4));
+        assert_eq!((timer.figures().as_str(), timer.position()), ("00:30", 1));
         timer.pause();
         assert!(!timer.finish() && timer.end().is_none());
         timer.resume();
@@ -179,6 +194,17 @@ mod tests {
         for _ in 0..100 {
             timer.adjust(false);
         }
+        assert_eq!(timer.minutes(), 1);
+        timer.turn_to(20);
+        timer.turn_to(45);
+        assert_eq!(timer.minutes(), 45);
+        timer.turn_to(58);
+        timer.turn_to(2);
+        assert_eq!(timer.minutes(), MAX_MINUTES);
+        timer.turn_to(50);
+        timer.turn_to(25);
+        timer.turn_to(0);
+        timer.turn_to(59);
         assert_eq!(timer.minutes(), 1);
     }
 }

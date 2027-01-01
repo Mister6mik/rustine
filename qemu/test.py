@@ -12,7 +12,8 @@ class Machine:
         self.dir = tempfile.TemporaryDirectory()
         self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk})
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk,
+                                                                    "RUSTINE_HEURE": "2027-01-01T21:00:00"})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
         self.log, self.pos = b"", 0
@@ -149,8 +150,8 @@ def unit(x, y):
     return round(x * 2), round(y * 2)
 
 
-TILES = {"Horloge": (95, 264), "Bloc-notes": (265, 264), "Snake": (95, 388), "Dessin": (265, 388),
-         "Terminal": (95, 512), "Journal": (265, 512), "Réglages": (95, 636)}
+TILES = {"Horloge": (95, 336), "Bloc-notes": (265, 336), "Snake": (95, 460), "Dessin": (265, 460),
+         "Terminal": (95, 584), "Journal": (265, 584), "Réglages": (95, 708)}
 BACK = (28, 60)
 
 
@@ -178,7 +179,7 @@ def type_text(m, text):
 def screen(m):
     time.sleep(3)  # le logo cède la place à l'accueil
     color = m.screenshot()
-    seen = color(*unit(100, 480)), color(*unit(5, 480))
+    seen = color(*unit(150, 480)), color(*unit(5, 480))
     check("accueil : les tuiles sont affichées", seen == ("1e2327", "14171a"), seen + (m.tail(),))
 
     open_app(m, "Dessin")
@@ -187,7 +188,7 @@ def screen(m):
     time.sleep(1)
     color = m.screenshot()
     seen = color(*unit(175, 200)), color(*unit(175, 425)), color(*unit(175, 250))
-    check("chaque doigt laisse un trait continu de sa couleur", seen == ("ff6b2c", "5cc8de", "14171a"), seen)
+    check("chaque doigt laisse un trait continu", seen == ("ff6b2c", "ff6b2c", "14171a"), seen)
 
     m.press("power")
     m.expect(b"interface: ecran eteint")
@@ -212,7 +213,7 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     time.sleep(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 468)) == "ff6b2c")
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 540)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -227,7 +228,7 @@ def screen(m):
     m.expect(b"init: interface termine, relance")
     m.expect(b"interface: ecran :")
     time.sleep(2)
-    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(100, 480)) == "1e2327")
+    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(150, 480)) == "1e2327")
     m.send(b"\n")
     m.expect(PROMPT)
 
@@ -264,7 +265,7 @@ def with_devtmpfs():
     m.press("power", hold=2000)
     m.expect(b"interface: appui long sur Power")
     time.sleep(1)
-    tap(m, 265, 740)  # « Éteindre », dans la demande de confirmation
+    tap(m, 180, 680)  # « Éteindre »
     m.expect(b"interface: arret demande : PowerOff")
     m.finish(b"reboot: Power down")
     check("un appui long sur Power propose d'éteindre, puis éteint", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -279,7 +280,7 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    tap(m, 180, 610)  # « Installer une version »
+    tap(m, 180, 448)  # « Installer une version »
     time.sleep(1)
     tap(m, 265, 740)
     m.expect(b"interface: arret demande : Fastboot")
@@ -401,7 +402,7 @@ def apps():
         out = m.sh("ls /data/applis")
         check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
         time.sleep(3)
-        tap(m, 265, 636)  # la huitième tuile
+        tap(m, 265, 708)  # la huitième tuile
         m.expect(b"interface: ouvre Essai")
         time.sleep(1)
         check("l'appli ajoutée s'ouvre", user_of(m, "/data/applis/essai/appli"), m.sh("ps -o user,args"))
@@ -420,7 +421,7 @@ def apps():
         tap(m, *BACK)
         m.expect(b"interface: accueil")
         time.sleep(1)
-        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 220)) == "ff6b2c")
+        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 292)) == "ff6b2c")
 
         open_app(m, "Bloc-notes")
         time.sleep(1)
@@ -451,10 +452,30 @@ def apps():
         tap(m, *BACK)
         m.expect(b"interface: snake ne repond plus")
         check("une appli bloquée est arrêtée", True)
+        open_app(m, "Réglages")
+        tap(m, 180, 320)  # « Affichage »
+        time.sleep(1)
+        tap(m, 180, 284)  # « Jour »
+        time.sleep(1)
+        tap(m, *BACK)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        open_app(m, "Bloc-notes")
+        time.sleep(1)
+        seen = m.screenshot()(*unit(5, 5)), m.screenshot()(*unit(5, 400))
+        check("les couleurs de jour valent aussi pour les applis", seen == ("e9eef0", "e9eef0"), seen)
+        m.send(b"killall interface\n")
+        m.expect(b"interface: ecran :")
+        time.sleep(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("cat /data/reglages")
+        check("l'affichage choisi est gardé", m.screenshot()(*unit(5, 480)) == "e9eef0", out)
+
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
         time.sleep(4)
-        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(265, 600)) == "14171a")
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 700)) == "e9eef0")
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -574,12 +595,12 @@ def wifi():
         check("après un plantage, la radio ne se rallume pas seule", "udhcpc -f" not in out and "eteint" in out, out)
         m.sh("wifi --oublier 'Chez Ferris'")
         open_app(m, "Réglages")
-        tap(m, 180, 540)  # « Wi-Fi »
+        tap(m, 180, 256)  # « Wi-Fi »
         time.sleep(1)
-        tap(m, 180, 740)  # « Allumer »
+        tap(m, 300, 128)  # l'interrupteur
         m.expect(b"a portee")
         time.sleep(1)
-        tap(m, 100, 190)  # premier réseau
+        tap(m, 100, 244)  # premier réseau
         time.sleep(1)
         type_text(m, "rustinesecrete\n")
         m.expect(b"wifi: adresse obtenue")

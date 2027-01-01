@@ -12,7 +12,6 @@ use appli::{
 
 use crate::store::{Note, seconds};
 
-const ROW: f32 = 64.0;
 const TOP: f32 = 8.0;
 /// Le doigt peut trembler d'autant sans faire défiler.
 const SLACK: f32 = 8.0;
@@ -40,6 +39,8 @@ pub struct List {
     notes: Vec<Note>,
     /// Défilement, en unités.
     offset: f32,
+    /// Hauteur d'une note, connue au premier dessin.
+    row: f32,
     drag: Option<Drag>,
     press: Press,
     button: Rect,
@@ -51,6 +52,7 @@ impl List {
         Self {
             notes,
             offset: 0.0,
+            row: 64.0,
             drag: None,
             press: Press::default(),
             button: Rect::default(),
@@ -71,13 +73,13 @@ impl List {
     fn row_at(&self, y: f32) -> Option<usize> {
         let mut bottom = TOP - self.offset;
         self.notes.iter().position(|_| {
-            bottom += ROW;
-            (bottom - ROW..bottom).contains(&y)
+            bottom += self.row;
+            (bottom - self.row..bottom).contains(&y)
         })
     }
 
     fn height(&self) -> f32 {
-        self.notes.iter().map(|_| ROW).sum()
+        self.notes.iter().map(|_| self.row).sum()
     }
 
     pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
@@ -125,6 +127,7 @@ impl List {
         }
         let place = canvas.height() - MARGIN - TOUCH;
         self.button = Rect::new(MARGIN, place, WIDTH - 2.0 * MARGIN, TOUCH);
+        self.row = canvas.line(text::LABEL) + canvas.line(text::DETAIL) + 20.0;
         let bottom = self.bottom();
         canvas.clear(theme::BACKGROUND);
         if self.notes.is_empty() {
@@ -132,7 +135,9 @@ impl List {
             let title = at(MARGIN, middle - 32.0);
             canvas.text(title, text::TITLE, theme::TEXT, "Aucune note");
             let hint = "Touche « Nouvelle note » pour écrire.";
-            canvas.text(at(MARGIN, middle + 8.0), text::BODY, theme::TEXT_SOFT, hint);
+            let place = at(MARGIN, middle + 8.0);
+            let room = WIDTH - 2.0 * MARGIN;
+            canvas.paragraph(place, text::BODY, theme::TEXT_SOFT, hint, room);
         } else {
             canvas.clipped(TOP, bottom, |canvas| self.draw_rows(canvas));
         }
@@ -160,7 +165,7 @@ impl List {
         let mut y = top;
         for (index, note) in self.notes.iter().enumerate() {
             let (ink, soft) = if pressed == Some(index) {
-                let row = Rect::new(MARGIN, y, paper.w, ROW);
+                let row = Rect::new(MARGIN, y, paper.w, self.row);
                 canvas.rounded(row, theme::RADIUS, theme::TEXT);
                 (theme::BACKGROUND, theme::BACKGROUND)
             } else {
@@ -172,8 +177,13 @@ impl List {
             let title = shortened(canvas, &note.title, paper.w - 2.0 * MARGIN);
             canvas.text(at(2.0 * MARGIN, y + 10.0), text::LABEL, ink, &title);
             let date = Clock::relative(note.modified, now);
-            canvas.text(at(2.0 * MARGIN, y + 34.0), text::DETAIL, soft, &date);
-            y += ROW;
+            canvas.text(
+                at(2.0 * MARGIN, y + 10.0 + canvas.line(text::LABEL)),
+                text::DETAIL,
+                soft,
+                &date,
+            );
+            y += self.row;
         }
     }
 }

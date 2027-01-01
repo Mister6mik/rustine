@@ -15,7 +15,7 @@ use std::ops::Range;
 
 use crate::{
     text::{Fonts, Style},
-    theme::Rgb,
+    theme::{Color, Look, Rgb},
 };
 
 /// Largeur de l'écran en unités logiques.
@@ -92,6 +92,7 @@ pub struct Canvas {
     /// Lignes modifiées depuis le dernier envoi à l'écran.
     dirty: Range<usize>,
     fonts: Fonts,
+    look: Look,
 }
 
 impl Canvas {
@@ -109,7 +110,43 @@ impl Canvas {
             clip: 0..height,
             dirty: 0..height,
             fonts: Fonts::load()?,
+            look: Look::default(),
         })
+    }
+
+    /// Aspect demandé par le téléphone.
+    #[must_use]
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Change l'aspect. Ce qui est déjà dessiné est à refaire.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+    }
+
+    /// Le style, à la taille demandée par le téléphone.
+    #[must_use]
+    pub fn sized(&self, style: Style) -> Style {
+        style.grown(self.look.size.factor())
+    }
+
+    /// Hauteur d'une ligne de texte.
+    #[must_use]
+    pub fn line(&self, style: Style) -> f32 {
+        self.sized(style).line
+    }
+
+    /// Le style, réduit s'il le faut pour que `text` tienne dans `room` : aucun mot n'est
+    /// coupé.
+    pub fn fitted(&mut self, style: Style, text: &str, room: f32) -> Style {
+        let style = self.sized(style);
+        let width = self.measure(style, text);
+        if width > room {
+            style.exactly((room / width).max(0.1))
+        } else {
+            style
+        }
     }
 
     /// Largeur et hauteur en pixels.
@@ -168,14 +205,15 @@ impl Canvas {
     }
 
     /// Couvre tout l'écran d'une couleur.
-    pub fn clear(&mut self, color: Rgb) {
+    pub fn clear(&mut self, color: Color) {
         let height = self.height();
         self.fill(Rect::new(0.0, 0.0, WIDTH, height), color);
     }
 
     /// Aplat.
-    pub fn fill(&mut self, rect: Rect, color: Rgb) {
+    pub fn fill(&mut self, rect: Rect, color: Color) {
         let (columns, rows) = self.bounds(rect);
+        let color = color.rgb(self.look.day);
         self.touch(&rows);
         for row in rows {
             if let Some(line) = self.span(row, columns.clone()) {
@@ -185,7 +223,7 @@ impl Canvas {
     }
 
     /// Rectangle arrondi.
-    pub fn rounded(&mut self, rect: Rect, radius: f32, color: Rgb) {
+    pub fn rounded(&mut self, rect: Rect, radius: f32, color: Color) {
         // Le milieu est un simple aplat : seules les bandes des coins sont calculées.
         self.fill(
             Rect::new(rect.x, rect.y + radius, rect.w, rect.h - 2.0 * radius),
@@ -205,7 +243,7 @@ impl Canvas {
     }
 
     /// Disque.
-    pub fn disc(&mut self, center: Point, radius: f32, color: Rgb) {
+    pub fn disc(&mut self, center: Point, radius: f32, color: Color) {
         let side = 2.0 * radius;
         let bounds = Rect::new(center.x - radius, center.y - radius, side, side);
         self.cover(bounds.inset(-1.0), color, |p| {
@@ -214,7 +252,7 @@ impl Canvas {
     }
 
     /// Ligne brisée à bouts ronds.
-    pub fn stroke(&mut self, points: &[Point], width: f32, color: Rgb) {
+    pub fn stroke(&mut self, points: &[Point], width: f32, color: Color) {
         let Some(first) = points.first() else {
             return;
         };
@@ -234,7 +272,8 @@ impl Canvas {
     }
 
     /// Texte, dont `origin` est le coin haut gauche de la ligne. Renvoie sa largeur.
-    pub fn text(&mut self, origin: Point, style: Style, color: Rgb, text: &str) -> f32 {
+    pub fn text(&mut self, origin: Point, style: Style, color: Color, text: &str) -> f32 {
+        let style = self.sized(style);
         let px = style.size * self.scale;
         let baseline = (origin.y * self.scale + self.fonts.baseline(style, self.scale)).round();
         let mut pen = origin.x * self.scale;
@@ -251,7 +290,7 @@ impl Canvas {
     }
 
     /// Nombre dont les chiffres ont tous la même largeur : il ne bouge pas en changeant.
-    pub fn figures(&mut self, origin: Point, style: Style, color: Rgb, text: &str) {
+    pub fn figures(&mut self, origin: Point, style: Style, color: Color, text: &str) {
         let digit = self.digit(style);
         let mut x = origin.x;
         for c in text.chars() {
@@ -289,17 +328,70 @@ impl Canvas {
 
     /// Largeur d'un texte sans le dessiner.
     pub fn measure(&mut self, style: Style, text: &str) -> f32 {
+        let style = self.sized(style);
         let px = style.size * self.scale;
         let advance = |c| self.fonts.glyph(style.face, c, px).advance + style.spacing * px;
         text.chars().map(advance).sum::<f32>() / self.scale
     }
 
     /// Texte centré dans un rectangle, pour les libellés de boutons et de touches.
-    pub fn centered(&mut self, rect: Rect, style: Style, color: Rgb, text: &str) {
+    pub fn centered(&mut self, rect: Rect, style: Style, color: Color, text: &str) {
         let width = self.measure(style, text);
         let center = rect.center();
-        let origin = at(center.x - width / 2.0, center.y - style.line / 2.0);
+        let origin = at(center.x - width / 2.0, center.y - self.line(style) / 2.0);
         self.text(origin, style, color, text);
+    }
+
+    /// Coupe un texte en lignes de `room` unités au plus, entre deux mots. Seul un mot plus
+    /// long qu'une ligne est coupé.
+    pub fn wrap(&mut self, style: Style, text: &str, room: f32) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for word in text.split(' ') {
+            let Some(line) = lines.last_mut() else {
+                break;
+            };
+            let longer = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if self.measure(style, &longer) <= room {
+                *line = longer;
+                continue;
+            }
+            let mut rest = if line.is_empty() {
+                std::mem::take(line)
+            } else {
+                String::new()
+            };
+            for c in word.chars() {
+                rest.push(c);
+                if self.measure(style, &rest) > room && rest.chars().count() > 1 {
+                    rest.pop();
+                    push_line(&mut lines, std::mem::replace(&mut rest, c.into()));
+                }
+            }
+            push_line(&mut lines, rest);
+        }
+        lines
+    }
+
+    /// Texte sur plusieurs lignes. Renvoie sa hauteur.
+    pub fn paragraph(
+        &mut self,
+        origin: Point,
+        style: Style,
+        color: Color,
+        text: &str,
+        room: f32,
+    ) -> f32 {
+        let line = self.line(style);
+        let mut y = origin.y;
+        for text in self.wrap(style, text, room) {
+            self.text(at(origin.x, y), style, color, &text);
+            y += line;
+        }
+        y - origin.y
     }
 
     /// Pose une lettre déjà calculée, dont le coin haut gauche est en pixels.
@@ -308,11 +400,12 @@ impl Canvas {
         (x, y): (f32, f32),
         (style, c, px): (Style, char, f32),
         width: usize,
-        color: Rgb,
+        color: Color,
     ) {
         if width == 0 {
             return;
         }
+        let color = color.rgb(self.look.day);
         let image = &self.fonts.glyph(style.face, c, px).image;
         let rows = y.max(0.0) as usize..(y + (image.len() / width) as f32).max(0.0) as usize;
         for (row, line) in (y as i64..).zip(image.chunks_exact(width)) {
@@ -333,9 +426,10 @@ impl Canvas {
     }
 
     /// Remplit une forme décrite par la distance à son bord (négative à l'intérieur).
-    fn cover(&mut self, bounds: Rect, color: Rgb, distance: impl Fn(Point) -> f32) {
+    fn cover(&mut self, bounds: Rect, color: Color, distance: impl Fn(Point) -> f32) {
         let (columns, rows) = self.bounds(bounds);
         let scale = self.scale;
+        let color = color.rgb(self.look.day);
         self.touch(&rows);
         for row in rows {
             let y = (row as f32 + 0.5) / scale;
@@ -397,6 +491,14 @@ impl Canvas {
     }
 }
 
+/// Ajoute une ligne, ou remplit la première si elle est vide.
+fn push_line(lines: &mut Vec<String>, line: String) {
+    match lines.last_mut() {
+        Some(last) if last.is_empty() => *last = line,
+        _ => lines.push(line),
+    }
+}
+
 /// Distance d'un point au segment `a`-`b`.
 fn distance(p: Point, a: Point, b: Point) -> f32 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -446,10 +548,16 @@ mod tests {
                 "Débordement sur la droite",
             );
         });
-        assert_eq!(canvas.pixel(180.0, 99.0), Some(theme::BACKGROUND));
-        assert_eq!(canvas.pixel(180.0, 101.0), Some(theme::PATCH));
-        assert_eq!(canvas.pixel(359.0, 150.0), Some(theme::TEXT));
-        assert_eq!(canvas.pixel(20.0, 205.0), Some(theme::BACKGROUND));
+        assert_eq!(
+            canvas.pixel(180.0, 99.0),
+            Some(theme::BACKGROUND.rgb(false))
+        );
+        assert_eq!(canvas.pixel(180.0, 101.0), Some(theme::PATCH.rgb(false)));
+        assert_eq!(canvas.pixel(359.0, 150.0), Some(theme::TEXT.rgb(false)));
+        assert_eq!(
+            canvas.pixel(20.0, 205.0),
+            Some(theme::BACKGROUND.rgb(false))
+        );
         Ok(())
     }
 
@@ -462,6 +570,30 @@ mod tests {
         let (rows, lines) = canvas.take_changes();
         assert_eq!((rows, lines.count()), (20..210, 190));
         assert_eq!(canvas.take_changes().0, 0..0);
+        Ok(())
+    }
+
+    #[test]
+    fn wrapping_keeps_words_whole() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        let style = text::BODY;
+        let text = "Les programmes ouverts seront fermés.";
+        assert_eq!(canvas.wrap(style, text, 320.0), [text]);
+        assert_eq!(canvas.wrap(style, "", 320.0), [""]);
+        canvas.set_look(Look {
+            size: crate::theme::Size::Largest,
+            ..Look::default()
+        });
+        let lines = canvas.wrap(style, text, 320.0);
+        assert!(lines.len() > 1 && lines.join(" ") == text, "{lines:?}");
+        let long = "x".repeat(90);
+        let lines = canvas.wrap(style, &format!("un {long} deux"), 320.0);
+        assert!(lines.len() > 3, "{lines:?}");
+        for line in lines {
+            assert!(!line.is_empty() && canvas.measure(style, &line) <= 320.0);
+        }
+        let fitted = canvas.fitted(text::LABEL, "1 min de moins", 134.0);
+        assert!(canvas.measure(fitted, "1 min de moins") <= 134.1);
         Ok(())
     }
 

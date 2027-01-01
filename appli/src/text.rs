@@ -17,7 +17,7 @@ pub enum Face {
     Mono,
 }
 
-/// Un style du design system. Tailles en unités logiques.
+/// Un style du design system. Tailles en unités logiques, avant le réglage du téléphone.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
     /// Police.
@@ -28,36 +28,69 @@ pub struct Style {
     pub line: f32,
     /// Espace ajouté entre les lettres, en fraction de la taille.
     pub spacing: f32,
+    /// Ce par quoi le réglage du téléphone peut le multiplier, au plus.
+    pub most: f32,
 }
 
+impl Style {
+    /// Le même, `factor` fois plus grand, et insensible au réglage du téléphone.
+    #[must_use]
+    pub const fn exactly(self, factor: f32) -> Self {
+        Self {
+            size: self.size * factor,
+            line: self.line * factor,
+            most: 1.0,
+            ..self
+        }
+    }
+
+    /// Le style à dessiner quand le téléphone demande ce facteur.
+    #[must_use]
+    pub const fn grown(self, factor: f32) -> Self {
+        self.exactly(factor.min(self.most))
+    }
+}
+
+/// Style qui suit le réglage du téléphone.
 const fn style(face: Face, size: f32, line: f32) -> Style {
     Style {
         face,
         size,
         line,
         spacing: 0.0,
+        most: 2.0,
     }
 }
 
 /// L'heure de l'écran d'accueil.
 pub const HOUR: Style = Style {
     spacing: -0.03,
-    ..style(Face::ExtraBold, 88.0, 80.0)
+    ..style(Face::ExtraBold, 88.0, 80.0).exactly(1.0)
 };
 /// Titre d'un écran.
-pub const TITLE: Style = style(Face::ExtraBold, 28.0, 32.0);
+pub const TITLE: Style = Style {
+    most: 1.25,
+    ..style(Face::ExtraBold, 28.0, 32.0)
+};
+/// Nom d'une appli, sur sa tuile.
+pub const TILE: Style = Style {
+    most: 24.0 / 18.0,
+    ..LABEL
+};
 /// Nom d'un bouton ou d'une ligne.
 pub const LABEL: Style = style(Face::SemiBold, 18.0, 24.0);
 /// Texte à lire ou à écrire.
 pub const BODY: Style = style(Face::Regular, 16.0, 24.0);
 /// Précision, sous un libellé.
 pub const DETAIL: Style = style(Face::Regular, 14.0, 20.0);
+/// Barre d'état : sa place est comptée, de chaque côté de l'encoche.
+pub const STATUS: Style = DETAIL.exactly(1.0);
 /// Texte du terminal.
 pub const TERMINAL: Style = style(Face::Mono, 14.0, 20.0);
 /// Lettres du clavier.
-pub const KEY: Style = style(Face::Mono, 18.0, 24.0);
+pub const KEY: Style = style(Face::Mono, 18.0, 24.0).exactly(1.0);
 /// Touches spéciales du clavier.
-pub const KEY_NAME: Style = style(Face::SemiBold, 14.0, 20.0);
+pub const KEY_NAME: Style = style(Face::SemiBold, 14.0, 20.0).exactly(1.0);
 
 /// Une lettre prête à dessiner. Mesures en pixels.
 pub struct Glyph {

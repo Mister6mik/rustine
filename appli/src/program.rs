@@ -129,6 +129,10 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
         wait(socket, program.deadline())?;
         while let Some(message) = receive(socket)? {
             match message {
+                ToApp::Look(look) => {
+                    full |= look != canvas.look();
+                    canvas.set_look(look);
+                }
                 ToApp::Show => {
                     (visible, full) = (true, true);
                     program.event(Event::Show, &mut system);

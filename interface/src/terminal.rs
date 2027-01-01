@@ -13,19 +13,17 @@ use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     icons::{self, Icon},
     keyboard::{self, Keyboard},
-    text,
-    theme::{self, MARGIN},
+    text::{self, Style},
+    theme::{self, Look, MARGIN},
     widgets::{Phase, Touch},
 };
 
-/// Hauteur d'une ligne et largeur d'un caractère.
-const LINE: f32 = text::TERMINAL.line;
-const COLUMN: f32 = 0.632 * text::TERMINAL.size;
-const COLUMNS: usize = 37;
+/// Largeur d'un caractère, par rapport à sa hauteur.
+const COLUMN: f32 = 0.632;
+/// Espace au-dessus et au-dessous du texte.
 const PADDING: f32 = 8.0;
-/// Lignes au-dessus du clavier, et sur tout l'écran.
-const ROWS_WITH_KEYBOARD: usize = 20;
-const ROWS: usize = 33;
+/// Hauteur de l'écran tant qu'elle n'est pas connue.
+const HEIGHT: f32 = 780.0;
 /// Sortie traitée avant de redessiner, pour qu'un programme bavard ne fige pas l'écran.
 const BATCH: usize = 64 * 1024;
 
@@ -52,6 +50,8 @@ pub struct Terminal {
     keyboard: Option<Keyboard>,
     keyboard_changed: bool,
     grid: Grid,
+    /// Style du texte, à la taille choisie pour le téléphone.
+    style: Style,
     process: Option<Process>,
     /// Nombre de lignes remontées dans l'historique.
     back: usize,
@@ -80,18 +80,15 @@ impl Terminal {
         arguments: &'static [&'static str],
         keyboard: Option<Keyboard>,
     ) -> Self {
-        let rows = if keyboard.is_some() {
-            ROWS_WITH_KEYBOARD
-        } else {
-            ROWS
-        };
+        let (rows, columns) = dimensions(HEIGHT, text::TERMINAL, keyboard.is_some());
         Self {
             name,
             icon,
             arguments,
             keyboard,
             keyboard_changed: false,
-            grid: Grid::new(rows, COLUMNS),
+            grid: Grid::new(rows, columns),
+            style: text::TERMINAL,
             process: None,
             back: 0,
             drag: None,
@@ -117,7 +114,7 @@ impl Terminal {
             (Phase::Move, Some((finger, start, back))) if finger == touch.finger => {
                 // Le doigt reste loin de dépasser ce que tient un entier.
                 #[allow(clippy::cast_possible_truncation)]
-                let lines = ((touch.at.y - start) / LINE) as isize;
+                let lines = ((touch.at.y - start) / self.style.line) as isize;
                 self.back = back.saturating_add_signed(lines).min(self.grid.history());
             }
             (Phase::Up, Some((finger, ..))) if finger == touch.finger => self.drag = None,
@@ -142,6 +139,23 @@ impl App for Terminal {
 
     fn is_running(&self) -> bool {
         self.process.is_some()
+    }
+
+    fn set_look(&mut self, look: Look, height: f32) {
+        let style = text::TERMINAL.grown(look.size.factor());
+        let (rows, columns) = dimensions(height, style, self.keyboard.is_some());
+        self.style = style;
+        if (rows, columns) == (self.grid.rows(), self.grid.columns()) {
+            return;
+        }
+        self.grid.resize(rows, columns);
+        self.back = 0;
+        self.drag = None;
+        if let Some(process) = &self.process
+            && let Err(e) = process.resize(rows, columns)
+        {
+            log(&format!("{} : {e}", self.name));
+        }
     }
 
     fn open(&mut self) {
@@ -200,9 +214,9 @@ impl App for Terminal {
             if self.shown.lines.get(row).map(Vec::as_slice) != Some(line)
                 || before.map(|(_, column)| column) != here
             {
-                draw_line(canvas, y, line, here);
+                draw_line(canvas, self.style, y, line, here);
             }
-            y += LINE;
+            y += self.style.line;
         }
         self.shown.lines = self.grid.view(back).map(<[_]>::to_vec).collect();
         self.shown.cursor = cursor;
@@ -262,23 +276,50 @@ impl App for Terminal {
     }
 }
 
-fn draw_line(canvas: &mut Canvas, y: f32, line: &[Cell], cursor: Option<usize>) {
-    canvas.fill(Rect::new(0.0, y, WIDTH, LINE), theme::BACKGROUND);
+/// Lignes et colonnes qui tiennent dans la zone de l'appli.
+fn dimensions(height: f32, style: Style, keyboard: bool) -> (usize, usize) {
+    let under = if keyboard { keyboard::HEIGHT } else { 0.0 };
+    let rows = (height - TOP - under - 2.0 * PADDING) / style.line;
+    let columns = (WIDTH - 2.0 * MARGIN) / (COLUMN * style.size);
+    // Quelques dizaines : rien n'est perdu, et `as` ramène un nombre négatif à zéro.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (rows as usize, columns as usize)
+}
+
+fn draw_line(canvas: &mut Canvas, style: Style, y: f32, line: &[Cell], cursor: Option<usize>) {
+    let (high, wide) = (style.line, COLUMN * style.size);
+    canvas.fill(Rect::new(0.0, y, WIDTH, high), theme::BACKGROUND);
     let mut x = MARGIN;
     for (column, cell) in line.iter().enumerate() {
         if cell.paper != theme::BACKGROUND {
-            canvas.fill(Rect::new(x, y, COLUMN, LINE), cell.paper);
+            canvas.fill(Rect::new(x, y, wide, high), cell.paper);
         }
         let mut ink = cell.ink;
         if cursor == Some(column) {
-            canvas.disc(at(x + COLUMN / 2.0, y + 10.0), 5.0, theme::PATCH);
+            canvas.disc(
+                at(x + wide / 2.0, y + high / 2.0),
+                wide * 0.565,
+                theme::PATCH,
+            );
             ink = theme::ON_PATCH;
         }
         if cell.character != ' ' {
             let mut buffer = [0; 4];
             let character = cell.character.encode_utf8(&mut buffer);
-            canvas.text(at(x, y), text::TERMINAL, ink, character);
+            canvas.text(at(x, y), style, ink, character);
         }
-        x += COLUMN;
+        x += wide;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn larger_text_leaves_fewer_rows_and_columns() {
+        let size = |factor, keyboard| dimensions(780.0, text::TERMINAL.grown(factor), keyboard);
+        assert_eq!((size(1.0, true), size(1.0, false)), ((20, 37), (33, 37)));
+        assert_eq!((size(1.5, true), size(1.5, false)), ((13, 24), (22, 24)));
     }
 }

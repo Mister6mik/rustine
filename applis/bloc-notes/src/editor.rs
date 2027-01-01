@@ -8,7 +8,7 @@ use std::{
 
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
-    dialog::{self, Dialog},
+    dialog::{Answer, Dialog},
     keyboard::{self, Keyboard},
     text::{self, BODY},
     theme::{self, MARGIN},
@@ -18,7 +18,6 @@ use appli::{
 use crate::store::{LIMIT, Store};
 
 const TOP: f32 = 8.0;
-const LINE: f32 = BODY.line;
 /// La note est enregistrée après ce temps sans frappe.
 const PAUSE: Duration = Duration::from_secs(2);
 /// Le doigt peut trembler d'autant sans faire défiler.
@@ -56,6 +55,8 @@ pub struct Editor {
     /// Dernier échec d'enregistrement.
     error: Option<String>,
     rows: Vec<Row>,
+    /// Hauteur d'une ligne, connue au premier dessin.
+    line: f32,
     /// Le texte a changé depuis le calcul des lignes.
     stale: bool,
     offset: f32,
@@ -80,6 +81,7 @@ impl Editor {
             save_at: None,
             error: None,
             rows: Vec::new(),
+            line: BODY.line,
             stale: true,
             offset: 0.0,
             follow: true,
@@ -111,8 +113,10 @@ impl Editor {
         self.dialog = Some(Dialog::new(
             "Effacer cette note ?",
             "Tu ne pourras pas la récupérer.",
-            ["Annuler", "Effacer"],
-            Kind::Danger,
+            [
+                Answer::new("Annuler"),
+                Answer::new("Effacer").kind(Kind::Danger),
+            ],
         ));
         self.redraw = true;
     }
@@ -183,8 +187,8 @@ impl Editor {
         if let Some(dialog) = &mut self.dialog {
             self.changed = true;
             match dialog.touch(touch) {
-                Some(true) => return true,
-                Some(false) => self.cancel(),
+                Some(1) => return true,
+                Some(_) => self.cancel(),
                 None => {}
             }
             return false;
@@ -234,7 +238,7 @@ impl Editor {
     fn place_cursor(&mut self, point: Point) {
         let mut bottom = TOP - self.offset;
         let row = self.rows.iter().find(|_| {
-            bottom += LINE;
+            bottom += self.line;
             point.y < bottom
         });
         let Some(row) = row.or(self.rows.last()) else {
@@ -298,11 +302,12 @@ impl Editor {
 
     pub fn draw(&mut self, canvas: &mut Canvas, full: bool) {
         let full = full || std::mem::take(&mut self.redraw);
-        let under = if self.dialog.is_some() {
-            dialog::HEIGHT
-        } else {
-            keyboard::HEIGHT
+        let under = match &self.dialog {
+            Some(dialog) => dialog.height(canvas),
+            None => keyboard::HEIGHT,
         };
+        // La taille du texte a pu changer.
+        self.stale |= full;
         self.bottom = canvas.height() - under;
         if full || std::mem::take(&mut self.changed) {
             self.draw_text(canvas);
@@ -319,13 +324,15 @@ impl Editor {
         if std::mem::take(&mut self.stale) {
             self.rows = wrap(canvas, &self.text);
         }
+        let line = canvas.line(BODY);
+        self.line = line;
         let cursor = self.cursor_place();
-        let height: f32 = self.rows.iter().map(|_| LINE).sum();
+        let height: f32 = self.rows.iter().map(|_| line).sum();
         if std::mem::take(&mut self.follow)
             && let Some((row, _)) = cursor
         {
-            let y: f32 = self.rows.iter().take(row).map(|_| LINE).sum();
-            let lowest = y + LINE + 2.0 * TOP - self.bottom;
+            let y: f32 = self.rows.iter().take(row).map(|_| line).sum();
+            let lowest = y + line + 2.0 * TOP - self.bottom;
             self.offset = self.offset.clamp(lowest.max(0.0).min(y), y);
         }
         let most = (height + 2.0 * TOP - self.bottom).max(0.0);
@@ -335,24 +342,26 @@ impl Editor {
         canvas.clipped(0.0, self.bottom, |canvas| {
             let mut y = TOP - self.offset;
             for (index, row) in self.rows.iter().enumerate() {
-                if y > -LINE && y < self.bottom {
-                    let line = self.text.get(row.bytes.clone()).unwrap_or_default();
-                    canvas.text(at(MARGIN, y), BODY, theme::TEXT, line);
+                if y > -line && y < self.bottom {
+                    let text = self.text.get(row.bytes.clone()).unwrap_or_default();
+                    canvas.text(at(MARGIN, y), BODY, theme::TEXT, text);
                     if let Some((_, x)) = cursor.filter(|(row, _)| *row == index)
                         && self.dialog.is_none()
                     {
                         let x = MARGIN + x;
-                        canvas.fill(Rect::new(x, y + 2.0, 2.0, 20.0), theme::PATCH);
+                        canvas.fill(Rect::new(x, y + 2.0, 2.0, line - 4.0), theme::PATCH);
                         canvas.disc(at(x + 1.0, y + 1.0), 5.0, theme::PATCH);
                     }
                 }
-                y += LINE;
+                y += line;
             }
             if let Some(error) = &self.error {
-                let band = Rect::new(0.0, self.bottom - 28.0, WIDTH, 28.0);
+                let high = canvas.line(text::DETAIL) + 8.0;
+                let band = Rect::new(0.0, self.bottom - high, WIDTH, high);
                 canvas.fill(band, theme::BACKGROUND);
                 let place = at(MARGIN, band.y + 4.0);
-                canvas.text(place, text::DETAIL, theme::DANGER, error);
+                let style = canvas.fitted(text::DETAIL, error, WIDTH - 2.0 * MARGIN);
+                canvas.text(place, style, theme::DANGER, error);
             }
         });
     }

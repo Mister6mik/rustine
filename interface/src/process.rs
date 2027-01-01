@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsFd, BorrowedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd},
         unix::process::CommandExt,
     },
     process::{Child, Command, Stdio},
@@ -25,6 +25,13 @@ nix::ioctl_write_int_bad!(
     nix::libc::TIOCSCTTY
 );
 
+nix::ioctl_write_ptr_bad!(
+    /// Donne au terminal sa nouvelle taille. Le noyau prévient le programme.
+    set_window_size,
+    nix::libc::TIOCSWINSZ,
+    Winsize
+);
+
 /// Un programme lancé, et notre côté de son terminal.
 #[derive(Debug)]
 pub struct Process {
@@ -35,13 +42,7 @@ pub struct Process {
 impl Process {
     /// Lance `/bin/sh` avec ces arguments dans un terminal de cette taille.
     pub fn shell(arguments: &[&str], rows: usize, columns: usize) -> io::Result<Self> {
-        let size = |n: usize| u16::try_from(n).map_err(io::Error::other);
-        let window = Winsize {
-            ws_row: size(rows)?,
-            ws_col: size(columns)?,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
+        let window = window(rows, columns)?;
         let pty = openpty(&window, None)?;
         // Sans CLOEXEC, le programme garderait notre côté ouvert et ne verrait jamais
         // l'interface disparaître. Lire et écrire ne doivent jamais bloquer l'interface.
@@ -78,6 +79,15 @@ impl Process {
         })
     }
 
+    /// Change la taille du terminal.
+    pub fn resize(&self, rows: usize, columns: usize) -> io::Result<()> {
+        let window = window(rows, columns)?;
+        // SAFETY: `TIOCSWINSZ` lit un `winsize` à cette adresse. `window` en est un, entier, et
+        // il vit jusqu'au retour de l'appel. Le descripteur est ouvert, car `self` le possède.
+        unsafe { set_window_size(self.terminal.as_raw_fd(), &raw const window) }?;
+        Ok(())
+    }
+
     pub fn descriptor(&self) -> BorrowedFd<'_> {
         self.terminal.as_fd()
     }
@@ -104,6 +114,16 @@ impl Process {
             log(&format!("touches perdues : {e}"));
         }
     }
+}
+
+fn window(rows: usize, columns: usize) -> io::Result<Winsize> {
+    let size = |n: usize| u16::try_from(n).map_err(io::Error::other);
+    Ok(Winsize {
+        ws_row: size(rows)?,
+        ws_col: size(columns)?,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    })
 }
 
 impl Drop for Process {

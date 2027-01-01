@@ -23,6 +23,14 @@ use timer::{MAX_MINUTES, State, Timer};
 const NAMES: [&str; 3] = ["Heure", "Minuteur", "Chrono"];
 /// Côté du cadran.
 const DIAL: f32 = 328.0;
+/// Rayon du cercle de points.
+const RING: f32 = 148.0;
+/// Zone à toucher autour de la pastille, de chaque côté de son centre.
+const REACH: f32 = 24.0;
+/// Durées toutes prêtes, en minutes.
+const PRESETS: [(u32, &str); 3] = [(3, "3 min"), (5, "5 min"), (10, "10 min")];
+/// Vibration toutes les cinq minutes, quand la pastille glisse.
+const NOTCH: u16 = 30;
 /// Hauteur d'une rangée de boutons, marges comprises.
 const FOOT: f32 = TOUCH + 32.0;
 /// Un bouton tenu répète après ce délai, puis à ce rythme.
@@ -41,6 +49,8 @@ fn main() -> ExitCode {
 /// Ce qu'un bouton fait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    /// Une durée toute prête, par son numéro.
+    Preset(usize),
     Less,
     More,
     Start,
@@ -57,9 +67,8 @@ enum Action {
 /// Ce que montre le cadran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Dial {
-    /// Point en pastille, et vrai si tous les autres sont allumés.
+    /// Point en pastille, de 0 à 60. Ceux d'avant sont allumés.
     position: usize,
-    filled: bool,
     figures: String,
     caption: String,
 }
@@ -87,6 +96,10 @@ struct App {
     timer: Timer,
     watch: Stopwatch,
     press: Press,
+    /// Doigt qui fait glisser la pastille du minuteur.
+    sliding: Option<usize>,
+    /// Centre du cadran, connu au premier dessin.
+    center: Point,
     tab_press: Press,
     places: Vec<Rect>,
     tabs: Vec<Rect>,
@@ -101,7 +114,11 @@ impl App {
     fn buttons(&self) -> Vec<Action> {
         match (self.tab, self.timer.state()) {
             (_, State::Done) => vec![Action::StopRinging],
-            (1, State::Idle) => vec![Action::Less, Action::More, Action::Start],
+            (1, State::Idle) => {
+                let presets = (0..PRESETS.len()).map(Action::Preset);
+                let others = [Action::Less, Action::More, Action::Start];
+                presets.chain(others).collect()
+            }
             (1, State::Running) => vec![Action::Cancel, Action::Pause],
             (1, State::Paused) => vec![Action::Cancel, Action::Resume],
             (2, _) if self.watch.is_running() => vec![Action::Lap, Action::StopWatch],
@@ -113,6 +130,11 @@ impl App {
 
     fn act(&mut self, action: Action) {
         match action {
+            Action::Preset(index) => {
+                if let Some((minutes, _)) = PRESETS.get(index) {
+                    self.timer.set(*minutes);
+                }
+            }
             Action::Less => self.timer.adjust(false),
             Action::More => self.timer.adjust(true),
             Action::Start => self.timer.start(),
@@ -150,7 +172,6 @@ impl App {
                 };
                 shown.dial = Some(Dial {
                     position: clock.minute(),
-                    filled: false,
                     figures: clock.time(),
                     caption: clock.date(),
                 });
@@ -160,8 +181,7 @@ impl App {
                 let minutes = self.timer.minutes();
                 let unit = if minutes > 1 { "minutes" } else { "minute" };
                 shown.dial = Some(Dial {
-                    position: if idle { 0 } else { self.timer.position() },
-                    filled: idle,
+                    position: self.timer.position(),
                     figures: self.timer.figures(),
                     caption: if idle {
                         unit.to_owned()
@@ -179,12 +199,61 @@ impl App {
     }
 }
 
+impl App {
+    /// Fait glisser la pastille du minuteur. Renvoie vrai si ce doigt est pour elle.
+    fn slide(&mut self, touch: Touch, system: &mut System) -> bool {
+        if (self.tab, self.timer.state()) != (1, State::Idle) {
+            self.sliding = None;
+            return false;
+        }
+        match (touch.phase, self.sliding) {
+            (Phase::Down, None) => {
+                let patch = on_dial(self.center, self.timer.position());
+                let (dx, dy) = (touch.at.x - patch.x, touch.at.y - patch.y);
+                if dx.abs() > REACH || dy.abs() > REACH {
+                    return false;
+                }
+                self.sliding = Some(touch.finger);
+            }
+            (Phase::Move, Some(finger)) if finger == touch.finger => {
+                let (dx, dy) = (touch.at.x - self.center.x, touch.at.y - self.center.y);
+                // Près du centre, le moindre tremblement ferait le tour du cadran.
+                if dx.hypot(dy) < RING / 4.0 {
+                    return true;
+                }
+                let turn = dx.atan2(-dy).rem_euclid(TAU) / TAU;
+                // Entre 0 et 60 : la conversion est exacte à l'arrondi près.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let point = (turn * 60.0).round() as u32;
+                let before = self.timer.minutes();
+                self.timer.turn_to(point);
+                let after = self.timer.minutes();
+                // Un doigt rapide saute des minutes : on compte les repères franchis.
+                let passed = if after > before {
+                    before / 5 != after / 5
+                } else {
+                    before.div_ceil(5) != after.div_ceil(5)
+                };
+                if passed {
+                    system.vibrate(NOTCH);
+                }
+            }
+            (Phase::Up, Some(finger)) if finger == touch.finger => self.sliding = None,
+            _ => return false,
+        }
+        true
+    }
+}
+
 impl Program for App {
     fn header(&self) -> Header {
         Header::new("Horloge")
     }
 
-    fn touch(&mut self, touch: Touch, _system: &mut System) {
+    fn touch(&mut self, touch: Touch, system: &mut System) {
+        if self.slide(touch, system) {
+            return;
+        }
         let buttons = self.buttons();
         let action = |index: usize| buttons.get(index).copied();
         let chosen = self.press.handle(touch, &self.places).and_then(action);
@@ -219,6 +288,7 @@ impl Program for App {
                 self.press = Press::default();
                 self.tab_press = Press::default();
                 self.repeat = None;
+                self.sliding = None;
             }
             Event::Back | Event::Action => {}
         }
@@ -308,18 +378,28 @@ impl Program for App {
             self.tabs = widgets::tab_places(3, height);
             widgets::tabs(canvas, &self.tabs, &NAMES, new.tab);
         }
-        let top = self.places.first().map_or(foot, |place| place.y - 16.0);
+        // Les durées toutes prêtes sont sous le cadran, pas au-dessus des autres boutons.
+        let presets = new
+            .buttons
+            .iter()
+            .filter(|a| matches!(a, Action::Preset(_)));
+        let presets = presets.count();
+        let top = self
+            .places
+            .get(presets)
+            .map_or(foot, |place| place.y - 16.0);
         if let Some(dial) = &new.dial {
-            let note = if new.note.is_empty() { 0.0 } else { 48.0 };
-            let corner = (top - DIAL - note) / 2.0;
-            draw_dial(
-                canvas,
-                corner,
-                dial,
-                old.dial.as_ref().filter(|_| !everything),
-            );
-            if everything || old.note != new.note {
-                let place = Rect::new(0.0, corner + DIAL + 24.0, WIDTH, 24.0);
+            let under = match (presets, new.note) {
+                (0, "") => 0.0,
+                (0, _) => 48.0,
+                _ => UNDER_DIAL,
+            };
+            let corner = (top - DIAL - under) / 2.0;
+            self.center = at(WIDTH / 2.0, corner + DIAL / 2.0);
+            let before = old.dial.as_ref().filter(|_| !everything);
+            draw_dial(canvas, self.center, dial, before);
+            if presets == 0 && (everything || old.note != new.note) {
+                let place = Rect::new(0.0, corner + DIAL + 18.0, WIDTH, 36.0);
                 canvas.fill(place, theme::BACKGROUND);
                 canvas.centered(place, text::BODY, theme::TEXT_SOFT, new.note);
             }
@@ -336,7 +416,10 @@ impl Program for App {
     }
 }
 
-/// Places des boutons : le dernier d'un nombre impair occupe toute la largeur.
+/// Place prise sous le cadran par les durées toutes prêtes, espace compris.
+const UNDER_DIAL: f32 = 12.0 + TOUCH;
+
+/// Places des boutons, dans leur ordre.
 fn places(buttons: &[Action], bottom: f32) -> Vec<Rect> {
     let last = bottom - FOOT + 16.0;
     let wide = Rect::new(16.0, last, WIDTH - 32.0, TOUCH);
@@ -345,7 +428,14 @@ fn places(buttons: &[Action], bottom: f32) -> Vec<Rect> {
         1 => vec![wide],
         2 => widgets::pair(last).to_vec(),
         _ => {
-            let mut places = widgets::pair(last - 64.0).to_vec();
+            let pair = widgets::pair(last - 64.0);
+            // Le cadran et les durées sont centrés dans la place qui reste.
+            let free = last - 64.0 - 16.0;
+            let top = f32::midpoint(free, DIAL + UNDER_DIAL) - TOUCH;
+            let width = (WIDTH - 32.0 - 24.0) / 3.0;
+            let preset = |index| Rect::new(16.0 + (width + 12.0) * index, top, width, TOUCH);
+            let mut places = [0.0, 1.0, 2.0].map(preset).to_vec();
+            places.extend(pair);
             places.push(wide);
             places
         }
@@ -354,6 +444,10 @@ fn places(buttons: &[Action], bottom: f32) -> Vec<Rect> {
 
 fn look(action: Action) -> (&'static str, Option<Icon>, Kind) {
     match action {
+        Action::Preset(index) => {
+            let label = PRESETS.get(index).map_or("", |(_, label)| label);
+            (label, None, Kind::Secondary)
+        }
         Action::Less => ("1 min de moins", None, Kind::Secondary),
         Action::More => ("1 min de plus", None, Kind::Secondary),
         Action::Start | Action::StartWatch => ("Démarrer", Some(icons::PLAY), Kind::Main),
@@ -366,45 +460,41 @@ fn look(action: Action) -> (&'static str, Option<Icon>, Kind) {
     }
 }
 
-/// Les soixante points du cadran, dans le sens des aiguilles.
-fn points(center: Point) -> impl Iterator<Item = (usize, Point)> {
-    (0..60_u8).map(move |index| {
-        let angle = TAU * f32::from(index) / 60.0;
-        let place = at(
-            center.x + 148.0 * angle.sin(),
-            center.y - 148.0 * angle.cos(),
-        );
-        (index.into(), place)
-    })
+/// Place d'un point du cadran, dans le sens des aiguilles. Le 60 est aussi le 0.
+fn on_dial(center: Point, index: usize) -> Point {
+    let index = u8::try_from(index % 60).unwrap_or(0);
+    let angle = TAU * f32::from(index) / 60.0;
+    at(center.x + RING * angle.sin(), center.y - RING * angle.cos())
 }
 
 /// Dessine le cadran, en ne touchant qu'aux points et au texte qui changent.
-fn draw_dial(canvas: &mut Canvas, top: f32, dial: &Dial, old: Option<&Dial>) {
-    let center = at(WIDTH / 2.0, top + DIAL / 2.0);
-    if old.is_none_or(|old| (old.position, old.filled) != (dial.position, dial.filled)) {
+fn draw_dial(canvas: &mut Canvas, center: Point, dial: &Dial, old: Option<&Dial>) {
+    if old.is_none_or(|old| old.position != dial.position) {
         // Les points sont proches : tous sont effacés avant d'être redessinés.
-        for (_, place) in points(center) {
-            canvas.disc(place, 14.0, theme::BACKGROUND);
+        for index in 0..60 {
+            canvas.disc(on_dial(center, index), 14.0, theme::BACKGROUND);
         }
-        for (index, place) in points(center) {
-            let (radius, color) = if index == dial.position {
+        for index in 0..60 {
+            let (radius, color) = if index == dial.position % 60 {
                 (12.0, theme::PATCH)
             } else {
                 let radius = if index.is_multiple_of(5) { 5.0 } else { 3.0 };
-                let on = dial.filled || index < dial.position;
+                let on = index < dial.position;
                 (radius, if on { theme::TEXT } else { theme::OUTLINE })
             };
-            canvas.disc(place, radius, color);
+            canvas.disc(on_dial(center, index), radius, color);
         }
     }
     if old.is_none_or(|old| old.figures != dial.figures || old.caption != dial.caption) {
-        let band = Rect::new(center.x - 126.0, center.y - 52.0, 252.0, 104.0);
+        let band = Rect::new(center.x - 126.0, center.y - 52.0, 252.0, 110.0);
         canvas.fill(band, theme::BACKGROUND);
         let width = canvas.measure_figures(text::HOUR, &dial.figures);
         let place = at(center.x - width / 2.0, center.y - 52.0);
         canvas.figures(place, text::HOUR, theme::TEXT, &dial.figures);
-        let caption = Rect::new(band.x, center.y + 28.0, band.w, 24.0);
-        canvas.centered(caption, text::LABEL, theme::TEXT_SOFT, &dial.caption);
+        // Plus bas, le cercle se resserre.
+        let caption = Rect::new(band.x, center.y + 22.0, band.w, 36.0);
+        let style = canvas.fitted(text::LABEL, &dial.caption, 220.0);
+        canvas.centered(caption, style, theme::TEXT_SOFT, &dial.caption);
     }
 }
 
@@ -418,7 +508,9 @@ fn draw_end(canvas: &mut Canvas, bottom: f32) {
         "00:00",
     );
     let label = at(16.0, middle + 28.0);
-    canvas.text(label, text::TITLE, theme::ON_PATCH, "Minuteur terminé");
+    let ended = "Minuteur terminé";
+    let style = canvas.fitted(text::TITLE, ended, WIDTH - 32.0);
+    canvas.text(label, style, theme::ON_PATCH, ended);
 }
 
 fn draw_laps(canvas: &mut Canvas, laps: &[Duration]) {
@@ -429,10 +521,12 @@ fn draw_laps(canvas: &mut Canvas, laps: &[Duration]) {
             canvas.fill(Rect::new(16.0, y, WIDTH - 32.0, 1.0), theme::LINE);
         }
         let name = format!("Tour {}", index + 1);
-        canvas.text(at(16.0, y + 12.0), text::LABEL, theme::TEXT, &name);
+        let top = y + 24.0 - canvas.line(text::LABEL) / 2.0;
+        canvas.text(at(16.0, top), text::LABEL, theme::TEXT, &name);
         let time = stopwatch::figures(*lap);
         let width = canvas.measure_figures(text::BODY, &time);
-        let place = at(WIDTH - 16.0 - width, y + 12.0);
+        let top = y + 24.0 - canvas.line(text::BODY) / 2.0;
+        let place = at(WIDTH - 16.0 - width, top);
         canvas.figures(place, text::BODY, theme::TEXT, &time);
         y += 48.0;
     }
@@ -490,6 +584,26 @@ mod tests {
         press(&mut app, &mut canvas, Action::More);
         capture(&mut app, &mut canvas, "reglage");
         assert_eq!(app.timer.minutes(), 11);
+        press(&mut app, &mut canvas, Action::Preset(1));
+        assert_eq!(app.timer.minutes(), 5);
+        press(&mut app, &mut canvas, Action::Preset(2));
+        // La pastille suit le doigt, minute par minute.
+        let mut touches = vec![(Phase::Down, 10)];
+        touches.extend((11..=45).map(|point| (Phase::Move, point)));
+        touches.push((Phase::Up, 45));
+        for (phase, point) in touches {
+            let at = on_dial(app.center, point);
+            let touch = Touch {
+                finger: 1,
+                phase,
+                at,
+            };
+            app.touch(touch, &mut System::default());
+        }
+        assert_eq!(app.timer.minutes(), 45);
+        capture(&mut app, &mut canvas, "glisse");
+        press(&mut app, &mut canvas, Action::Preset(2));
+        assert_eq!(app.sliding, None);
         assert!(!app.is_busy());
         press(&mut app, &mut canvas, Action::Start);
         assert!(app.is_busy());

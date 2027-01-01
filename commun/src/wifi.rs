@@ -98,6 +98,24 @@ const PHASES: [(Phase, &str); 5] = [
     (Phase::Connected, "connecte"),
 ];
 
+/// Ce que la connexion en cours attend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    /// La réponse de la borne.
+    #[default]
+    Answer,
+    /// La vérification du mot de passe.
+    Password,
+    /// Une adresse IP.
+    Address,
+}
+
+const STEPS: [(Step, &str); 3] = [
+    (Step::Answer, "borne"),
+    (Step::Password, "cle"),
+    (Step::Address, "adresse"),
+];
+
 fn name_of<T: PartialEq>(names: &[(T, &'static str)], wanted: &T) -> &'static str {
     names
         .iter()
@@ -129,12 +147,16 @@ pub struct Network {
 pub struct State {
     /// Étape.
     pub phase: Phase,
+    /// Étape d'une connexion en cours.
+    pub step: Step,
     /// Réseau de la connexion, en cours ou établie.
     pub current: Option<Name>,
     /// Adresse IP.
     pub address: Option<String>,
     /// Dernier problème, à montrer.
     pub problem: Option<String>,
+    /// Vrai si ce problème est un mot de passe refusé.
+    pub refused: bool,
     /// Vrai pendant une recherche de réseaux.
     pub searching: bool,
     /// Réseaux trouvés, du plus proche au plus lointain.
@@ -158,6 +180,8 @@ impl State {
             };
             match key {
                 "etape" => state.phase = value_of(&PHASES, value).unwrap_or_default(),
+                "attente" => state.step = value_of(&STEPS, value).unwrap_or_default(),
+                "refus" => state.refused = true,
                 "courant" => state.current = unhex(value).map(Name),
                 "adresse" => state.address = Some(value.to_owned()),
                 "probleme" => state.problem = Some(value.to_owned()),
@@ -176,6 +200,12 @@ impl State {
         let mut line = |key: &str, value: &str| {
             text.extend([key, "\t", value, "\n"]);
         };
+        if self.phase == Phase::Connecting {
+            line("attente", name_of(&STEPS, &self.step));
+        }
+        if self.refused {
+            line("refus", "");
+        }
         if let Some(name) = &self.current {
             line("courant", &hex(&name.0));
         }
@@ -233,6 +263,8 @@ pub enum Order {
     Search,
     /// Se connecter. Sans mot de passe, le réseau doit être connu ou ouvert.
     Connect(Name, Option<Secret>),
+    /// Abandonner la connexion en cours, sans oublier le réseau.
+    Cancel,
     /// Oublier un réseau.
     Forget(Name),
     /// Adresse obtenue, ou perdue. Envoyé par le script de `udhcpc`.
@@ -262,6 +294,7 @@ impl Order {
             "allumer" => Self::TurnOn,
             "eteindre" => Self::TurnOff,
             "chercher" => Self::Search,
+            "annuler" => Self::Cancel,
             "oublier" => Self::Forget(name()?),
             "connecter" => {
                 let name = name()?;
@@ -277,6 +310,7 @@ impl Order {
             Self::TurnOn => "allumer".to_owned(),
             Self::TurnOff => "eteindre".to_owned(),
             Self::Search => "chercher".to_owned(),
+            Self::Cancel => "annuler".to_owned(),
             Self::Forget(name) => format!("oublier\t{}", hex(&name.0)),
             Self::Connect(name, None) => format!("connecter\t{}", hex(&name.0)),
             Self::Connect(name, Some(secret)) => {
@@ -323,7 +357,9 @@ mod tests {
             known,
         };
         let state = State {
-            phase: Phase::Connected,
+            phase: Phase::Connecting,
+            step: Step::Address,
+            refused: true,
             current: Some(Name(b"Chez\tFerris\n".to_vec())),
             address: Some("192.168.1.12".to_owned()),
             problem: Some("Mot de passe refusé.".to_owned()),
@@ -345,6 +381,7 @@ mod tests {
             Order::TurnOn,
             Order::TurnOff,
             Order::Search,
+            Order::Cancel,
             Order::Forget(name()),
             Order::Connect(name(), None),
             Order::Connect(name(), Some(secret)),
