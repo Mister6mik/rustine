@@ -58,3 +58,4 @@ gzip
 uptime
 hwclock
 pidof
+printf

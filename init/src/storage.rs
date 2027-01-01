@@ -40,6 +40,8 @@ const OLD_JOURNAL: &str = "/data/journal-ancien.txt";
 /// Au-delà, le journal est mis de côté au démarrage suivant.
 const JOURNAL_MAX: u64 = 1 << 20;
 const PERIOD: Duration = Duration::from_secs(1);
+/// Au-delà, on considère qu'il n'y a pas de partition à ouvrir.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Une mémoire en panne ne doit pas empêcher l'arrêt.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -87,8 +89,23 @@ pub fn reopen() {
 
 fn run() {
     loop {
-        let mut journal = open().inspect_err(|e| log(&format!("stockage : {e}"))).ok();
+        let started = Instant::now();
+        let mut error = String::new();
+        let mut journal = None;
         while !CLOSING.load(Ordering::SeqCst) {
+            // Une partition peut apparaître un peu après l'init.
+            if !READY.load(Ordering::SeqCst) && started.elapsed() < OPEN_TIMEOUT {
+                match open() {
+                    Ok(file) => journal = Some(file),
+                    Err(e) => {
+                        let message = format!("stockage : {e}");
+                        if message != error {
+                            log(&message);
+                            error = message;
+                        }
+                    }
+                }
+            }
             if let Some(file) = &mut journal
                 && let Err(e) = flush(file)
             {

@@ -2,7 +2,7 @@
 
 Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premier programme (`/init`, PID 1) est écrit en Rust.
 
-**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), avec un shell par USB, du stockage et une interface tactile. Les tests automatiques tournent dans QEMU (ARM 32 bits).**
+**État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), un shell par USB, du stockage et une interface tactile. Les tests automatiques tournent dans QEMU (ARM 32 bits).**
 
 ## Compiler
 
@@ -32,7 +32,7 @@ python3 qemu/test.py # vérifie automatiquement le comportement
 python3 telephone/fabriquer_recovery.py recovery.bin qemu/out/initramfs.gz recovery-rustine.bin
 ```
 
-Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur **ton** téléphone. Le script garde son noyau, ses device trees et sa signature, et ne remplace que le ramdisk par Rustine. Il ne communique pas avec le téléphone. L'image produite ne démarre que si le bootloader est déverrouillé. Ne publie ni tes sauvegardes, ni l'image produite, qui contient le noyau du fabricant.
+Il faut Python 3.9 ou plus. La même commande marche avec la partition `boot`, pour que Rustine démarre sans passer par le menu Recovery. `recovery.bin` est la partition `recovery` lue sur **ton** téléphone. Le script garde son noyau, ses device trees et sa signature, et ne remplace que le ramdisk par Rustine. Il ne communique pas avec le téléphone. L'image produite ne démarre que si le bootloader est déverrouillé. Ne publie ni tes sauvegardes, ni l'image produite, qui contient le noyau du fabricant.
 
 `telephone/fabriquer_data.sh rustine-data.img` fabrique le système de fichiers de `/data`, vide, à écrire dans une partition dont tu n'as pas besoin. Cela efface tout ce qu'elle contient. Sur le Wiko, `vendor_boot` est vide d'origine et fait la bonne taille. Dans une partition plus grande, Rustine agrandit le système de fichiers au premier démarrage. Si plusieurs partitions portent le nom `RUSTINE`, la plus grande est utilisée.
 

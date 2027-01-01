@@ -286,13 +286,27 @@ def without_devtmpfs():
     check("les réglages redémarrent vers fastboot", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
+def set_magic(disk, magic):
+    """Cache ou rétablit la signature ext4 du disque."""
+    with open(disk, "r+b") as image:
+        image.seek(1024 + 0x38)
+        image.write(magic)
+
+
 def storage():
     print("--- stockage et batterie", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         disk = os.path.join(folder, "data.img")
         subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
         os.truncate(disk, 4 << 30)  # petite image dans une grande partition
+        set_magic(disk, b"\0\0")
         m = Machine(disk=disk)
+        m.expect(b"init: stockage : aucune partition RUSTINE")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        m.send(b"printf '\\123\\357' | dd of=/dev/vda bs=1 seek=1080 conv=notrunc\n")
+        m.expect(b"init: stockage : vda dans /data")
+        check("une partition tardive est ouverte", True)
         m.expect(b"init: stockage agrandi a toute la partition")
         m.send(b"\n")  # l'invite a pu s'afficher avant ce message
         m.expect(PROMPT)
