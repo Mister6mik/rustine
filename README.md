@@ -1,0 +1,46 @@
+# Rustine
+
+Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premier programme (`/init`, PID 1) est écrit en Rust.
+
+**État : fonctionne dans QEMU (ARM 32 bits). Jamais encore lancé sur le téléphone.**
+
+## Compiler
+
+Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne sont pas dans le dépôt : il faut les compiler une première fois.
+
+```sh
+sudo apt install qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev
+qemu/build-kernel.sh          # environ 2 min sur 4 cœurs
+qemu/build-busybox.sh         # demande les sources apt (deb-src)
+sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init
+```
+
+Le résultat va dans `qemu/out/`.
+
+## Essayer
+
+```sh
+qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctrl+A puis X pour quitter
+python3 qemu/test.py # vérifie automatiquement le comportement
+```
+
+`qemu/test.py devtmpfs` et `qemu/test.py nodevtmpfs` lancent chacun une moitié des vérifications, et peuvent tourner en même temps.
+
+## Ce que fait l'init
+
+| Fichier | Rôle |
+|---|---|
+| `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
+| `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
+| `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
+| `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
+| `usb.rs` | fait du téléphone un port série USB (ACM), vu comme un port COM sous Windows |
+| `power.rs` | `poweroff` et `reboot` propres |
+
+Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le remplissage manuel de `/dev`.
+
+## Limites
+
+- Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
+- Le shell par USB est testé avec un port USB simulé (`dummy_hcd`), pas avec le contrôleur USB du Wiko.
+- Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès.

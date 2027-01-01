@@ -1,0 +1,3 @@
+target/
+qemu/out/
+__pycache__/

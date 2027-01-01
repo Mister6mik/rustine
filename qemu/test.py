@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
+import os, re, selectors, subprocess, sys, time
+
+RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")
+PROMPT = b"/ # "
+
+
+class Machine:
+    def __init__(self, *options):
+        self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
+        self.sel = selectors.DefaultSelector()
+        self.sel.register(self.proc.stdout, selectors.EVENT_READ)
+        self.log, self.pos = b"", 0
+
+    def expect(self, text, timeout=60):
+        """Attend `text` après la position courante et renvoie ce qui le précède."""
+        end = time.time() + timeout
+        while (at := self.log.find(text, self.pos)) < 0:
+            if time.time() > end:
+                raise AssertionError(f"{text!r} jamais vu. Fin du journal :\n{self.tail()}")
+            if self.sel.select(0.2):
+                data = os.read(self.proc.stdout.fileno(), 65536)
+                if not data:
+                    raise AssertionError(f"QEMU arrêté avant {text!r} :\n{self.tail()}")
+                self.log += data
+        before, self.pos = self.log[self.pos:at], at + len(text)
+        return before.decode(errors="replace")
+
+    def tail(self):
+        return self.log[-2500:].decode(errors="replace")
+
+    def send(self, data):
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
+
+    def sh(self, command):
+        """Lance une commande dans le shell et renvoie sa sortie."""
+        # Les guillemets évitent de confondre l'écho de la commande et sa sortie.
+        self.send(f"{command}; echo F''IN\n".encode())
+        out = self.expect(b"FIN\r\n")
+        self.expect(PROMPT)
+        return re.sub(r"\x1b\[[0-9;]*m", "", out.split("\n", 1)[1])  # sans les couleurs
+
+    def finish(self, text):
+        self.expect(text)
+        assert self.proc.wait(20) == 0
+
+
+def check(name, ok, detail=""):
+    print(("OK    " if ok else "ÉCHEC ") + name, flush=True)
+    if not ok:
+        print(detail)
+        sys.exit(1)
+
+
+def common(m):
+    m.expect(PROMPT)
+    out = m.sh("uname -m; cat /proc/1/comm; ls -l /proc/1/exe")
+    check("noyau armv7l, /init est PID 1", "armv7l" in out and "-> /init" in out, out)
+    out = m.sh("mount")
+    missing = [d for d in ("/proc", "/sys", "/dev", "/dev/pts", "/run", "/tmp") if f" on {d} type" not in out]
+    check("systèmes de fichiers montés", not missing, out)
+    out = m.sh("echo a > /dev/null && ls -l /dev/null /dev/kmsg /dev/ttyAMA0 /dev/ptmx; tty")
+    check("/dev utilisable", re.search(r"crw-rw-rw-.* 1, +3 .*/dev/null", out) and out.count("crw") == 4
+          and "\n/dev/ttyAMA0" in out, out)
+
+
+def usb(m):
+    """Joue le rôle du PC : dummy_hcd relie ttyGS0 (téléphone) à ttyACM0 (PC)."""
+    def talk(mark):
+        m.sh("N=$(cat /sys/class/tty/ttyACM0/dev); [ -e /dev/ttyACM0 ] || mknod /dev/ttyACM0 c ${N%:*} ${N#*:}")
+        m.sh("stty -F /dev/ttyACM0 raw -echo; cat /dev/ttyACM0 > /tmp/usb & sleep 1")
+        # Ligne vide d'abord : côté Linux, l'ouverture du port peut renvoyer l'invite en écho.
+        m.sh("echo > /dev/ttyACM0; sleep 1")
+        m.sh(f"echo 'echo {mark}-$((6*7)) $(tty)' > /dev/ttyACM0; sleep 1")
+        return m.sh("cat /tmp/usb")
+
+    time.sleep(3)
+    out = talk("USB")
+    check("le PC obtient un shell par USB", "USB-42 /dev/ttyGS0" in out, out + m.tail())
+
+    m.sh("echo > /sys/kernel/config/usb_gadget/rustine/UDC")
+    m.expect(b"shell termine sur Usb, relance")
+    check("port USB coupé : l'init le voit", True)
+    m.expect(b"shell lance sur ttyGS0")
+    time.sleep(1)
+    out = talk("RETOUR")
+    check("l'init réactive le port et le shell USB revient", "RETOUR-42 /dev/ttyGS0" in out, out + m.tail())
+
+
+def with_devtmpfs():
+    m = Machine()
+    common(m)
+    check("le shell a un terminal de contrôle", "can't access tty" not in m.log.decode(errors="replace"))
+    pid = m.sh("echo $$").strip()
+
+    m.send(b"sleep 1000\n")
+    time.sleep(1)
+    m.send(b"\x03")
+    m.expect(PROMPT)
+    check("Ctrl+C arrête la commande, pas le shell", m.sh("echo $$").strip() == pid)
+
+    # Chaque sous-shell meurt avant son "sleep", qui devient orphelin.
+    m.sh("for i in 1 2 3 4 5; do (sleep 1 &) ; done; sleep 3")
+    out = m.sh("ps -o pid,ppid,stat,comm")
+    check("orphelins récupérés, aucun zombie", "sleep" not in out and not re.search(r"\sZ", out), out)
+
+    m.send(b"exit\n")
+    m.expect(b"shell termine sur Console, relance")
+    m.expect(PROMPT)
+    check("shell relancé après exit", m.sh("echo $$").strip() != pid)
+    m.send(b"kill -9 $$\n")
+    m.expect(b"shell termine sur Console, relance")
+    m.expect(PROMPT)
+    check("shell relancé après kill -9", True)
+
+    usb(m)
+
+    m.send(b"poweroff\n")
+    m.finish(b"reboot: Power down")
+    check("poweroff éteint la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+def without_devtmpfs():
+    print("--- sans devtmpfs, comme sur certains noyaux Android", flush=True)
+    m = Machine("rustine.nodevtmpfs")
+    common(m)
+    out = m.sh("mount")
+    check("/dev est un tmpfs rempli par l'init", "tmpfs on /dev type tmpfs" in out and "devtmpfs on" not in out, out)
+    usb(m)
+    m.send(b"reboot\n")
+    m.finish(b"reboot: Restarting system")
+    check("reboot redémarre la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs}
+for name in sys.argv[1:] or SCENARIOS:
+    SCENARIOS[name]()

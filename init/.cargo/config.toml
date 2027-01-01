@@ -1,0 +1,5 @@
+# Binaire ARM 32 bits entièrement statique, lié avec le lld livré par Rust :
+# aucun compilateur C croisé n'est nécessaire.
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]

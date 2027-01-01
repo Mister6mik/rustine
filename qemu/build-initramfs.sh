@@ -1,0 +1,20 @@
+#!/bin/sh
+# Assemble l'initramfs : init Rust + BusyBox. À lancer en root (ou via fakeroot) à cause de mknod.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+out=$here/out
+(cd "$here/../init" && cargo build --release --target armv7-unknown-linux-musleabihf)
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+chmod 755 "$root"
+mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "$root"/root
+install -m 755 "$here/../init/target/armv7-unknown-linux-musleabihf/release/init" "$root/init"
+install -m 755 "$out/busybox" "$root/bin/busybox"
+# Liens relatifs : ils restent valables une fois dans l'initramfs.
+for cmd in $(cat "$here/commands.txt"); do ln -s busybox "$root/bin/$cmd"; done
+# Nécessaires avant que l'init ne monte /dev : le noyau y ouvre la console, et la
+# bibliothèque standard de Rust s'arrête si stdin est fermé et /dev/null absent.
+mknod -m 600 "$root/dev/console" c 5 1
+mknod -m 666 "$root/dev/null" c 1 3
+(cd "$root" && find . | cpio -o -H newc --quiet | gzip -9) > "$out/initramfs.gz"
+ls -l "$out/initramfs.gz"

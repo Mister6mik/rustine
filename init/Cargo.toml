@@ -1,0 +1,27 @@
+[package]
+name = "init"
+version = "0.1.0"
+edition = "2024"
+description = "PID 1 de Rustine, un petit OS sur noyau Linux pour le Wiko Y62"
+publish = false
+
+[dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "process", "reboot", "signal", "term"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
