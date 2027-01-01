@@ -9,9 +9,10 @@ Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premie
 Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne sont pas dans le dépôt : il faut les compiler une première fois.
 
 ```sh
-sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev
+sudo apt install e2fsprogs qemu-system-arm cpio gcc-arm-linux-gnueabihf linux-source bc bison flex libssl-dev make bzip2 dpkg-dev fdisk
 qemu/build-kernel.sh          # environ 2 min sur 4 cœurs
 qemu/build-busybox.sh         # demande les sources apt (deb-src)
+qemu/build-hostapd.sh         # borne Wi-Fi des tests
 sudo -E qemu/build-initramfs.sh  # root à cause de mknod ; compile aussi l'init, l'interface et les applis
 ```
 
@@ -118,6 +119,22 @@ chmod +x /data/services/releve
 Il démarre aussitôt, puis à chaque démarrage. Sa sortie va dans `/data/services-sortie/releve.txt`, sans limite de taille. Supprime le fichier pour l'arrêter.
 
 Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le remplissage manuel de `/dev`.
+
+## Le Wi-Fi
+
+La commande `wifi` allume la radio et affiche les réseaux alentour. `wifi non` l'éteint. Rien ne se lance au démarrage : si le pilote plante, il suffit de redémarrer. Rustine ne sait pas encore se connecter à un réseau.
+
+Le pilote et le firmware appartiennent au fabricant. Ils ne sont ni dans ce dépôt ni dans l'image : Rustine les lit dans la partition `vendor` du téléphone, en lecture seule. Il faut donc garder la partition `super` d'origine.
+
+| Fichier de `wifi/src` | Rôle |
+|---|---|
+| `partitions.rs` | trouve `vendor` dans `super` et la monte |
+| `chip.rs` | charge le pilote, allume la puce et lui donne son firmware |
+| `netlink.rs` | parle du réseau avec le noyau |
+| `scan.rs` | cherche les réseaux |
+| `report.rs` | écrit le déroulement dans `/data/wifi.txt` et les messages du noyau dans `/data/wifi-noyau.txt` |
+
+Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus dans une sauvegarde de `super`.
 
 ## Limites
 

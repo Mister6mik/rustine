@@ -11,6 +11,7 @@ mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "
 bin=$here/../target/armv7-unknown-linux-musleabihf/release
 install -m 755 "$bin/init" "$root/init"
 install -m 755 "$bin/interface" "$root/sbin/interface"
+install -m 755 "$bin/wifi" "$root/bin/wifi"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")
     id=$(basename "$folder")

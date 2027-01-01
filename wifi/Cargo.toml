@@ -1,0 +1,13 @@
+[package]
+name = "wifi"
+description = "Met en route le Wi-Fi du Wiko Y62 pour Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "kmod", "mount", "net", "poll", "socket", "user"] }

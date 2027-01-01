@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import json, os, re, selectors, socket, subprocess, sys, tempfile, time
+import json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -460,6 +460,70 @@ def apps():
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps}
+def phone_disk(folder):
+    """Fabrique un disque partitionné comme le téléphone : `super`, avec un faux `vendor`, `nvdata`, et nos outils."""
+    def ext4(name, content, megabytes):
+        path = os.path.join(folder, name + ".ext4")
+        subprocess.run(["mkfs.ext4", "-q", "-d", content, path, f"{megabytes}M"], check=True)
+        with open(path, "rb") as image:
+            return image.read()
+
+    vendor = os.path.join(folder, "vendor")
+    os.makedirs(os.path.join(vendor, "lib/modules"))
+    with open(os.path.join(vendor, "lib/modules/wmt_drv.ko"), "w") as module:
+        module.write("ceci n'est pas un pilote")
+    nvdata = os.path.join(folder, "nvdata")
+    os.makedirs(nvdata)
+    vendor = ext4("vendor", vendor, 8)
+    start = 2048  # secteur de `vendor` dans `super`
+    table = struct.pack("<36s4I", b"vendor", 1, 0, 1, 0) + struct.pack("<QIQI", len(vendor) // 512, 0, start, 0)
+    header = struct.pack("<IHHI32sI32s6I", 0x414C5030, 10, 0, 128, b"", len(table), b"", 0, 1, 52, 52, 1, 24)
+    parts = {
+        "super": b"".join((bytes(4096), struct.pack("<II32sIII", 0x616C4467, 52, b"", 65536, 2, 4096).ljust(8192, b"\0"),
+                           (header.ljust(128, b"\0") + table).ljust(start * 512 - 12288, b"\0"), vendor)),
+        "nvdata": ext4("nvdata", nvdata, 4),
+        "essai": ext4("essai", os.path.join(HERE, "out", "hostapd"), 32),
+    }
+    disk = os.path.join(folder, "disque.img")
+    layout, place, places = "label: gpt\n", 2048, {}
+    for name, data in parts.items():
+        layout += f"start={place}, size={len(data) // 512}, name={name}\n"
+        places[name], place = place, place + len(data) // 512
+    with open(disk, "wb") as image:
+        for name, data in parts.items():
+            image.seek(places[name] * 512)
+            image.write(data)
+        image.truncate((place + 2048) * 512)
+    subprocess.run(["sfdisk", "-q", disk], input=layout, text=True, check=True)
+    return disk
+
+
+def wifi():
+    print("--- Wi-Fi, avec une borne simulée", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        m = Machine(disk=phone_disk(folder))
+        m.expect(PROMPT)
+        # Sans wlan0, il faut démarrer la puce : c'est impossible ici, mais tout ce qui précède doit marcher.
+        m.sh("busybox ip link set wlan0 name cache0")
+        out = m.sh("wifi")
+        check("le pilote est cherché dans la partition vendor", "allumage de la puce radio" in out and "ÉCHEC" in out, out)
+        out = m.sh("ls /vendor/lib/modules; mount")
+        check("vendor est en lecture seule", "wmt_drv.ko" in out and re.search(r"/vendor type ext4 \(ro,", out), out)
+        m.sh("busybox ip link set cache0 name wlan0")
+
+        m.sh("mkdir /mnt; mount -t ext4 -o ro /dev/vda3 /mnt")
+        m.sh("echo interface=wlan1 > /tmp/b; echo ssid=Chez Ferris >> /tmp/b; echo channel=6 >> /tmp/b")
+        m.sh("echo hw_mode=g >> /tmp/b; echo wpa=2 >> /tmp/b; echo wpa_passphrase=rustine42 >> /tmp/b")
+        m.sh("echo wpa_key_mgmt=WPA-PSK >> /tmp/b; echo rsn_pairwise=CCMP >> /tmp/b; L=/mnt/usr/lib")
+        m.send(b"$L/ld-linux-armhf.so.3 --library-path $L/arm-linux-gnueabihf /mnt/usr/sbin/hostapd /tmp/b > /tmp/h &\n")
+        time.sleep(4)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("wifi")
+        check("la borne est trouvée", re.search(r"-\d+ dBm  2437 MHz  WPA2 +Chez Ferris", out) and "1 réseau(x)" in out,
+              out + m.sh("cat /tmp/h"))
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()
