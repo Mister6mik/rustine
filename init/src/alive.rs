@@ -70,7 +70,7 @@ fn vibrate(vibrator: &Path, duration: Duration) -> io::Result<()> {
 }
 
 /// Fichiers de luminosité de tous les rétroéclairages.
-fn backlights(class: &Path) -> Vec<PathBuf> {
+pub fn backlights(class: &Path) -> Vec<PathBuf> {
     let list = |dir: &str| {
         fs::read_dir(class.join(dir))
             .into_iter()

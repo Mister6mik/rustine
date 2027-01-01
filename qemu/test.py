@@ -45,26 +45,50 @@ class Machine:
         self.expect(PROMPT)
         return re.sub(r"\x1b\[[0-9;]*m", "", out.split("\n", 1)[1])  # sans les couleurs
 
-    def screenshot(self):
-        """Capture l'écran simulé : (largeur, hauteur, pixels en RVB)."""
-        image = os.path.join(self.dir.name, "ecran.ppm")
+    def control(self, *commands):
+        """Envoie des commandes à QEMU, comme un doigt ou un appareil photo extérieur."""
         with socket.socket(socket.AF_UNIX) as link:
             link.connect(self.qmp)
             stream = link.makefile("rw")
             stream.readline()  # bannière
-            for command in ({"execute": "qmp_capabilities"},
-                            {"execute": "screendump", "arguments": {"filename": image}}):
-                stream.write(json.dumps(command) + "\n")
+            for name, arguments in (("qmp_capabilities", {}), *commands):
+                stream.write(json.dumps({"execute": name, "arguments": arguments}) + "\n")
                 stream.flush()
                 while "return" not in (reply := json.loads(stream.readline())):
                     assert "error" not in reply, reply
+
+    def screenshot(self):
+        """Capture l'écran simulé : une fonction qui donne la couleur d'un point."""
+        image = os.path.join(self.dir.name, "ecran.ppm")
+        self.control(("screendump", {"filename": image}))
         with open(image, "rb") as ppm:
             data = ppm.read()
         if os.environ.get("RUSTINE_CAPTURE"):
             with open(os.environ["RUSTINE_CAPTURE"], "wb") as copy:
                 copy.write(data)
         header = re.match(rb"P6\s(\d+) (\d+)\s255\s", data)
-        return int(header[1]), int(header[2]), data[header.end():]
+        width, height = int(header[1]), int(header[2])
+        check("écran de 720x1560, comme le Wiko", (width, height) == (720, 1560), (width, height))
+
+        def color(x, y):
+            at = header.end() + (y * width + x) * 3
+            return data[at:at + 3].hex()
+        return color
+
+    def swipe(self, finger, *points):
+        """Pose un doigt, le fait glisser par chaque point (en pixels), puis le lève."""
+        def frame(kind, x=0, y=0):
+            touch = lambda kind, **more: {"type": "mtt", "data": {
+                "type": kind, "slot": finger, "tracking-id": -1 if kind == "end" else finger, "axis": "x", "value": 0, **more}}
+            events = [touch(kind)] if kind != "update" else []
+            if kind != "end":
+                events += [touch("data", axis="x", value=x * 32768 // 720),
+                           touch("data", axis="y", value=y * 32768 // 1560)]
+            return "input-send-event", {"events": events}
+        self.control(*(frame("update" if i else "begin", *p) for i, p in enumerate(points)), frame("end"))
+
+    def press(self, key, hold=100):
+        self.control(("send-key", {"keys": [{"type": "qcode", "data": key}], "hold-time": hold}))
 
     def finish(self, text):
         self.expect(text)
@@ -116,13 +140,29 @@ def usb(m):
 
 def screen(m):
     time.sleep(1)
-    width, height, pixels = m.screenshot()
-    check("écran de 720x1560, comme le Wiko", (width, height) == (720, 1560), (width, height))
+    color = m.screenshot()
     # Points de la grille de 64 du symbole : 6 pixels par unité, coin en (168, 588).
-    for name, x, y, color in (("rectangle", 20, 45, "eef2f4"), ("pastille", 39, 19, "ff6b2c"),
-                              ("découpe", 39, 34, "14171a"), ("fond", 60, 60, "14171a")):
-        at = ((588 + y * 6) * width + 168 + x * 6) * 3
-        check(f"logo à l'écran : {name}", pixels[at:at + 3].hex() == color, pixels[at:at + 3].hex() + m.tail())
+    for name, x, y, expected in (("rectangle", 20, 45, "eef2f4"), ("pastille", 39, 19, "ff6b2c"),
+                                 ("découpe", 39, 34, "14171a"), ("fond", 60, 60, "14171a")):
+        seen = color(168 + x * 6, 588 + y * 6)
+        check(f"logo à l'écran : {name}", seen == expected, seen + m.tail())
+
+    m.swipe(0, (100, 200), (600, 200))
+    m.swipe(1, (100, 1400), (600, 1500))
+    time.sleep(1)
+    color = m.screenshot()
+    seen = color(350, 200), color(350, 1450), color(350, 300)
+    check("chaque doigt laisse un trait continu de sa couleur", seen == ("ff6b2c", "5cc8de", "14171a"), seen)
+
+    m.press("power")
+    m.expect(b"init: ecran eteint")
+    m.press("power")
+    m.expect(b"init: ecran rallume")
+    time.sleep(1)
+    check("Power éteint, puis rallume sur le logo", m.screenshot()(350, 200) == "14171a")
+    m.press("volumeup")
+    m.expect(b"init: luminosite")
+    check("le bouton de volume règle la luminosité", True)
 
 
 def with_devtmpfs():
@@ -154,9 +194,10 @@ def with_devtmpfs():
     screen(m)
     usb(m)
 
-    m.send(b"poweroff\n")
+    m.press("power", hold=2500)
+    m.expect(b"init: appui long sur Power")
     m.finish(b"reboot: Power down")
-    check("poweroff éteint la machine", "Kernel panic" not in m.log.decode(errors="replace"))
+    check("un appui long sur Power éteint la machine", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
 def without_devtmpfs():
@@ -166,6 +207,9 @@ def without_devtmpfs():
     out = m.sh("mount")
     check("/dev est un tmpfs rempli par l'init", "tmpfs on /dev type tmpfs" in out and "devtmpfs on" not in out, out)
     usb(m)
+    m.swipe(0, (360, 200), (360, 300))
+    m.expect(b"init: premier toucher")
+    check("le tactile marche sans devtmpfs", True)
     m.send(b"reboot\n")
     m.finish(b"reboot: Restarting system")
     check("reboot redémarre la machine", "Kernel panic" not in m.log.decode(errors="replace"))

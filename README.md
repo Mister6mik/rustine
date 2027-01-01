@@ -40,19 +40,23 @@ Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur *
 |---|---|
 | `main.rs` | boucle de PID 1 : signaux, orphelins, relance du shell |
 | `alive.rs` | signe de vie au démarrage : vibration et clignotement de l'écran |
-| `screen.rs` | dessine le logo sur `/dev/fb0` au démarrage |
+| `screen.rs` | dessine sur `/dev/fb0` : le logo et des disques de couleur |
+| `input.rs` | lit le tactile et les boutons dans `/dev/input` |
+| `ui.rs` | première interface : dessin au doigt, luminosité, bouton Power |
 | `mounts.rs` | `/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `/tmp` |
 | `devices.rs` | remplit `/dev` depuis `/sys` si le noyau n'a pas `devtmpfs` (c'est le cas de celui du Wiko) |
 | `shell.rs` | un shell sur la console et un par USB, avec Ctrl+C fonctionnel |
 | `usb.rs` | fait du téléphone un port série USB (ACM), vu comme un port COM sous Windows |
 | `power.rs` | `poweroff` et `reboot` propres |
 
+Sur le téléphone, chaque doigt dessine un trait. Les boutons de volume règlent la luminosité. Power éteint l'écran puis le rallume sur le logo, et un appui de 1,5 seconde arrête le téléphone.
+
 Option de la ligne de commande du noyau : `rustine.nodevtmpfs` force le remplissage manuel de `/dev`.
 
 ## Limites
 
 - Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
-- Les tests automatiques simulent le port USB (`dummy_hcd`) et l'écran (`virtio-gpu`) : ils ne remplacent pas un essai sur le Wiko.
+- Les tests automatiques simulent le port USB (`dummy_hcd`), l'écran (`virtio-gpu`), le tactile et les boutons (`virtio-input`) : ils ne remplacent pas un essai sur le Wiko.
 - L'affichage demande un écran `fbdev` en 32 bits par pixel.
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès.
 
