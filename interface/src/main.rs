@@ -5,13 +5,18 @@
 //!
 //! L'init lance ce programme et le relance s'il s'arrête.
 
+mod alerts;
 mod app;
+mod banner;
+mod bars;
 mod display;
 mod drawing;
 mod external;
+mod gesture;
 mod grid;
 mod home;
 mod input;
+mod lock;
 mod log;
 mod packages;
 mod page;
@@ -19,8 +24,11 @@ mod phone;
 mod preferences;
 mod process;
 mod settings;
+mod shade;
 mod terminal;
 mod ui;
+mod watch;
+mod welcome;
 mod wifi;
 
 use std::{env, process::ExitCode, thread, time::Duration};

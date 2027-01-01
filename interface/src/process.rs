@@ -14,7 +14,7 @@ use nix::{
     fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
     libc::STDIN_FILENO,
     pty::{Winsize, openpty},
-    unistd::setsid,
+    unistd::{setsid, tcgetpgrp},
 };
 
 use crate::log::log;
@@ -86,6 +86,13 @@ impl Process {
         // il vit jusqu'au retour de l'appel. Le descripteur est ouvert, car `self` le possède.
         unsafe { set_window_size(self.terminal.as_raw_fd(), &raw const window) }?;
         Ok(())
+    }
+
+    /// Vrai si une commande est au premier plan, à la place du shell.
+    pub fn is_busy(&self) -> bool {
+        // Le shell est chef de sa session : son groupe porte son numéro.
+        tcgetpgrp(&self.terminal)
+            .is_ok_and(|group| group.as_raw().cast_unsigned() != self.child.id())
     }
 
     pub fn descriptor(&self) -> BorrowedFd<'_> {

@@ -9,25 +9,31 @@ use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     dialog::{Answer, Dialog},
     icons,
-    protocol::{Header, Sign},
-    text,
-    theme::{self, MARGIN},
-    widgets::{Phase, Press, TOUCH, Touch},
+    protocol::{Header, Needs},
+    theme,
+    widgets::{Kind, Phase, Press, Touch},
 };
 
 use crate::{
-    app::{App, BAR, Request, TOP},
+    alerts::{Alerts, Remedy},
+    app::{App, BAR, Place, Request, TOP},
+    banner::{Anchor, Banner, Content, Picture, Reply},
+    bars,
     display::Display,
     external::External,
-    home::Home,
+    gesture::{self, Edge, Verdict},
+    home::{Choice, Home},
     input::{Button, Event, FINGERS},
+    lock::{self, Lock},
     log::log,
     packages::{self, Package},
     phone::{self, Phone, Stop},
+    preferences::Preferences,
+    shade::{Shade, Wish, brightness_percent},
+    watch::{THRIFTY, Watch, alert},
+    welcome::{self, Welcome},
 };
 
-/// Zone de la flèche retour, dans l'en-tête. Elle déborde vers les bords de l'écran.
-const BACK: Rect = Rect::new(0.0, BAR, 56.0, 56.0);
 /// Durée d'appui sur Power avant de proposer l'arrêt.
 const LONG_PRESS: Duration = Duration::from_millis(1500);
 /// Durée d'appui qui éteint sans rien demander, si le tactile ne répond plus.
@@ -45,17 +51,71 @@ const TURN_OFF: &str = "Éteindre";
 /// Temps entre deux recherches d'applis ajoutées ou retirées.
 const REFRESH: Duration = Duration::from_secs(2);
 
+/// L'écran s'assombrit ce temps avant la veille.
+const WARNING: Duration = Duration::from_secs(10);
+/// Une appli peut retenir la veille jusque-là.
+const AWAKE: Duration = Duration::from_secs(600);
+/// L'écran verrouillé s'éteint plus vite, et prévient moins longtemps.
+const LOCKED: Duration = Duration::from_secs(15);
+const LOCKED_WARNING: Duration = Duration::from_secs(5);
+/// Le niveau de luminosité reste affiché ce temps.
+const LEVEL: Duration = Duration::from_secs(2);
+/// Distance à tirer depuis la barre d'état pour ouvrir le volet.
+const PULL: f32 = 32.0;
+/// Deux plantages plus rapprochés que cela : relancer ne sert à rien.
+const AGAIN: Duration = Duration::from_secs(60);
+/// Confirme un geste qui ne se voit pas, et annonce un bandeau, en millisecondes.
+const DISCREET: u16 = 30;
+const NOTICE: u16 = 60;
+/// Distance entre le conseil et le bas de l'écran : il ne cache pas les boutons du bas.
+const TIP_BOTTOM: f32 = 96.0;
+
 /// À qui appartient un doigt, décidé quand il se pose.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Dialog,
     /// La flèche ou l'action de l'en-tête.
     Header,
     /// L'accueil, ou l'appli de ce numéro.
     Screen(Option<usize>),
+    /// La barre d'état, qui ouvre le volet.
+    Bar,
+    /// Le volet, l'écran verrouillé ou l'accueil du premier démarrage.
+    Cover,
+    /// Le bandeau ou le conseil.
+    Banner,
+    /// Un bord : on ne sait pas encore si c'est un geste.
+    Edge(Edge, Instant),
+    /// Plus personne.
+    Nobody,
+}
+
+/// Un doigt posé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Finger {
+    target: Target,
+    start: Point,
+    last: Point,
+}
+
+/// Ce que fait une réponse à une question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deed {
+    Nothing,
+    Stop(Stop),
+    Reopen(usize),
+    Close(usize),
+}
+
+/// Ce qui recouvre l'accueil et les applis.
+enum Cover {
+    Shade(Shade),
+    Lock(Lock),
+    Welcome(Welcome),
 }
 
 /// Toute l'interface.
+#[expect(clippy::struct_excessive_bools, reason = "états sans lien entre eux")]
 pub struct Ui {
     canvas: Canvas,
     display: Option<Display>,
@@ -66,17 +126,29 @@ pub struct Ui {
     home: Home,
     /// Appli affichée, ou l'accueil.
     current: Option<usize>,
-    /// Question posée, et ce que fait chaque réponse. Rien, pour un refus.
-    dialog: Option<(Dialog, Vec<Option<Stop>>)>,
+    /// Question posée, et ce que fait chaque réponse.
+    dialog: Option<(Dialog, Vec<Deed>)>,
+    cover: Option<Cover>,
+    alerts: Alerts,
+    watch: Watch,
+    /// Bandeau d'une alerte, ou conseil, et vrai s'il est affiché.
+    banner: Banner,
+    banner_shown: bool,
+    /// Le niveau de luminosité reste affiché jusque-là.
+    level_until: Option<Instant>,
+    /// Dernier geste, pour la mise en veille.
+    used_at: Instant,
+    /// Derniers plantages, par nom d'appli.
+    crashes: Vec<(String, Instant)>,
     /// Élément pressé dans l'en-tête : 0 pour la flèche, 1 pour l'action.
     press: Press,
     /// En-tête affiché, et place de son action.
     header: Header,
     action: Rect,
     /// Applis installées lors de la dernière recherche, et prochaine recherche.
-    installed: Vec<(PathBuf, Option<SystemTime>)>,
+    installed: Option<Vec<(PathBuf, Option<SystemTime>)>>,
     refresh_at: Instant,
-    fingers: [Option<(Target, Point)>; FINGERS],
+    fingers: [Option<Finger>; FINGERS],
     /// Début de l'appui sur Power, et vrai si l'appui long a déjà agi.
     power: Option<(Instant, bool)>,
     /// Le logo reste affiché jusque-là.
@@ -86,6 +158,8 @@ pub struct Ui {
     redraw: bool,
     /// La barre d'état ou l'en-tête est à redessiner.
     top_changed: bool,
+    /// Ils sont aux couleurs d'une alarme.
+    alarm_shown: bool,
 }
 
 impl Ui {
@@ -99,10 +173,18 @@ impl Ui {
             home: Home::default(),
             current: None,
             dialog: None,
+            cover: None,
+            alerts: Alerts::default(),
+            watch: Watch::default(),
+            banner: Banner::default(),
+            banner_shown: false,
+            level_until: None,
+            used_at: Instant::now(),
+            crashes: Vec::new(),
             press: Press::default(),
             header: Header::default(),
             action: Rect::default(),
-            installed: Vec::new(),
+            installed: None,
             refresh_at: Instant::now(),
             fingers: [None; FINGERS],
             power: None,
@@ -110,6 +192,7 @@ impl Ui {
             stopping: false,
             redraw: true,
             top_changed: false,
+            alarm_shown: false,
         })
     }
 
@@ -158,12 +241,21 @@ impl Ui {
             return;
         }
         self.refresh_at = Instant::now() + REFRESH;
-        packages::install_waiting(folder);
+        for name in packages::install_waiting(folder) {
+            let key = format!("paquet {name}");
+            self.tell(
+                &key,
+                icons::ALERT,
+                &name,
+                "Paquet refusé, détail au journal",
+            );
+        }
         let stamp = packages::stamp(folder);
-        if stamp == self.installed {
+        if self.installed.as_ref() == Some(&stamp) {
             return;
         }
-        self.installed = stamp;
+        // Au démarrage, les applis déjà là ne sont pas des nouvelles.
+        let first = self.installed.replace(stamp).is_none();
         let mut found = packages::list(folder);
         // Une appli installée remplace celle du système qui a le même identifiant.
         self.apps.retain(|app| {
@@ -176,6 +268,12 @@ impl Ui {
                 old.program.starts_with(packages::SYSTEM) && !replaced
             })
         });
+        if !first {
+            for package in &found {
+                let key = format!("appli {}", package.id);
+                self.tell(&key, package.icon.clone(), &package.name, "Appli installée");
+            }
+        }
         let mut added = self.externals(found);
         self.apps.append(&mut added);
         // Une appli du système revient si son remplaçant est retiré.
@@ -208,6 +306,7 @@ impl Ui {
                     Request::Home if self.current == Some(index) => self.show_screen(None),
                     Request::Home => {}
                     Request::Forward => self.bring_forward(index),
+                    Request::Crashed(busy) => self.crashed(index, busy),
                 }
             }
         }
@@ -218,7 +317,10 @@ impl Ui {
             return;
         }
         self.dialog = None;
+        self.cover = None;
+        self.used_at = Instant::now();
         if self.current == Some(index) {
+            self.redraw = true;
             if let Some(app) = self.apps.get_mut(index) {
                 app.wake();
             }
@@ -233,6 +335,87 @@ impl Ui {
         self.phone.flash();
     }
 
+    /// Une alerte discrète : elle attend dans le volet.
+    fn tell(&mut self, key: &str, icon: icons::Icon, title: &str, detail: &str) {
+        let alert = alert(&self.phone, key, icon, title, detail.to_owned());
+        self.alerts.add(alert);
+        self.top_changed = true;
+    }
+
+    /// Une appli s'est arrêtée toute seule.
+    fn crashed(&mut self, index: usize, busy: bool) {
+        let Some(app) = self.apps.get(index) else {
+            return;
+        };
+        let (name, icon) = (app.name().to_owned(), app.icon());
+        let kept = app.kept();
+        self.crashes.retain(|(_, when)| when.elapsed() < AGAIN);
+        let again = self.crashes.iter().any(|(known, _)| *known == name);
+        self.crashes.push((name.clone(), Instant::now()));
+
+        let shown = self.current == Some(index);
+        let visible = shown && self.cover.is_none() && !self.phone.is_asleep();
+        if shown {
+            self.current = None;
+            self.redraw = true;
+        }
+        if !visible {
+            let relaunched = busy && !again;
+            if relaunched && let Some(app) = self.apps.get_mut(index) {
+                app.relaunch();
+            }
+            let detail = if relaunched {
+                "L'appli s'est arrêtée, puis relancée"
+            } else {
+                "L'appli s'est arrêtée"
+            };
+            self.tell(&format!("arret {name}"), icon, &name, detail);
+            return;
+        }
+        let question = format!("L'appli {name} s'est arrêtée");
+        let journal = if again {
+            "C'est la deuxième fois. Le détail est dans le journal."
+        } else {
+            "Le détail est dans le journal."
+        };
+        let detail = if kept.is_empty() {
+            journal.to_owned()
+        } else {
+            format!("{kept} {journal}")
+        };
+        let mut answers = vec![Answer::new("Accueil")];
+        let mut deeds = vec![Deed::Nothing];
+        if !again {
+            answers.push(Answer::new("Relancer").kind(Kind::Main));
+            deeds.push(Deed::Reopen(index));
+        }
+        self.pose(Dialog::new(&question, &detail, answers), deeds);
+    }
+
+    /// Ferme une appli depuis sa tuile, après une question si du travail serait perdu.
+    fn ask_to_close(&mut self, index: usize) {
+        let Some(app) = self.apps.get(index) else {
+            return;
+        };
+        self.phone.vibrate(DISCREET);
+        let loss = app.activity().map(|activity| activity.loss);
+        let Some(loss) = loss.filter(|loss| !loss.is_empty()) else {
+            self.close_for_good(index);
+            return;
+        };
+        let question = format!("Fermer {} ?", app.name());
+        let close = Answer::new("Fermer").kind(Kind::Danger).icon(icons::ALERT);
+        let dialog = Dialog::new(&question, &loss, [Answer::new(CANCEL), close]);
+        self.pose(dialog, vec![Deed::Nothing, Deed::Close(index)]);
+    }
+
+    fn close_for_good(&mut self, index: usize) {
+        if let Some(app) = self.apps.get_mut(index) {
+            log(&format!("ferme {}", app.name()));
+            app.quit();
+        }
+    }
+
     /// Temps restant avant la prochaine action prévue, au plus `idle`.
     pub fn timeout(&self, idle: Duration) -> Duration {
         let power = self.power.map(|(since, long)| {
@@ -240,9 +423,23 @@ impl Ui {
             since + limit
         });
         let apps = self.apps.iter().filter_map(|app| app.deadline());
+        let edges = self.fingers.iter().flatten().filter_map(|finger| {
+            let Target::Edge(_, since) = finger.target else {
+                return None;
+            };
+            Some(since + gesture::PATIENCE)
+        });
+        let held = match &self.cover {
+            None if self.current.is_none() => self.home.deadline(),
+            Some(Cover::Lock(lock)) => lock.deadline(),
+            _ => None,
+        };
         let now = Instant::now();
         apps.chain(power)
             .chain(self.logo_until)
+            .chain(self.level_until)
+            .chain(edges)
+            .chain(held)
             .map(|when| when.saturating_duration_since(now))
             .fold(idle, Duration::min)
     }
@@ -250,6 +447,11 @@ impl Ui {
     /// À appeler après chaque attente : heure, répétitions et appui long.
     pub fn tick(&mut self) {
         self.top_changed |= self.phone.update();
+        let unread = self.alerts.unread();
+        if self.watch.look(&self.phone, &mut self.alerts) && !self.phone.is_asleep() {
+            self.phone.vibrate(NOTICE);
+        }
+        self.top_changed |= unread != self.alerts.unread();
         for app in &mut self.apps {
             app.tick();
         }
@@ -258,7 +460,19 @@ impl Ui {
         if self.logo_until.is_some_and(|until| until <= Instant::now()) {
             self.logo_until = None;
             self.redraw = true;
+            self.used_at = Instant::now();
         }
+        if self
+            .level_until
+            .is_some_and(|until| until <= Instant::now())
+        {
+            self.level_until = None;
+            // Hors d'une appli, la bande n'a pas d'en-tête à retrouver.
+            self.redraw |= self.current.is_none() || self.cover.is_some();
+            self.top_changed = true;
+        }
+        self.follow_held_fingers();
+        self.rest();
         let Some((since, long)) = &mut self.power else {
             return;
         };
@@ -273,15 +487,89 @@ impl Ui {
         }
     }
 
+    /// Doigts immobiles : ils ferment une appli, ouvrent l'écran ou tiennent une touche.
+    fn follow_held_fingers(&mut self) {
+        if self.phone.is_asleep() || self.logo_until.is_some() {
+            return;
+        }
+        for finger in 0..FINGERS {
+            if let Some(Some(held)) = self.fingers.get(finger).copied()
+                && let Target::Edge(_, since) = held.target
+                && since.elapsed() >= gesture::PATIENCE
+                && (held.last.x - held.start.x).hypot(held.last.y - held.start.y) < 12.0
+            {
+                self.cede(finger);
+            }
+        }
+        if self.dialog.is_some() {
+            return;
+        }
+        match &self.cover {
+            Some(Cover::Lock(lock)) => {
+                if lock.deadline().is_some_and(|when| when <= Instant::now()) {
+                    self.phone.vibrate(DISCREET);
+                    self.uncover();
+                }
+            }
+            None if self.current.is_none() => {
+                if let Some(Choice::Close(index)) = self.home.tick(&self.apps) {
+                    self.ask_to_close(index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Assombrit, puis éteint l'écran que personne ne touche.
+    fn rest(&mut self) {
+        let locked = matches!(self.cover, Some(Cover::Lock(_)));
+        let held = self.fingers.iter().any(Option::is_some) || self.power.is_some();
+        if self.phone.is_asleep() || self.logo_until.is_some() || (held && !locked) {
+            return;
+        }
+        let (limit, warning) = if locked {
+            (LOCKED, LOCKED_WARNING)
+        } else {
+            let Some(limit) = self.phone.preferences().sleep.after() else {
+                return;
+            };
+            let awake = self.cover.is_none() && self.dialog.is_none() && self.needs().awake;
+            (if awake { AWAKE.max(limit) } else { limit }, WARNING)
+        };
+        let idle = self.used_at.elapsed();
+        if idle >= limit {
+            log("mise en veille");
+            self.fall_asleep();
+        } else if idle >= limit.saturating_sub(warning) {
+            self.phone.dim();
+        }
+    }
+
+    /// Ce que demande l'appli affichée.
+    fn needs(&self) -> Needs {
+        let app = self.current.and_then(|index| self.apps.get(index));
+        app.map_or_else(Needs::default, |app| app.needs())
+    }
+
     pub fn handle(&mut self, event: Event) {
         if self.stopping {
             return;
         }
-        self.phone.stop_flash();
+        self.used_at = Instant::now();
+        let dimmed = self.phone.stop_signal();
         match event {
             Event::Touch { finger, x, y } => {
                 let height = self.canvas.height();
                 let at = at(fraction(x) * WIDTH, fraction(y) * height);
+                if dimmed {
+                    // Ce toucher garde l'écran allumé, et rien d'autre.
+                    let ignored = Finger {
+                        target: Target::Nobody,
+                        start: at,
+                        last: at,
+                    };
+                    self.set_finger(finger, Some(ignored));
+                }
                 self.finger(finger, Some(at));
             }
             Event::Release { finger } => self.finger(finger, None),
@@ -301,7 +589,13 @@ impl Ui {
             Event::Button {
                 button,
                 pressed: true,
-            } => self.phone.step_brightness(button == Button::VolumeUp),
+            } => {
+                self.phone.step_brightness(button == Button::VolumeUp);
+                if !self.phone.is_asleep() && self.logo_until.is_none() {
+                    self.level_until = Some(Instant::now() + LEVEL);
+                    self.top_changed = true;
+                }
+            }
             Event::Button { pressed: false, .. } => {}
         }
     }
@@ -311,66 +605,279 @@ impl Ui {
         if self.phone.is_asleep() || self.logo_until.is_some() {
             return;
         }
-        let Some(slot) = self.fingers.get_mut(finger) else {
+        let Some(slot) = self.fingers.get(finger).copied() else {
             return;
         };
-        let (phase, target, at) = match (at, *slot) {
+        let (phase, state) = match (at, slot) {
             (Some(at), None) => {
-                let target = if self.dialog.is_some() {
-                    Target::Dialog
-                } else if self.current.is_some() && at.y < TOP {
-                    Target::Header
-                } else {
-                    Target::Screen(self.current)
-                };
-                (Phase::Down, target, at)
+                let target = self.target(at);
+                (
+                    Phase::Down,
+                    Finger {
+                        target,
+                        start: at,
+                        last: at,
+                    },
+                )
             }
-            (Some(at), Some((target, _))) => (Phase::Move, target, at),
-            (None, Some((target, last))) => (Phase::Up, target, last),
+            (Some(at), Some(state)) => (Phase::Move, Finger { last: at, ..state }),
+            (None, Some(state)) => (Phase::Up, state),
             (None, None) => return,
         };
-        *slot = (phase != Phase::Up).then_some((target, at));
-        self.dispatch(target, Touch { finger, phase, at });
+        self.set_finger(finger, Some(state));
+        let touch = Touch {
+            finger,
+            phase,
+            at: state.last,
+        };
+        match state.target {
+            Target::Bar => self.pull(finger, phase, state),
+            Target::Edge(edge, _) => match (edge.judge(state.start, state.last), phase) {
+                (Verdict::Gesture, _) => {
+                    self.release(finger);
+                    self.gesture(edge);
+                }
+                (Verdict::Ordinary, _) => self.cede(finger),
+                // Un simple appui, tout au bord.
+                (Verdict::Unsure, Phase::Up) => {
+                    self.cede(finger);
+                    self.dispatch(Target::Screen(self.current), touch);
+                }
+                (Verdict::Unsure, _) => {}
+            },
+            target => self.dispatch(target, touch),
+        }
+        if phase == Phase::Up {
+            self.set_finger(finger, None);
+        }
+    }
+
+    fn set_finger(&mut self, finger: usize, state: Option<Finger>) {
+        if let Some(slot) = self.fingers.get_mut(finger) {
+            *slot = state;
+        }
+    }
+
+    /// Le reste du mouvement de ce doigt ne compte plus.
+    fn release(&mut self, finger: usize) {
+        if let Some(Some(state)) = self.fingers.get_mut(finger) {
+            state.target = Target::Nobody;
+        }
+    }
+
+    /// À qui est un doigt qui se pose ici.
+    fn target(&self, at: Point) -> Target {
+        if self.dialog.is_some() {
+            return Target::Dialog;
+        }
+        if self.cover.is_some() {
+            return Target::Cover;
+        }
+        let needs = self.needs();
+        if at.y < BAR && !needs.alarm {
+            return Target::Bar;
+        }
+        let listening = self.alerts.banner().is_none() || self.alerts.is_listening();
+        if self.banner_shown && listening && self.banner.rect().contains(at) {
+            return Target::Banner;
+        }
+        if self.current.is_none() {
+            return Target::Screen(None);
+        }
+        let edge = Edge::at(at, self.canvas.height());
+        match edge.filter(|_| !needs.whole_screen && !needs.alarm) {
+            Some(edge) => Target::Edge(edge, Instant::now()),
+            None if at.y < TOP => Target::Header,
+            None => Target::Screen(self.current),
+        }
+    }
+
+    /// Ce n'était pas un geste : l'appli reçoit le doigt depuis son début.
+    fn cede(&mut self, finger: usize) {
+        let target = Target::Screen(self.current);
+        let Some(Some(state)) = self.fingers.get_mut(finger) else {
+            return;
+        };
+        state.target = target;
+        let Finger { start, last, .. } = *state;
+        for (phase, at) in [(Phase::Down, start), (Phase::Move, last)] {
+            self.dispatch(target, Touch { finger, phase, at });
+        }
+    }
+
+    fn gesture(&mut self, edge: Edge) {
+        match edge {
+            Edge::Left => {
+                self.close_tip();
+                self.back();
+            }
+            Edge::Bottom => self.show_screen(None),
+        }
+    }
+
+    /// Un doigt parti de la barre d'état.
+    fn pull(&mut self, finger: usize, phase: Phase, state: Finger) {
+        let down = state.last.y - state.start.y;
+        let tapped = phase == Phase::Up && state.last.y < BAR;
+        if down >= PULL || tapped {
+            self.release(finger);
+            self.alerts.read_all();
+            self.cover = Some(Cover::Shade(Shade::default()));
+            self.redraw = true;
+            if let Some(app) = self.shown_app() {
+                app.sleep();
+            }
+        }
+    }
+
+    /// Retire ce qui couvre l'écran.
+    fn uncover(&mut self) {
+        self.cover = None;
+        self.home.release();
+        self.resume();
+    }
+
+    /// L'appli affichée reprend, si rien ne la couvre plus.
+    fn resume(&mut self) {
+        self.redraw = true;
+        if self.cover.is_none()
+            && self.dialog.is_none()
+            && let Some(app) = self.shown_app()
+        {
+            app.wake();
+        }
+    }
+
+    fn back(&mut self) {
+        let inside = self.shown_app().is_some_and(|app| app.back());
+        if !inside {
+            self.show_screen(None);
+        }
+    }
+
+    fn close_tip(&mut self) {
+        let preferences = self.phone.preferences();
+        if !preferences.tip_seen {
+            self.phone.set_preferences(Preferences {
+                tip_seen: true,
+                ..preferences
+            });
+        }
+    }
+
+    /// Traite un toucher sur ce qui couvre l'écran.
+    fn touch_cover(&mut self, touch: Touch) {
+        match &mut self.cover {
+            Some(Cover::Lock(lock)) => {
+                if lock.touch(touch) {
+                    self.uncover();
+                }
+            }
+            Some(Cover::Welcome(welcome)) => match welcome.touch(touch) {
+                Some(welcome::Choice::Start) => {
+                    self.phone.set_preferences(Preferences {
+                        welcomed: true,
+                        ..self.phone.preferences()
+                    });
+                    self.uncover();
+                }
+                Some(welcome::Choice::Open(place)) => self.open_settings(Some(place)),
+                None => {}
+            },
+            Some(Cover::Shade(shade)) => {
+                match shade.touch(touch, &mut self.phone, &mut self.alerts) {
+                    Some(Wish::Close) => self.uncover(),
+                    Some(Wish::Redraw) => self.redraw = true,
+                    Some(Wish::Home) => self.show_screen(None),
+                    Some(Wish::Settings) => self.open_settings(None),
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn open_settings(&mut self, place: Option<Place>) {
+        let settings = self.apps.iter().position(|app| app.name() == "Réglages");
+        if settings.is_none() {
+            return;
+        }
+        self.show_screen(settings);
+        if let (Some(place), Some(app)) = (place, self.shown_app()) {
+            app.go_to(place);
+        }
+    }
+
+    /// Traite un toucher sur le bandeau, ou sur le conseil.
+    fn touch_banner(&mut self, touch: Touch) {
+        let Some(reply) = self.banner.touch(touch) else {
+            return;
+        };
+        let remedy = self.alerts.banner().map(|urgent| urgent.remedy);
+        match remedy {
+            Some(remedy) => {
+                if (reply, remedy) == (Reply::Act, Some(Remedy::Dim)) {
+                    self.phone.set_brightness(THRIFTY);
+                }
+                self.alerts.dismiss(reply == Reply::Act);
+                self.top_changed = true;
+            }
+            None => self.close_tip(),
+        }
     }
 
     /// Un doigt posé sur un écran qui n'est plus affiché est ignoré.
     fn dispatch(&mut self, target: Target, touch: Touch) {
         match target {
+            Target::Nobody | Target::Bar | Target::Edge(..) => {}
             Target::Dialog => {
-                let answer = self.dialog.as_mut().and_then(|(dialog, answers)| {
+                let deed = self.dialog.as_mut().and_then(|(dialog, deeds)| {
                     let chosen = dialog.touch(touch)?;
-                    Some(answers.get(chosen).copied().flatten())
+                    Some(deeds.get(chosen).copied().unwrap_or(Deed::Nothing))
                 });
-                match answer {
-                    Some(Some(stop)) => self.stop(stop),
-                    Some(None) => {
-                        self.dialog = None;
+                let Some(deed) = deed else {
+                    return;
+                };
+                if let Deed::Stop(stop) = deed {
+                    self.stop(stop);
+                    return;
+                }
+                self.dialog = None;
+                match deed {
+                    Deed::Reopen(index) => self.show_screen(Some(index)),
+                    Deed::Close(index) => {
+                        self.close_for_good(index);
                         self.redraw = true;
+                    }
+                    Deed::Nothing | Deed::Stop(_) => self.resume(),
+                }
+            }
+            _ if self.dialog.is_some() => {}
+            Target::Cover => self.touch_cover(touch),
+            _ if self.cover.is_some() => {}
+            Target::Banner => self.touch_banner(touch),
+            Target::Header => {
+                let pressed = self.press.current();
+                let back = if self.needs().alarm {
+                    Rect::default()
+                } else {
+                    bars::BACK
+                };
+                let chosen = self.press.handle(touch, &[back, self.action]);
+                self.top_changed |= pressed != self.press.current();
+                match chosen {
+                    Some(0) => self.back(),
+                    Some(_) => {
                         if let Some(app) = self.shown_app() {
-                            app.wake();
+                            app.action();
                         }
                     }
                     None => {}
                 }
             }
-            _ if self.dialog.is_some() => {}
-            Target::Header => {
-                let pressed = self.press.current();
-                let chosen = self.press.handle(touch, &[BACK, self.action]);
-                self.top_changed |= pressed != self.press.current();
-                match (chosen, self.shown_app()) {
-                    (Some(0), Some(app)) => {
-                        if !app.back() {
-                            self.show_screen(None);
-                        }
-                    }
-                    (Some(_), Some(app)) => app.action(),
-                    _ => {}
-                }
-            }
             Target::Screen(screen) if screen == self.current => match screen {
                 None => {
-                    if let Some(app) = self.home.touch(touch) {
+                    if let Some(Choice::Open(app)) = self.home.touch(touch) {
                         self.show_screen(Some(app));
                     }
                 }
@@ -397,6 +904,8 @@ impl Ui {
             app.close();
         }
         self.current = screen;
+        self.cover = None;
+        self.home.release();
         self.press = Press::default();
         if let Some(app) = screen.and_then(|index| self.apps.get_mut(index)) {
             app.open();
@@ -421,7 +930,7 @@ impl Ui {
         let answers = [CANCEL, verb].map(Answer::new);
         self.pose(
             Dialog::new(question, detail, answers),
-            vec![None, Some(stop)],
+            vec![Deed::Nothing, Deed::Stop(stop)],
         );
     }
 
@@ -433,11 +942,21 @@ impl Ui {
             Answer::new(CANCEL),
         ];
         let dialog = Dialog::new("Arrêter le téléphone ?", CLOSING, answers);
-        self.pose(dialog, vec![Some(Stop::Reboot), Some(Stop::PowerOff), None]);
+        self.pose(
+            dialog,
+            vec![
+                Deed::Stop(Stop::Reboot),
+                Deed::Stop(Stop::PowerOff),
+                Deed::Nothing,
+            ],
+        );
     }
 
-    fn pose(&mut self, dialog: Dialog, answers: Vec<Option<Stop>>) {
-        self.dialog = Some((dialog, answers));
+    fn pose(&mut self, dialog: Dialog, deeds: Vec<Deed>) {
+        if matches!(self.cover, Some(Cover::Shade(_))) {
+            self.cover = None;
+        }
+        self.dialog = Some((dialog, deeds));
         self.redraw = true;
         // L'appli enregistre son travail avant un arrêt possible.
         if let Some(app) = self.shown_app() {
@@ -454,21 +973,27 @@ impl Ui {
 
     fn toggle_screen(&mut self) {
         if self.phone.is_asleep() {
-            self.redraw = true;
+            self.resume();
             self.draw();
             self.phone.wake();
-            if self.dialog.is_none()
-                && let Some(app) = self.shown_app()
-            {
-                app.wake();
-            }
         } else {
-            self.phone.sleep();
-            if let Some(app) = self.shown_app() {
-                app.sleep();
-            }
-            self.fingers = [None; FINGERS];
+            self.fall_asleep();
         }
+    }
+
+    /// Éteint l'écran. Il se rallumera verrouillé, et une question restée sans réponse est
+    /// oubliée.
+    fn fall_asleep(&mut self) {
+        self.phone.sleep();
+        if let Some(app) = self.shown_app() {
+            app.sleep();
+        }
+        self.dialog = None;
+        if !matches!(self.cover, Some(Cover::Welcome(_))) {
+            self.cover = Some(Cover::Lock(Lock::default()));
+        }
+        self.fingers = [None; FINGERS];
+        self.home.release();
     }
 
     /// Applique les couleurs et la taille du texte, si elles ont changé.
@@ -494,139 +1019,150 @@ impl Ui {
         if self.stopping || self.logo_until.is_some() || hidden {
             return;
         }
+        if self.cover.is_none() && self.current.is_none() && self.phone.is_new() {
+            self.cover = Some(Cover::Welcome(Welcome::default()));
+            self.redraw = true;
+        }
+        let note = self.note();
+        // Ce qui était sous un bandeau fermé est à refaire.
+        self.redraw |= self.banner_shown && note.is_none();
         let full = std::mem::take(&mut self.redraw);
         if full {
             self.canvas.clear(theme::BACKGROUND);
         }
-        if self.dialog.is_none() || full {
-            let app = self.current.and_then(|index| self.apps.get_mut(index));
-            if let Some(app) = app {
-                let height = self.canvas.height();
-                self.canvas
-                    .clipped(TOP, height, |canvas| app.draw(canvas, &self.phone, full));
-            } else {
-                self.home
-                    .draw(&mut self.canvas, &self.phone, &self.apps, full);
-            }
+        self.draw_screen(full);
+        self.draw_top(full);
+        self.draw_cover(full);
+        if let Some((content, anchor)) = &note {
+            // L'appli a pu dessiner par-dessus.
+            let full = full || !self.banner_shown || self.canvas.has_changes();
+            self.banner.draw(&mut self.canvas, content, *anchor, full);
+            self.alerts.mark_shown();
+        } else {
+            self.banner = Banner::default();
         }
-        let header = self.shown_app().map(|app| app.header());
-        if header.as_ref().is_some_and(|header| *header != self.header) {
-            self.header = header.unwrap_or_default();
-            self.top_changed = true;
-        }
-        if full || self.top_changed {
-            self.top_changed = false;
-            if self.current.is_some() {
-                self.draw_header();
-            }
-            self.status_bar();
-        }
+        self.banner_shown = note.is_some();
         if let Some((dialog, _)) = &mut self.dialog {
             dialog.draw(&mut self.canvas, full);
         }
         self.show();
     }
 
-    /// Flèche retour, nom et action de l'appli.
-    fn draw_header(&mut self) {
-        let canvas = &mut self.canvas;
-        canvas.fill(Rect::new(0.0, BAR, WIDTH, TOP - BAR), theme::BACKGROUND);
-        let pressed = self.press.current();
-        let ink = |canvas: &mut Canvas, element: usize, zone: Rect, normal| {
-            if pressed == Some(element) {
-                canvas.rounded(zone, theme::RADIUS, theme::TEXT);
-                theme::BACKGROUND
-            } else {
-                normal
-            }
-        };
-        let zone = Rect::new(4.0, BAR + 4.0, TOUCH, TOUCH);
-        let color = ink(canvas, 0, zone, theme::TEXT);
-        icons::draw(canvas, &icons::BACK, at(16.0, BAR + 16.0), 24.0, color);
-        let middle = BAR + 28.0;
-        let mut room = WIDTH - MARGIN - 52.0;
-
-        self.action = Rect::default();
-        if let Some(action) = &self.header.action {
-            let width = canvas.measure(text::LABEL, &action.label);
-            let icon = action.sign.icon();
-            let space = if icon.is_some() { 24.0 } else { 0.0 };
-            let left = WIDTH - MARGIN - width - space;
-            self.action = Rect::new(left - 12.0, BAR + 4.0, WIDTH - left + 8.0, TOUCH);
-            let normal = match action.sign {
-                Sign::Trash => theme::DANGER,
-                Sign::Pause | Sign::Word => theme::TEXT,
-            };
-            let color = ink(canvas, 1, self.action, normal);
-            if let Some(icon) = icon {
-                icons::draw(canvas, &icon, at(left, middle - 10.0), 20.0, color);
-            }
-            let top = middle - canvas.line(text::LABEL) / 2.0;
-            let place = at(left + space, top);
-            canvas.text(place, text::LABEL, color, &action.label);
-            room = self.action.x - 8.0 - 52.0;
+    /// Le bandeau à montrer : une alerte, sinon le conseil du début.
+    fn note(&self) -> Option<(Content, Anchor)> {
+        let needs = self.needs();
+        let covered = self.cover.is_some() || self.dialog.is_some();
+        if covered || needs.whole_screen || needs.alarm {
+            return None;
         }
-        let style = canvas.fitted(text::TITLE, &self.header.title, room);
-        let title = at(52.0, middle - style.line / 2.0);
-        canvas.text(title, style, theme::TEXT, &self.header.title);
+        if let Some(urgent) = self.alerts.banner() {
+            let top = if self.current.is_some() { TOP } else { BAR };
+            let content = Content {
+                picture: Picture::Alert(urgent.alert.icon.clone()),
+                title: format!("{}, {}", urgent.alert.title, urgent.alert.detail),
+                detail: urgent.advice.to_owned(),
+                button: urgent.remedy.map(|remedy| match remedy {
+                    Remedy::Dim => "Baisser la luminosité",
+                }),
+            };
+            return Some((content, Anchor::Top(top + 4.0)));
+        }
+        let unseen = !self.phone.preferences().tip_seen;
+        (unseen && self.current.is_some() && !needs.keyboard).then(|| {
+            let content = Content {
+                picture: Picture::Slide,
+                title: "Essaie".to_owned(),
+                detail: "Pars du bord gauche et glisse pour revenir.".to_owned(),
+                button: None,
+            };
+            (content, Anchor::Bottom(self.canvas.height() - TIP_BOTTOM))
+        })
     }
 
-    /// L'heure à gauche (ou le nom du système sur l'accueil), l'état à droite.
-    fn status_bar(&mut self) {
-        let canvas = &mut self.canvas;
-        let status = &self.phone.status;
-        canvas.fill(Rect::new(0.0, 0.0, WIDTH, BAR), theme::BACKGROUND);
-        let left = if self.current.is_some() {
-            status.clock.time()
-        } else {
-            "Rustine".to_owned()
+    /// L'accueil ou l'appli.
+    fn draw_screen(&mut self, full: bool) {
+        let visible = match &self.cover {
+            Some(Cover::Lock(_) | Cover::Welcome(_)) => false,
+            Some(Cover::Shade(_)) => full,
+            None => full || self.dialog.is_none(),
         };
-        canvas.text(at(MARGIN, 6.0), text::STATUS, theme::TEXT, &left);
-        if status.wifi {
-            let right = MARGIN + canvas.measure(text::STATUS, &left);
-            icons::draw(
-                canvas,
-                &icons::WIFI,
-                at(right + 8.0, 6.0),
-                20.0,
-                theme::TEXT,
-            );
+        if !visible {
+            return;
         }
-
-        // L'encoche du Wiko cache le milieu : l'état se résume à droite, sans mot. Les
-        // icônes l'accompagnent, et les réglages l'écrivent en toutes lettres.
-        let mut right = WIDTH - MARGIN;
-        if let Some(battery) = &status.battery {
-            let color = phone::battery_state(battery).map_or(theme::TEXT, |(_, color)| color);
-            let label = battery.label();
-            right -= canvas.measure(text::STATUS, &label);
-            canvas.text(at(right, 6.0), text::STATUS, color, &label);
-            right -= 24.0;
-            icons::draw(canvas, &icons::BATTERY, at(right, 6.0), 20.0, color);
-            right -= 28.0;
+        let app = self.current.and_then(|index| self.apps.get_mut(index));
+        if let Some(app) = app {
+            let height = self.canvas.height();
+            self.canvas
+                .clipped(TOP, height, |canvas| app.draw(canvas, &self.phone, full));
         } else {
-            right -= 20.0;
+            self.home
+                .draw(&mut self.canvas, &self.phone, &self.apps, full);
         }
-        // Deux icônes au plus : une batterie faible passe avant l'USB.
-        let low = status.battery.as_ref().is_some_and(phone::is_low);
-        if low {
-            icons::draw(canvas, &icons::ALERT, at(right, 6.0), 20.0, theme::GLUE);
-        } else if status.usb {
-            icons::draw(canvas, &icons::USB, at(right, 6.0), 20.0, theme::VALVE);
+    }
+
+    /// La barre d'état, et l'en-tête ou le niveau de luminosité.
+    fn draw_top(&mut self, full: bool) {
+        let header = self.shown_app().map(|app| app.header());
+        if header.as_ref().is_some_and(|header| *header != self.header) {
+            self.header = header.unwrap_or_default();
+            self.top_changed = true;
+        }
+        let in_app = self.current.is_some() && self.cover.is_none();
+        let alarm = in_app && self.needs().alarm;
+        self.top_changed |= alarm != self.alarm_shown;
+        if !full && !self.top_changed {
+            return;
+        }
+        self.top_changed = false;
+        self.alarm_shown = alarm;
+        let canvas = &mut self.canvas;
+        if in_app {
+            let pressed = self.press.current();
+            self.action = bars::header(canvas, &self.header, pressed, alarm);
+        }
+        // L'heure est déjà en grand sur l'accueil et sur l'écran verrouillé.
+        let small = in_app || matches!(self.cover, Some(Cover::Shade(_)));
+        let name = (!small).then_some("Rustine");
+        let unread = self.alerts.unread() > 0;
+        bars::status(canvas, &self.phone.status, name, unread, alarm);
+    }
+
+    /// Ce qui couvre l'écran, puis le niveau de luminosité.
+    fn draw_cover(&mut self, full: bool) {
+        let (canvas, phone) = (&mut self.canvas, &self.phone);
+        match &mut self.cover {
+            Some(Cover::Shade(shade)) => shade.draw(canvas, phone, &self.alerts, full),
+            Some(Cover::Welcome(welcome)) => welcome.draw(canvas, full),
+            Some(Cover::Lock(lock)) => {
+                let activities = self.apps.iter().filter_map(|app| {
+                    let activity = app.activity()?;
+                    Some((app.icon(), activity))
+                });
+                let content = lock::Content {
+                    clock: phone.status.clock,
+                    activities: activities.collect(),
+                    unread: self.alerts.unread(),
+                };
+                lock.draw(canvas, content, full);
+            }
+            None => {}
+        }
+        // Le volet a déjà son curseur, et la question occupe l'attention.
+        let free = !matches!(self.cover, Some(Cover::Shade(_)));
+        if self.level_until.is_some() && free {
+            let in_app = self.current.is_some() && self.cover.is_none();
+            let height = if in_app { TOP - BAR } else { bars::LEVEL };
+            let percent = brightness_percent(&self.phone);
+            bars::level(&mut self.canvas, percent, height);
         }
     }
 
     /// Le symbole seul : le premier écran, et le dernier.
     fn logo(&mut self) {
-        // Grille de 64, trois unités par case.
-        let (left, top) = ((WIDTH - 192.0) / 2.0, (self.canvas.height() - 192.0) / 2.0);
-        let place = |x: f32, y: f32| at(left + 3.0 * x, top + 3.0 * y);
+        let side = 192.0;
+        let corner = at((WIDTH - side) / 2.0, (self.canvas.height() - side) / 2.0);
         self.canvas.clear(theme::BACKGROUND);
-        let corner = place(12.0, 6.0);
-        let body = Rect::new(corner.x, corner.y, 78.0, 156.0);
-        self.canvas.rounded(body, 18.0, theme::TEXT);
-        self.canvas.disc(place(39.0, 19.0), 51.0, theme::BACKGROUND);
-        self.canvas.disc(place(39.0, 19.0), 39.0, theme::PATCH);
+        welcome::symbol(&mut self.canvas, corner, side);
     }
 
     /// Ouvre l'écran s'il manque. Son pilote peut démarrer après l'interface.
@@ -689,13 +1225,15 @@ mod tests {
         settings::Settings,
         terminal::Terminal,
     };
-    use appli::theme::Rgb;
+    use appli::{icons, protocol::Activity, text, theme::Rgb};
 
     fn ui() -> Result<Ui, &'static str> {
         let mut phone = Phone::default();
         // Sinon, les couleurs dépendraient de l'heure de l'essai.
         phone.set_preferences(Preferences {
             colors: Colors::Night,
+            tip_seen: true,
+            welcomed: true,
             ..phone.preferences()
         });
         phone.status.usb = true;
@@ -784,13 +1322,20 @@ mod tests {
         tap(&mut ui, 265.0, 700.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
-        tap(&mut ui, 180.0, 450.0);
+        tap(&mut ui, 180.0, 514.0);
         assert!(ui.dialog.is_some(), "installer une version");
         capture(&mut ui, "installer");
         tap(&mut ui, 90.0, 740.0);
         assert!(ui.dialog.is_none());
-        tap(&mut ui, 180.0, 385.0);
+        tap(&mut ui, 180.0, 449.0);
         assert!(!ui.phone.preferences().vibration);
+        tap(&mut ui, 180.0, 385.0);
+        capture(&mut ui, "mise-en-veille");
+        // « 5 minutes ».
+        tap(&mut ui, 180.0, 240.0);
+        let sleep = ui.phone.preferences().sleep;
+        assert_eq!(sleep, crate::preferences::Sleep::FiveMinutes);
+        tap(&mut ui, 24.0, 60.0);
         tap(&mut ui, 180.0, 320.0);
         capture(&mut ui, "affichage");
         assert_eq!(ui.header.title, "Affichage");
@@ -844,6 +1389,23 @@ mod tests {
         tap(&mut ui, 30.0, 690.0);
         ui.finger(0, Some(at(20.0, 60.0)));
         capture(&mut ui, "clavier-accents");
+        ui.finger(0, None);
+        // Remonter fait apparaître le chemin du retour.
+        ui.press = Press::default();
+        let mut terminal = Terminal::shell();
+        for line in 0..60 {
+            terminal.feed(&format!("ligne {line}\r\n"));
+        }
+        ui.apps = vec![Box::new(terminal)];
+        ui.current = Some(0);
+        ui.redraw = true;
+        slide(&mut ui, at(180.0, 150.0), at(180.0, 300.0));
+        sizes(&mut ui, "terminal-remonte");
+        let bottom = ui.canvas.height() - appli::keyboard::HEIGHT;
+        let button = bottom - 20.0;
+        assert_eq!(pixel(&ui, 60.0, button), Some(theme::BACKGROUND.rgb(false)));
+        tap(&mut ui, 180.0, bottom - 40.0);
+        capture(&mut ui, "terminal-fin");
         Ok(())
     }
 
@@ -891,6 +1453,319 @@ mod tests {
         capture(&mut ui, "wifi-reseau");
         tap(&mut ui, 180.0, 740.0);
         capture(&mut ui, "wifi-oublier");
+        Ok(())
+    }
+
+    /// Une appli du genre du minuteur, qui note ce qu'on lui fait.
+    #[derive(Default)]
+    struct Busy {
+        loss: &'static str,
+        needs: Needs,
+        running: bool,
+        touches: std::rc::Rc<std::cell::RefCell<Vec<Phase>>>,
+        requests: Vec<Request>,
+    }
+
+    impl App for Busy {
+        fn name(&self) -> &'static str {
+            "Horloge"
+        }
+        fn icon(&self) -> icons::Icon {
+            icons::BATTERY
+        }
+        fn activity(&self) -> Option<Activity> {
+            self.running.then(|| Activity {
+                name: "Minuteur".to_owned(),
+                detail: "Encore 4 minutes".to_owned(),
+                loss: self.loss.to_owned(),
+            })
+        }
+        fn needs(&self) -> Needs {
+            self.needs
+        }
+        fn kept(&self) -> String {
+            "Tes réglages sont gardés.".to_owned()
+        }
+        fn quit(&mut self) {
+            self.running = false;
+        }
+        fn touch(&mut self, touch: Touch, _phone: &mut Phone) {
+            self.touches.borrow_mut().push(touch.phase);
+        }
+        fn draw(&mut self, _canvas: &mut Canvas, _phone: &Phone, _full: bool) {}
+        fn take_requests(&mut self) -> Vec<Request> {
+            std::mem::take(&mut self.requests)
+        }
+    }
+
+    fn slide(ui: &mut Ui, from: Point, to: Point) {
+        ui.draw();
+        ui.finger(0, Some(from));
+        ui.finger(
+            0,
+            Some(at(f32::midpoint(from.x, to.x), f32::midpoint(from.y, to.y))),
+        );
+        ui.finger(0, Some(to));
+        ui.draw();
+        ui.finger(0, None);
+        ui.draw();
+    }
+
+    fn sizes(ui: &mut Ui, name: &str) {
+        use appli::theme::Size;
+        capture(ui, name);
+        let usual = ui.phone.preferences();
+        for (colors, size, suffix) in [
+            (Colors::Day, Size::Normal, "jour"),
+            (Colors::Night, Size::Largest, "grand"),
+        ] {
+            ui.phone.set_preferences(Preferences {
+                colors,
+                size,
+                ..usual
+            });
+            capture(ui, &format!("{name}-{suffix}"));
+        }
+        ui.phone.set_preferences(usual);
+        ui.draw();
+    }
+
+    #[test]
+    fn gestures_leave_the_app_and_taps_reach_it() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let touches = std::rc::Rc::default();
+        let app = Busy {
+            touches: std::rc::Rc::clone(&touches),
+            ..Busy::default()
+        };
+        ui.apps.push(Box::new(app));
+        ui.show_screen(Some(4));
+        slide(&mut ui, at(4.0, 400.0), at(90.0, 410.0));
+        assert_eq!(ui.current, None);
+        ui.show_screen(Some(4));
+        slide(&mut ui, at(180.0, 776.0), at(180.0, 690.0));
+        assert_eq!(ui.current, None);
+        assert!(touches.borrow().is_empty(), "l'appli n'a rien vu");
+
+        // Un appui au bord, puis un doigt qui reste ou qui descend, sont pour l'appli.
+        ui.show_screen(Some(4));
+        tap(&mut ui, 4.0, 400.0);
+        assert_eq!(*touches.borrow(), [Phase::Down, Phase::Move, Phase::Up]);
+        touches.borrow_mut().clear();
+        slide(&mut ui, at(4.0, 400.0), at(8.0, 500.0));
+        assert_eq!(touches.borrow().last(), Some(&Phase::Up));
+        touches.borrow_mut().clear();
+        ui.finger(0, Some(at(4.0, 400.0)));
+        std::thread::sleep(gesture::PATIENCE);
+        ui.follow_held_fingers();
+        assert_eq!(*touches.borrow(), [Phase::Down, Phase::Move]);
+        ui.finger(0, None);
+        assert_eq!(ui.current, Some(4));
+        // Dessin garde tout l'écran.
+        ui.show_screen(Some(0));
+        slide(&mut ui, at(4.0, 400.0), at(200.0, 410.0));
+        assert_eq!(ui.current, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn the_shade_shows_settings_and_alerts() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.phone.wifi = Some(commun::wifi::State {
+            phase: commun::wifi::Phase::Connected,
+            current: Some(commun::wifi::Name(b"Chez Ferris".to_vec())),
+            ..Default::default()
+        });
+        ui.show_screen(Some(3));
+        slide(&mut ui, at(60.0, 10.0), at(60.0, 300.0));
+        assert!(matches!(ui.cover, Some(Cover::Shade(_))));
+        sizes(&mut ui, "volet-vide");
+        // Sous le volet.
+        tap(&mut ui, 180.0, 770.0);
+        assert!(ui.cover.is_none());
+        assert_eq!(ui.current, Some(3));
+
+        ui.tell("a", icons::WIFI, "Wi-Fi perdu", "Le réseau ne répond plus");
+        ui.tell(
+            "b",
+            icons::ALERT,
+            "gomme",
+            "Paquet refusé, détail au journal",
+        );
+        capture(&mut ui, "alerte-non-lue");
+        assert_eq!(ui.alerts.unread(), 2);
+        tap(&mut ui, 40.0, 10.0);
+        assert!(matches!(ui.cover, Some(Cover::Shade(_))));
+        assert_eq!(ui.alerts.unread(), 0);
+        sizes(&mut ui, "volet");
+        slide(&mut ui, at(180.0, 500.0), at(180.0, 380.0));
+        assert!(ui.cover.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_banner_waits_for_its_turn() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.show_screen(Some(3));
+        let low = alert(
+            &ui.phone,
+            "batterie",
+            icons::BATTERY,
+            "Batterie faible",
+            "14\u{a0}%".to_owned(),
+        );
+        ui.alerts
+            .announce(low, "À brancher bientôt", Some(Remedy::Dim));
+        // Le bandeau apparaît sous un doigt : il ne compte pas encore.
+        tap(&mut ui, 180.0, 180.0);
+        assert!(ui.alerts.banner().is_some());
+        ui.show_screen(Some(3));
+        sizes(&mut ui, "bandeau");
+        ui.alerts.settle();
+        ui.show_screen(Some(0));
+        ui.draw();
+        assert!(!ui.banner_shown, "Dessin garde tout l'écran");
+        ui.show_screen(Some(3));
+        slide(&mut ui, at(150.0, 130.0), at(150.0, 96.0));
+        assert!(ui.alerts.banner().is_none() && !ui.banner_shown);
+        assert_eq!(ui.alerts.unread(), 1, "elle attend dans le volet");
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_is_explained() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.apps.push(Box::new(Busy::default()));
+        ui.show_screen(Some(4));
+        ui.crashed(4, false);
+        assert_eq!(ui.current, None);
+        sizes(&mut ui, "plantage");
+        // « Relancer », puis un second plantage : il n'est plus proposé.
+        tap(&mut ui, 270.0, 740.0);
+        assert_eq!(ui.current, Some(4));
+        ui.crashed(4, false);
+        sizes(&mut ui, "plantage-encore");
+        assert_eq!(ui.dialog.as_ref().map(|(_, deeds)| deeds.len()), Some(1));
+        tap(&mut ui, 180.0, 740.0);
+        assert!(ui.dialog.is_none());
+        // Cachée, elle n'interrompt personne.
+        ui.crashed(4, true);
+        assert!(ui.dialog.is_none());
+        assert_eq!(ui.alerts.unread(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_press_closes_an_app() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let app = Busy {
+            running: true,
+            loss: "Le minuteur sera arrêté.",
+            ..Busy::default()
+        };
+        ui.apps.insert(0, Box::new(app));
+        let hold = |ui: &mut Ui| {
+            ui.draw();
+            ui.finger(0, Some(at(90.0, 480.0)));
+            std::thread::sleep(Duration::from_millis(510));
+            ui.follow_held_fingers();
+            ui.draw();
+            ui.finger(0, None);
+        };
+        hold(&mut ui);
+        sizes(&mut ui, "fermer");
+        assert_eq!(ui.current, None);
+        tap(&mut ui, 90.0, 740.0);
+        assert!(ui.apps.first().is_some_and(|app| app.is_running()));
+        hold(&mut ui);
+        tap(&mut ui, 270.0, 740.0);
+        assert!(ui.apps.first().is_some_and(|app| !app.is_running()));
+        assert_eq!(ui.current, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_resting_phone_locks_and_opens_where_it_was() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+        ui.apps.push(Box::new(Busy {
+            running: true,
+            ..Busy::default()
+        }));
+        ui.show_screen(Some(3));
+        ui.draw();
+        ui.used_at = ago(55).unwrap_or(ui.used_at);
+        ui.rest();
+        assert!(ui.phone.stop_signal(), "l'écran s'assombrit d'abord");
+        ui.rest();
+        // Le toucher qui le retient n'atteint pas l'appli.
+        ui.handle(Event::Touch {
+            finger: 0,
+            x: 32_768,
+            y: 21_500,
+        });
+        ui.handle(Event::Release { finger: 0 });
+        ui.draw();
+        assert_eq!(ui.header.title, "Réglages");
+        assert!(!ui.phone.is_asleep());
+        ui.used_at = ago(61).unwrap_or(ui.used_at);
+        ui.rest();
+        assert!(ui.phone.is_asleep());
+        ui.toggle_screen();
+        sizes(&mut ui, "verrou");
+        tap(&mut ui, 180.0, 300.0);
+        assert!(ui.cover.is_some());
+        slide(&mut ui, at(180.0, 700.0), at(180.0, 500.0));
+        assert!(ui.cover.is_none());
+        assert_eq!(ui.current, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_phone_says_welcome_and_gives_a_tip() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.cover = Some(Cover::Welcome(Welcome::default()));
+        sizes(&mut ui, "bienvenue");
+        ui.phone.set_preferences(Preferences {
+            tip_seen: false,
+            ..ui.phone.preferences()
+        });
+        ui.show_screen(Some(3));
+        sizes(&mut ui, "conseil");
+        assert!(ui.banner_shown);
+        slide(&mut ui, at(4.0, 300.0), at(90.0, 300.0));
+        assert!(ui.phone.preferences().tip_seen && ui.current.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn brightness_and_alarms_take_the_header() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let press = Event::Button {
+            button: Button::VolumeUp,
+            pressed: true,
+        };
+        ui.handle(press);
+        capture(&mut ui, "luminosite-accueil");
+        ui.apps.push(Box::new(Busy {
+            needs: Needs {
+                alarm: true,
+                ..Needs::default()
+            },
+            ..Busy::default()
+        }));
+        ui.show_screen(Some(3));
+        sizes(&mut ui, "luminosite");
+        ui.level_until = Some(Instant::now());
+        ui.tick();
+        ui.draw();
+        assert_eq!(ui.level_until, None);
+        ui.show_screen(Some(4));
+        sizes(&mut ui, "alarme");
+        // Ni flèche ni gestes.
+        tap(&mut ui, 24.0, 60.0);
+        slide(&mut ui, at(4.0, 400.0), at(90.0, 400.0));
+        assert_eq!(ui.current, Some(4));
         Ok(())
     }
 }

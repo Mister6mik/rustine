@@ -17,7 +17,7 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
-pub use crate::protocol::{Action, Header, Sign};
+pub use crate::protocol::{Action, Activity, Header, Needs, Sign};
 use crate::{
     canvas::Canvas,
     protocol::{FromApp, SIZE, ToApp, post, receive},
@@ -36,6 +36,8 @@ pub enum Event {
     Back,
     /// Action de l'en-tête.
     Action,
+    /// L'utilisateur ferme l'appli, et sait ce qu'il perd. Elle s'arrête juste après.
+    Close,
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -66,9 +68,15 @@ pub trait Program {
         let _ = system;
     }
 
-    /// Vrai si l'appli travaille même cachée : sa tuile porte alors une pastille.
-    fn is_busy(&self) -> bool {
-        false
+    /// Ce que l'appli fait même cachée : sa tuile porte alors une pastille, et l'écran
+    /// verrouillé le dit.
+    fn activity(&self) -> Option<Activity> {
+        None
+    }
+
+    /// Ce que l'appli demande à l'écran tant qu'elle est affichée.
+    fn needs(&self) -> Needs {
+        Needs::default()
     }
 }
 
@@ -87,6 +95,11 @@ impl System {
     /// Passe au premier plan, et rallume l'écran.
     pub fn come_forward(&mut self) {
         self.requests.push(FromApp::Forward);
+    }
+
+    /// Dit ce qui est enregistré, en une phrase courte, pour rassurer après un plantage.
+    pub fn kept(&mut self, sentence: &str) {
+        self.requests.push(FromApp::Kept(sentence.to_owned()));
     }
 
     /// Ramène à l'accueil.
@@ -124,7 +137,8 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
     let mut system = System::default();
     let (mut visible, mut full, mut waiting) = (false, false, false);
     let mut header = None;
-    let mut busy = false;
+    let mut activity = None;
+    let mut needs = Needs::default();
     loop {
         wait(socket, program.deadline())?;
         while let Some(message) = receive(socket)? {
@@ -145,6 +159,10 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                 ToApp::Shown => waiting = false,
                 ToApp::Back => program.event(Event::Back, &mut system),
                 ToApp::Action => program.event(Event::Action, &mut system),
+                ToApp::Close => {
+                    program.event(Event::Close, &mut system);
+                    return Ok(());
+                }
                 ToApp::Touch(touch) => program.touch(touch, &mut system),
             }
         }
@@ -155,9 +173,14 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
             post(socket, &FromApp::Header(wanted.clone()))?;
             header = Some(wanted);
         }
-        if busy != program.is_busy() {
-            busy = !busy;
-            post(socket, &FromApp::Busy(busy))?;
+        let wanted = program.activity();
+        if activity != wanted {
+            activity.clone_from(&wanted);
+            post(socket, &FromApp::Activity(wanted))?;
+        }
+        if needs != program.needs() {
+            needs = program.needs();
+            post(socket, &FromApp::Needs(needs))?;
         }
         for request in system.requests.drain(..) {
             post(socket, &request)?;

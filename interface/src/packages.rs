@@ -115,8 +115,10 @@ fn open(folder: &Path) -> io::Result<Package> {
     })
 }
 
-/// Installe les paquets posés dans `folder`. Un paquet refusé est renommé en `.refuse`.
-pub fn install_waiting(folder: &Path) {
+/// Installe les paquets posés dans `folder`. Un paquet refusé est renommé en `.refuse`, et son
+/// nom est renvoyé.
+pub fn install_waiting(folder: &Path) -> Vec<String> {
+    let mut refused = Vec::new();
     let waiting = entries(folder).filter(|path| path.extension().is_some_and(|e| e == "rustine"));
     for path in waiting {
         // Une copie en cours n'est pas encore lisible en entier : on attend qu'elle cesse.
@@ -130,6 +132,8 @@ pub fn install_waiting(folder: &Path) {
             }
             Err(e) => {
                 log(&format!("paquet {} refuse : {e}", path.display()));
+                let name = path.file_stem().unwrap_or_default();
+                refused.push(name.to_string_lossy().into_owned());
                 fs::rename(&path, path.with_extension("refuse"))
             }
         };
@@ -137,6 +141,7 @@ pub fn install_waiting(folder: &Path) {
             log(&format!("paquet {} : {e}", path.display()));
         }
     }
+    refused
 }
 
 /// Vrai si le fichier n'a pas changé depuis deux secondes.

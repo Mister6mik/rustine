@@ -143,6 +143,11 @@ impl Panel {
         }
     }
 
+    /// Vrai si le clavier est ouvert.
+    pub fn is_typing(&self) -> bool {
+        matches!(self.view, View::Password(_))
+    }
+
     pub fn header(&self) -> Header {
         let title = match self.view {
             View::List => "Wi-Fi",
@@ -477,6 +482,7 @@ impl Panel {
             .partition(|network| network.security.is_supported());
         let row = |network: &Network| Row {
             word: strength(network.signal),
+            dim: !network.security.is_supported(),
             action: (network.security.is_supported()).then(|| Action::Join(network.clone())),
             ..Row::new(network.name.to_string(), kind(network), Action::Toggle)
         };

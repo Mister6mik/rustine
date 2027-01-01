@@ -87,6 +87,15 @@ pub const VIBRATION: Icon = icon(
 );
 /// Ouvre un écran.
 pub const OPEN: Icon = sign("M9 5l7 7-7 7");
+/// Fermer.
+pub const CLOSE: Icon = sign("M6 6l12 12M18 6L6 18");
+/// Veille : une lune.
+pub const MOON: Icon = icon(
+    "M14 4a8.5 8.5 0 1 0 6 12a7.5 7.5 0 0 1-6-12Z",
+    18.5,
+    6.0,
+    2.0,
+);
 /// Flèche retour.
 pub const BACK: Icon = sign("M15 5l-7 7 7 7");
 /// Effacer la lettre précédente.

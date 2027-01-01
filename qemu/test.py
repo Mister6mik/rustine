@@ -77,8 +77,8 @@ class Machine:
             return data[at:at + 3].hex()
         return color
 
-    def swipe(self, finger, *points):
-        """Pose un doigt, le fait glisser par chaque point (en pixels), puis le lève."""
+    def swipe(self, finger, *points, hold=0):
+        """Pose un doigt, le fait glisser par chaque point (en pixels), attend, puis le lève."""
         def frame(kind, x=0, y=0):
             touch = lambda kind, **more: {"type": "mtt", "data": {
                 "type": kind, "slot": finger, "tracking-id": -1 if kind == "end" else finger, "axis": "x", "value": 0, **more}}
@@ -87,7 +87,9 @@ class Machine:
                 events += [touch("data", axis="x", value=x * 32768 // 720),
                            touch("data", axis="y", value=y * 32768 // 1560)]
             return "input-send-event", {"events": events}
-        self.control(*(frame("update" if i else "begin", *p) for i, p in enumerate(points)), frame("end"))
+        self.control(*(frame("update" if i else "begin", *p) for i, p in enumerate(points)))
+        time.sleep(hold)
+        self.control(frame("end"))
 
     def press(self, key, hold=100):
         self.control(("send-key", {"keys": [{"type": "qcode", "data": key}], "hold-time": hold}))
@@ -159,6 +161,11 @@ def tap(m, x, y):
     m.swipe(0, unit(x, y))
 
 
+def unlock(m):
+    m.swipe(0, unit(180, 660), unit(180, 560), unit(180, 460))
+    time.sleep(1)
+
+
 def open_app(m, name):
     tap(m, *TILES[name])
     m.expect(f"interface: ouvre {name}".encode())
@@ -195,6 +202,8 @@ def screen(m):
     m.press("power")
     m.expect(b"interface: ecran rallume")
     time.sleep(1)
+    check("l'écran se rallume verrouillé", m.screenshot()(*unit(180, 660)) == "ff6b2c")
+    unlock(m)
     check("Power éteint puis rallume l'écran, sans rien perdre", m.screenshot()(*unit(175, 200)) == "ff6b2c")
     m.press("volumeup")
     m.expect(b"interface: luminosite")
@@ -260,6 +269,8 @@ def with_devtmpfs():
     check("shell relancé après kill -9", True)
 
     screen(m)
+    m.expect(b"interface: mise en veille", timeout=90)
+    check("l'écran s'éteint tout seul après une minute", True)
     usb(m)
 
     m.press("power", hold=2000)
@@ -280,7 +291,7 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    tap(m, 180, 448)  # « Installer une version »
+    tap(m, 180, 512)  # « Installer une version »
     time.sleep(1)
     tap(m, 265, 740)
     m.expect(b"interface: arret demande : Fastboot")
@@ -389,7 +400,9 @@ def apps():
         for name, data in (("essai", added), ("casse", added[:5000])):
             with open(os.path.join(folder, name), "wb") as archive:
                 archive.write(data)
-        commands = ["mkdir applis", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse"))]
+        with open(os.path.join(folder, "reglages"), "w") as file:
+            file.write("veille jamais\n")
+        commands = ["mkdir applis", f"write {folder}/reglages reglages", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse"))]
         for command in commands:
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
@@ -402,6 +415,16 @@ def apps():
         out = m.sh("ls /data/applis")
         check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
         time.sleep(3)
+        check("le premier démarrage souhaite la bienvenue", m.screenshot()(*unit(40, 740)) == "ff6b2c")
+        tap(m, 180, 370)  # « Affichage »
+        m.expect("interface: ouvre Réglages".encode())
+        time.sleep(1)
+        m.swipe(0, unit(4, 300), unit(50, 300), unit(100, 300))
+        m.expect(b"interface: accueil")
+        check("glisser depuis le bord gauche ramène en arrière", True)
+        time.sleep(1)
+        tap(m, 180, 740)  # « Commencer »
+        time.sleep(1)
         tap(m, 265, 708)  # la huitième tuile
         m.expect(b"interface: ouvre Essai")
         time.sleep(1)
@@ -443,15 +466,37 @@ def apps():
         tap(m, 180, 740)  # « Jouer »
         time.sleep(1)
         m.send(b"killall -9 appli\n")
-        m.expect(b"interface: accueil")
-        check("une appli qui plante ramène à l'accueil", True)
-        open_app(m, "Snake")
+        m.expect(b"interface: snake terminee")
         time.sleep(1)
+        color = m.screenshot()
+        check("un plantage est expliqué, et l'appli peut être relancée", color(*unit(200, 740)) == "ff6b2c")
+        tap(m, 265, 740)
+        m.expect(b"interface: ouvre Snake")
+        time.sleep(1)
+        m.screenshot()
         m.send(b"killall -STOP appli\n")
         time.sleep(1)
         tap(m, *BACK)
         m.expect(b"interface: snake ne repond plus")
         check("une appli bloquée est arrêtée", True)
+        time.sleep(2)
+        color = m.screenshot()
+        check("le minuteur planté en arrière-plan repart", color(*unit(162, 292)) == "ff6b2c")
+        m.swipe(0, unit(60, 10), unit(60, 100), unit(60, 200))
+        time.sleep(1)
+        check("le volet s'ouvre depuis la barre d'état", m.screenshot()(*unit(300, 60)) != "14171a")
+        tap(m, 300, 240)  # « Tout retirer »
+        time.sleep(1)
+        tap(m, 265, 240)  # « Accueil »
+        m.expect(b"interface: accueil")
+        time.sleep(1)
+        m.swipe(0, unit(*TILES["Horloge"]), hold=0.8)
+        time.sleep(1)
+        check("fermer le minuteur demande confirmation", m.screenshot()(*unit(265, 717)) == "ffa3b1")
+        tap(m, 265, 740)
+        m.expect(b"interface: horloge fermee")
+        time.sleep(1)
+        check("un appui long ferme l'appli", m.screenshot()(*unit(162, 292)) != "ff6b2c")
         open_app(m, "Réglages")
         tap(m, 180, 320)  # « Affichage »
         time.sleep(1)
@@ -497,6 +542,8 @@ def phone_disk(folder):
     data = os.path.join(folder, "data")
     os.makedirs(nvdata)
     os.makedirs(data)
+    with open(os.path.join(data, "reglages"), "w") as file:
+        file.write("veille jamais\nconseil vu\nbienvenue vu\n")
     vendor = ext4("vendor", vendor, 8)
     start = 2048  # secteur de `vendor` dans `super`
     table = struct.pack("<36s4I", b"vendor", 1, 0, 1, 0) + struct.pack("<QIQI", len(vendor) // 512, 0, start, 0)

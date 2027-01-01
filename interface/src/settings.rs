@@ -6,17 +6,18 @@ use commun::wifi::{self, Name};
 use nix::sys::statvfs::statvfs;
 
 use crate::{
-    app::{App, TOP},
+    app::{App, Place, TOP},
     packages::data_is_mounted,
     page::{Button, End, Hit, Item, Lead, Page, Row},
     phone::{Phone, Stop, battery_state},
-    preferences::{Colors, Preferences},
+    preferences::{Colors, Preferences, Sleep},
+    shade::brightness_percent,
     wifi::Panel,
 };
 use appli::{
     canvas::Canvas,
     icons::{self, Icon},
-    protocol::Header,
+    protocol::{Header, Needs},
     theme::{self, Size},
     widgets::{Kind, Touch},
 };
@@ -26,6 +27,8 @@ use appli::{
 enum Action {
     OpenWifi,
     OpenDisplay,
+    OpenSleep,
+    Sleep(Sleep),
     ToggleVibration,
     Stop(Stop),
     Colors(Colors),
@@ -39,6 +42,7 @@ enum Inner {
     Nothing,
     Wifi(Box<Panel>),
     Display,
+    Sleep,
 }
 
 /// L'écran des réglages.
@@ -49,6 +53,8 @@ pub struct Settings {
     height: f32,
     /// Octets utilisés et total de `/data`, s'il existe.
     storage: Option<(u64, u64)>,
+    /// L'écran a été demandé d'ailleurs : la flèche y ramène.
+    direct: bool,
     /// Un écran vient de s'ouvrir ou de se fermer.
     redraw: bool,
 }
@@ -65,6 +71,11 @@ impl Settings {
         match action {
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
+            Action::OpenSleep => self.show(Inner::Sleep),
+            Action::Sleep(sleep) => phone.set_preferences(Preferences {
+                sleep,
+                ..preferences
+            }),
             Action::Stop(stop) => phone.wanted_stop = Some(stop),
             Action::ToggleVibration => {
                 phone.set_preferences(Preferences {
@@ -103,6 +114,10 @@ impl App for Settings {
                 back: true,
                 ..Header::new("Affichage")
             },
+            Inner::Sleep => Header {
+                back: true,
+                ..Header::new("Mise en veille")
+            },
         }
     }
 
@@ -110,12 +125,30 @@ impl App for Settings {
         let stays = match &mut self.inner {
             Inner::Nothing => return false,
             Inner::Wifi(panel) => panel.back(),
-            Inner::Display => false,
+            Inner::Display | Inner::Sleep => false,
         };
+        if !stays && self.direct {
+            return false;
+        }
         if !stays {
             self.show(Inner::Nothing);
         }
         true
+    }
+
+    fn go_to(&mut self, place: Place) {
+        self.direct = true;
+        self.show(match place {
+            Place::Wifi => Inner::Wifi(Box::default()),
+            Place::Display => Inner::Display,
+        });
+    }
+
+    fn needs(&self) -> Needs {
+        Needs {
+            keyboard: matches!(&self.inner, Inner::Wifi(panel) if panel.is_typing()),
+            ..Needs::default()
+        }
     }
 
     fn action(&mut self) {
@@ -149,6 +182,7 @@ impl App for Settings {
     }
 
     fn close(&mut self) {
+        self.direct = false;
         self.show(Inner::Nothing);
     }
 
@@ -159,9 +193,7 @@ impl App for Settings {
         }
         match self.page.touch(touch) {
             Some(Hit::Chosen(action)) => self.act(action, phone),
-            // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Some(Hit::Slid(level)) => phone.set_brightness((level * 255.0) as u8),
+            Some(Hit::Slid(level)) => phone.set_brightness(brightness_level(level)),
             None => {}
         }
     }
@@ -176,10 +208,36 @@ impl App for Settings {
             }
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Display => display_items(phone),
+            Inner::Sleep => sleep_items(phone),
         };
         self.page.set(items);
         self.page.draw(canvas, (TOP, self.height), full);
     }
+}
+
+/// Luminosité de l'écran pour cette position du curseur.
+pub fn brightness_level(position: f32) -> u8 {
+    // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let level = (position * 255.0) as u8;
+    level
+}
+
+fn sleep_items(phone: &Phone) -> Vec<Item<Action>> {
+    let chosen = phone.preferences().sleep;
+    let rows = Sleep::ALL.map(|sleep| Row {
+        lead: Lead::Choice(sleep == chosen),
+        ..Row::new(sleep.name(), "", Action::Sleep(sleep))
+    });
+    let explanation = if chosen == Sleep::Never {
+        "L'écran reste allumé jusqu'à un appui sur Power. La batterie se vide plus vite."
+    } else {
+        "L'écran s'assombrit 10 secondes avant. Touche-le pour le garder allumé."
+    };
+    vec![
+        Item::Rows(rows.into()),
+        Item::Text(explanation.to_owned(), theme::TEXT_SOFT),
+    ]
 }
 
 fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
@@ -233,6 +291,13 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             Row::new("Affichage", display, Action::OpenDisplay)
                 .icon(icons::SUN)
                 .end(End::Open),
+            Row::new(
+                "Mise en veille",
+                preferences.sleep.name(),
+                Action::OpenSleep,
+            )
+            .icon(icons::MOON)
+            .end(End::Open),
             Row::new("Vibration", vibration, Action::ToggleVibration)
                 .icon(icons::VIBRATION)
                 .end(End::Switch(preferences.vibration)),
@@ -267,7 +332,7 @@ fn display_items(phone: &Phone) -> Vec<Item<Action>> {
         exactly: Some(size.factor()),
         ..Row::new(size_name(size), "", Action::Size(size))
     });
-    let level = percent(phone.brightness().into(), 255);
+    let level = brightness_percent(phone);
     vec![
         Item::Heading("Couleurs".to_owned()),
         Item::Rows(colors.into()),
@@ -286,7 +351,7 @@ fn size_name(size: Size) -> &'static str {
 }
 
 /// Le Wi-Fi en une phrase.
-fn wifi_state(state: Option<&wifi::State>) -> String {
+pub fn wifi_state(state: Option<&wifi::State>) -> String {
     let Some(state) = state else {
         return "Indisponible".to_owned();
     };

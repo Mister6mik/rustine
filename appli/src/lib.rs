@@ -27,6 +27,7 @@
 pub mod canvas;
 pub mod clock;
 pub mod dialog;
+pub mod file;
 pub mod icons;
 pub mod keyboard;
 pub mod program;

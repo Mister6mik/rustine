@@ -1,13 +1,19 @@
 //! Dessin au doigt : une palette, des traits qu'on peut annuler, et une page à effacer.
 
+use std::{fs, io, path::Path};
+
 use crate::{
     app::{App, TOP},
     input::FINGERS,
+    log::log,
+    packages::data_is_mounted,
     phone::Phone,
 };
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
+    file,
     icons::{self, Icon},
+    protocol::Needs,
     text,
     theme::{self, Color, MARGIN},
     widgets::{self, Kind, Phase, Press, TOUCH, Touch},
@@ -26,6 +32,8 @@ const COLORS: [Color; 5] = [
 const CAPACITY: usize = 20_000;
 /// Distance entre deux points gardés : en dessous, l'œil ne voit pas la différence.
 const STEP: f32 = 1.0;
+/// Le dessin gardé : un trait par ligne, sa couleur puis ses points.
+const FILE: &str = "/data/dessin";
 
 /// Un trait : les points où le doigt est passé.
 #[derive(Debug)]
@@ -44,6 +52,7 @@ enum Action {
 
 /// La page et les doigts posés.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "états sans lien entre eux")]
 pub struct Drawing {
     strokes: Vec<Stroke>,
     /// La page effacée, tant qu'on peut la rétablir.
@@ -61,6 +70,48 @@ pub struct Drawing {
     places: Vec<Rect>,
     /// Bas de la page.
     bottom: f32,
+    /// Le dessin gardé est relu.
+    loaded: bool,
+    /// Le dessin a changé depuis qu'il est gardé.
+    unsaved: bool,
+}
+
+fn to_text(strokes: &[Stroke]) -> String {
+    let lines = strokes.iter().map(|stroke| {
+        let color = COLORS.iter().position(|color| *color == stroke.color);
+        let points: Vec<_> = stroke
+            .points
+            .iter()
+            .map(|point| format!(" {:.1},{:.1}", point.x, point.y))
+            .collect();
+        format!("{}{}\n", color.unwrap_or(0), points.concat())
+    });
+    lines.collect()
+}
+
+/// Relit un dessin. Un trait abîmé est ignoré.
+fn parse(text: &str) -> Vec<Stroke> {
+    let stroke = |line: &str| {
+        let mut words = line.split(' ');
+        let color = *COLORS.get(words.next()?.parse::<usize>().ok()?)?;
+        let points: Option<Vec<_>> = words
+            .map(|point| {
+                let (x, y) = point.split_once(',')?;
+                let (x, y): (f32, f32) = (x.parse().ok()?, y.parse().ok()?);
+                (x.is_finite() && y.is_finite()).then(|| at(x, y))
+            })
+            .collect();
+        let points = points.filter(|points| !points.is_empty())?;
+        Some(Stroke { color, points })
+    };
+    let mut left = CAPACITY;
+    text.lines()
+        .filter_map(stroke)
+        .take_while(|stroke| {
+            left = left.saturating_sub(stroke.points.len());
+            left > 0
+        })
+        .collect()
 }
 
 impl Drawing {
@@ -82,6 +133,18 @@ impl Drawing {
         self.active = [None; FINGERS];
         self.redraw = true;
         self.tools_changed = true;
+        self.unsaved = true;
+    }
+
+    /// Garde le dessin, s'il a changé et s'il y a où l'écrire.
+    fn save(&mut self) {
+        if !self.unsaved || !data_is_mounted() {
+            return;
+        }
+        match file::replace(Path::new(FILE), to_text(&self.strokes).as_bytes()) {
+            Ok(()) => self.unsaved = false,
+            Err(e) => log(&format!("dessin : {e}")),
+        }
     }
 
     fn start(&mut self, finger: usize, point: Point) {
@@ -89,6 +152,7 @@ impl Drawing {
         self.redraw |= self.strokes.is_empty();
         self.tools_changed |= self.strokes.is_empty();
         self.erased.clear();
+        self.unsaved = true;
         let color = COLORS.get(self.color).copied().unwrap_or(theme::TEXT);
         if let Some(slot) = self.active.get_mut(finger) {
             *slot = Some(self.strokes.len());
@@ -182,9 +246,34 @@ impl App for Drawing {
         icons::DRAWING
     }
 
+    fn needs(&self) -> Needs {
+        Needs {
+            whole_screen: true,
+            ..Needs::default()
+        }
+    }
+
+    fn open(&mut self) {
+        if self.loaded || !data_is_mounted() {
+            return;
+        }
+        self.loaded = true;
+        match fs::read_to_string(FILE) {
+            Ok(text) if self.strokes.is_empty() => self.strokes = parse(&text),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => log(&format!("dessin : {e}")),
+            _ => {}
+        }
+    }
+
     fn close(&mut self) {
+        self.sleep();
+    }
+
+    fn sleep(&mut self) {
         self.active = [None; FINGERS];
         self.press = Press::default();
+        self.tools_changed = true;
+        self.save();
     }
 
     fn touch(&mut self, touch: Touch, _phone: &mut Phone) {
@@ -285,6 +374,22 @@ mod tests {
         finger(drawing, 0, Phase::Down, 50.0, y);
         finger(drawing, 0, Phase::Move, 300.0, y);
         finger(drawing, 0, Phase::Up, 300.0, y);
+    }
+
+    #[test]
+    fn a_drawing_is_kept_and_damage_is_ignored() {
+        let stroke = |color, points: &[Point]| Stroke {
+            color,
+            points: points.to_vec(),
+        };
+        let strokes = [
+            stroke(COLORS[0], &[at(10.5, 20.0), at(30.0, 40.0)]),
+            stroke(COLORS[1], &[at(1.0, 2.0)]),
+        ];
+        let text = to_text(&strokes);
+        assert_eq!(text, "0 10.5,20.0 30.0,40.0\n1 1.0,2.0\n");
+        let damaged = format!("9 1,1\n{text}0\n1 NaN,2\n\nx\n1 3\n");
+        assert_eq!(to_text(&parse(&damaged)), text);
     }
 
     #[test]

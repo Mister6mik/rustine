@@ -149,7 +149,13 @@ impl Canvas {
         }
     }
 
-    /// Largeur et hauteur en pixels.
+    /// Vrai si quelque chose a été dessiné depuis le dernier envoi à l'écran.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    /// Largeur et hauteur, en pixels.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {
         (self.width, self.height)

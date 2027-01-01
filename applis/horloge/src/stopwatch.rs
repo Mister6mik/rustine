@@ -1,6 +1,6 @@
 //! Le chronomètre.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TENTH: Duration = Duration::from_millis(100);
 
@@ -24,6 +24,43 @@ impl Stopwatch {
 
     pub fn laps(&self) -> &[Duration] {
         &self.laps
+    }
+
+    /// Écrit le temps compté, l'heure du départ ou zéro, puis les tours. En millisecondes.
+    pub fn to_text(&self) -> String {
+        let started = self.started.map_or(0, |start| {
+            since_epoch().saturating_sub(start.elapsed()).as_millis()
+        });
+        let laps = self.laps.iter().map(Duration::as_millis);
+        let times: Vec<_> = [self.before.as_millis(), started]
+            .into_iter()
+            .chain(laps)
+            .map(|time| time.to_string())
+            .collect();
+        times.join(" ")
+    }
+
+    /// Relit cet état : un chronomètre lancé a continué pendant l'arrêt.
+    pub fn parse(text: &str) -> Option<Self> {
+        let times: Option<Vec<_>> = text
+            .split(' ')
+            .map(|time| Some(Duration::from_millis(time.parse().ok()?)))
+            .collect();
+        let times = times?;
+        let (before, others) = times.split_first()?;
+        let (started, laps) = others.split_first()?;
+        let mut watch = Self {
+            before: *before,
+            started: None,
+            laps: laps.to_vec(),
+        };
+        if !started.is_zero() {
+            watch.before = watch
+                .before
+                .checked_add(since_epoch().saturating_sub(*started))?;
+            watch.start();
+        }
+        Some(watch)
     }
 
     pub fn start(&mut self) {
@@ -65,9 +102,29 @@ pub fn figures(time: Duration) -> String {
     }
 }
 
+fn since_epoch() -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survives_a_stop() {
+        let mut watch = Stopwatch::default();
+        watch.start();
+        watch.skip(Duration::from_secs(61));
+        watch.lap();
+        let again = Stopwatch::parse(&watch.to_text()).unwrap_or_default();
+        assert!(again.is_running() && again.laps().len() == 1);
+        assert!(again.elapsed().abs_diff(watch.elapsed()) < TENTH);
+        watch.stop();
+        let again = Stopwatch::parse(&watch.to_text()).unwrap_or_default();
+        assert!(!again.is_running());
+        assert!(Stopwatch::parse("12").is_none() && Stopwatch::parse("1 x").is_none());
+    }
 
     #[test]
     fn laps_add_up_and_survive_a_stop() {

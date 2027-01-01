@@ -1,12 +1,11 @@
 //! Réglages choisis par l'utilisateur, gardés dans `/data/reglages`.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{io, path::Path, time::Duration};
 
-use appli::theme::{Look, Size};
+use appli::{
+    file,
+    theme::{Look, Size},
+};
 
 /// Une ligne par réglage : son nom, une espace et sa valeur.
 pub const FILE: &str = "/data/reglages";
@@ -21,6 +20,50 @@ pub enum Colors {
     Day,
 }
 
+/// Quand éteindre l'écran que personne ne touche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sleep {
+    HalfMinute,
+    #[default]
+    Minute,
+    FiveMinutes,
+    Never,
+}
+
+impl Sleep {
+    pub const ALL: [Self; 4] = [
+        Self::HalfMinute,
+        Self::Minute,
+        Self::FiveMinutes,
+        Self::Never,
+    ];
+
+    /// Délai, s'il y en a un.
+    pub fn after(self) -> Option<Duration> {
+        match self {
+            Self::HalfMinute => Some(Duration::from_secs(30)),
+            Self::Minute => Some(Duration::from_secs(60)),
+            Self::FiveMinutes => Some(Duration::from_secs(300)),
+            Self::Never => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::HalfMinute => "30 secondes",
+            Self::Minute => "1 minute",
+            Self::FiveMinutes => "5 minutes",
+            Self::Never => "Jamais",
+        }
+    }
+}
+
+const SLEEPS: [(Sleep, &str); 4] = [
+    (Sleep::HalfMinute, "30"),
+    (Sleep::Minute, "60"),
+    (Sleep::FiveMinutes, "300"),
+    (Sleep::Never, "jamais"),
+];
 const COLORS: [(Colors, &str); 3] = [
     (Colors::Automatic, "auto"),
     (Colors::Night, "nuit"),
@@ -38,6 +81,11 @@ pub struct Preferences {
     pub colors: Colors,
     pub size: Size,
     pub vibration: bool,
+    pub sleep: Sleep,
+    /// Le conseil sur le geste de retour a servi.
+    pub tip_seen: bool,
+    /// L'écran de bienvenue est passé.
+    pub welcomed: bool,
 }
 
 impl Default for Preferences {
@@ -46,6 +94,9 @@ impl Default for Preferences {
             colors: Colors::default(),
             size: Size::default(),
             vibration: true,
+            sleep: Sleep::default(),
+            tip_seen: false,
+            welcomed: false,
         }
     }
 }
@@ -70,6 +121,9 @@ impl Preferences {
             match key {
                 "couleurs" => found.colors = named(&COLORS, value).unwrap_or_default(),
                 "texte" => found.size = named(&SIZES, value).unwrap_or_default(),
+                "veille" => found.sleep = named(&SLEEPS, value).unwrap_or_default(),
+                "conseil" => found.tip_seen = value == "vu",
+                "bienvenue" => found.welcomed = value == "vu",
                 "vibration" => found.vibration = value != "non",
                 _ => {}
             }
@@ -78,21 +132,21 @@ impl Preferences {
     }
 
     fn to_text(self) -> String {
+        let seen = |seen: bool| if seen { "vu" } else { "non" };
         format!(
-            "couleurs {}\ntexte {}\nvibration {}\n",
+            "couleurs {}\ntexte {}\nvibration {}\nveille {}\nconseil {}\nbienvenue {}\n",
             name(&COLORS, self.colors),
             name(&SIZES, self.size),
             if self.vibration { "oui" } else { "non" },
+            name(&SLEEPS, self.sleep),
+            seen(self.tip_seen),
+            seen(self.welcomed),
         )
     }
 
     /// Remplace le fichier d'un coup : une coupure ne le laisse pas à moitié écrit.
     pub fn save(self, path: &Path) -> io::Result<()> {
-        let temporary = path.with_extension("nouveau");
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(self.to_text().as_bytes())?;
-        file.sync_all()?;
-        fs::rename(temporary, path)
+        file::replace(path, self.to_text().as_bytes())
     }
 }
 
@@ -118,12 +172,17 @@ mod tests {
         for (colors, _) in COLORS {
             for (size, _) in SIZES {
                 for vibration in [true, false] {
-                    let wanted = Preferences {
-                        colors,
-                        size,
-                        vibration,
-                    };
-                    assert_eq!(Preferences::parse(&wanted.to_text()), wanted);
+                    for sleep in Sleep::ALL {
+                        let wanted = Preferences {
+                            colors,
+                            size,
+                            vibration,
+                            sleep,
+                            tip_seen: vibration,
+                            welcomed: !vibration,
+                        };
+                        assert_eq!(Preferences::parse(&wanted.to_text()), wanted);
+                    }
                 }
             }
         }

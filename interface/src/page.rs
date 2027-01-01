@@ -67,8 +67,10 @@ pub struct Row<A> {
     /// Mot à droite. Peut être vide.
     pub word: &'static str,
     pub end: End,
-    /// Ce que fait un appui. Sans action, la ligne est grisée.
+    /// Ce que fait un appui. Sans action, la ligne se lit seulement.
     pub action: Option<A>,
+    /// Grisée : elle n'est pas disponible.
+    pub dim: bool,
 }
 
 impl<A> Row<A> {
@@ -81,6 +83,21 @@ impl<A> Row<A> {
             word: "",
             end: End::Nothing,
             action: Some(action),
+            dim: false,
+        }
+    }
+
+    /// Une ligne à lire, qui ne répond pas au doigt.
+    pub fn reading(name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            lead: Lead::Nothing,
+            name: name.into(),
+            exactly: None,
+            detail: detail.into(),
+            word: "",
+            end: End::Nothing,
+            action: None,
+            dim: false,
         }
     }
 
@@ -109,6 +126,8 @@ pub struct Button<A> {
 pub enum Item<A> {
     /// Titre du groupe qui suit.
     Heading(String),
+    /// Le même, avec un mot à toucher à droite.
+    HeadingButton(String, &'static str, A),
     /// De quoi parle la page, par exemple le nom d'un réseau.
     Title(String),
     /// Étapes d'un travail en cours, et le numéro de celle où il en est.
@@ -197,6 +216,19 @@ impl<A: Clone + PartialEq> Page<A> {
             self.items = items;
             self.changed = true;
         }
+    }
+
+    /// Hauteur nécessaire pour tout montrer.
+    pub fn height(&mut self, canvas: &mut Canvas) -> f32 {
+        let view = std::mem::take(&mut self.view);
+        self.place(canvas);
+        self.view = view;
+        self.content
+    }
+
+    /// Vrai si tout ne tient pas à l'écran.
+    pub fn scrolls(&self) -> bool {
+        self.most() > 0.0
     }
 
     /// Défilement le plus grand.
@@ -296,6 +328,12 @@ impl<A: Clone + PartialEq> Page<A> {
                         top += height;
                     }
                 }
+                Item::HeadingButton(_, label, action) => {
+                    let width = canvas.measure(text::LABEL, label) + 24.0;
+                    let left = WIDTH - MARGIN - width + 12.0;
+                    let place = Rect::new(left, y, width, TOUCH);
+                    self.zones.push((place, Zone::Action(action.clone())));
+                }
                 Item::Slider(..) => {
                     let place = Rect::new(0.0, y + height - TOUCH, WIDTH, TOUCH);
                     self.zones.push((place, Zone::Slider));
@@ -323,6 +361,7 @@ impl<A: Clone + PartialEq> Page<A> {
 fn space_after<A>(item: &Item<A>) -> f32 {
     match item {
         Item::Heading(_) => UNDER_HEADING,
+        Item::HeadingButton(..) => 0.0,
         _ => GROUPS,
     }
 }
@@ -341,7 +380,7 @@ fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
             words_height(canvas, name, &percentage(*percent)) + TOUCH - 8.0
         }
         Item::Rows(rows) => rows.iter().map(|row| row_height(canvas, row)).sum(),
-        Item::Buttons(_) => TOUCH,
+        Item::Buttons(_) | Item::HeadingButton(..) => TOUCH,
     }
 }
 
@@ -428,6 +467,19 @@ fn draw_item<A>(
         Item::Heading(title) => {
             canvas.text(at(MARGIN, y), text::DETAIL, theme::TEXT_SOFT, title);
         }
+        Item::HeadingButton(title, label, _) => {
+            let top = y + (TOUCH - canvas.line(text::DETAIL)) / 2.0;
+            canvas.text(at(MARGIN, top), text::DETAIL, theme::TEXT_SOFT, title);
+            if let Some((place, pressed)) = zones.next() {
+                let ink = if pressed {
+                    canvas.rounded(place, theme::RADIUS, theme::TEXT);
+                    theme::BACKGROUND
+                } else {
+                    theme::TEXT
+                };
+                canvas.centered(place, text::LABEL, ink, label);
+            }
+        }
         Item::Title(title) => {
             canvas.paragraph(at(MARGIN, y), text::LABEL, theme::TEXT, title, ROOM);
         }
@@ -502,10 +554,10 @@ fn draw_steps(canvas: &mut Canvas, mut y: f32, steps: &[&str], current: usize) {
 
 fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f32 {
     let height = row_height(canvas, row);
-    let (ink, soft) = match (pressed, &row.action) {
+    let (ink, soft) = match (pressed, row.dim) {
         (true, _) => (theme::BACKGROUND, theme::BACKGROUND),
-        (false, Some(_)) => (theme::TEXT, theme::TEXT_SOFT),
-        (false, None) => (theme::TEXT_SOFT, theme::TEXT_SOFT),
+        (false, false) => (theme::TEXT, theme::TEXT_SOFT),
+        (false, true) => (theme::TEXT_SOFT, theme::TEXT_SOFT),
     };
     if pressed {
         canvas.rounded(

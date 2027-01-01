@@ -11,14 +11,14 @@ use std::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::{fs::FileExt, process::CommandExt},
     },
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
 use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
-    protocol::{FromApp, Header, SIZE, ToApp, post, receive},
+    protocol::{Activity, FromApp, Header, Needs, SIZE, ToApp, post, receive},
     theme::{self, Look, Rgb},
     widgets::Touch,
 };
@@ -57,8 +57,13 @@ pub struct External {
     package: Package,
     link: Option<Link>,
     header: Header,
-    busy: bool,
+    activity: Option<Activity>,
+    needs: Needs,
+    /// Ce qu'elle a enregistré, en une phrase.
+    kept: String,
     visible: bool,
+    /// L'utilisateur la ferme : sa fin est attendue.
+    closing: bool,
     requests: Vec<Request>,
     /// Une réponse est attendue avant ce moment.
     answer_before: Option<Instant>,
@@ -84,8 +89,11 @@ impl External {
             header: Header::new(&package.name),
             package,
             link: None,
-            busy: false,
+            activity: None,
+            needs: Needs::default(),
+            kept: String::new(),
             visible: false,
+            closing: false,
             requests: Vec::new(),
             answer_before: None,
             look,
@@ -145,6 +153,19 @@ impl External {
         })
     }
 
+    fn launch(&mut self) {
+        match self.start() {
+            Ok(link) => {
+                self.link = Some(link);
+                self.post(ToApp::Look(self.look));
+            }
+            Err(e) => {
+                log(&format!("{} : {e}", self.package.id));
+                self.requests.push(Request::Crashed(false));
+            }
+        }
+    }
+
     fn post(&mut self, message: ToApp) {
         // Un toucher perdu parce que l'appli est débordée n'est pas grave. Si elle est
         // morte, `read` le verra.
@@ -164,13 +185,18 @@ impl External {
             let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
         }
         let status = link.child.wait();
+        let ended = status.as_ref().is_ok_and(ExitStatus::success);
         let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
+        let reason = if self.closing { "fermee" } else { reason };
         log(&format!("{} {reason} ({status})", self.package.id));
-        self.busy = false;
+        let busy = self.activity.take().is_some();
+        self.needs = Needs::default();
         self.answer_before = None;
         self.header = Header::new(&self.package.name);
-        if self.visible {
+        if std::mem::take(&mut self.closing) || ended {
             self.requests.push(Request::Home);
+        } else {
+            self.requests.push(Request::Crashed(busy));
         }
     }
 
@@ -202,7 +228,9 @@ impl External {
             FromApp::Header(header) => self.header = header,
             FromApp::Frame(rows) => self.receive_image(&rows)?,
             FromApp::Hidden => {}
-            FromApp::Busy(busy) => self.busy = busy,
+            FromApp::Activity(activity) => self.activity = activity,
+            FromApp::Needs(needs) => self.needs = needs,
+            FromApp::Kept(sentence) => self.kept = sentence,
             FromApp::Vibrate(time) => self.requests.push(Request::Vibrate(time)),
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),
@@ -228,8 +256,31 @@ impl App for External {
         self.header.clone()
     }
 
-    fn is_running(&self) -> bool {
-        self.busy
+    fn activity(&self) -> Option<Activity> {
+        self.activity.clone()
+    }
+
+    fn needs(&self) -> Needs {
+        self.needs
+    }
+
+    fn kept(&self) -> String {
+        self.kept.clone()
+    }
+
+    fn quit(&mut self) {
+        if self.link.is_some() {
+            self.closing = true;
+            self.activity = None;
+            self.post(ToApp::Close);
+            self.answer_before = Some(Instant::now() + PATIENCE);
+        }
+    }
+
+    fn relaunch(&mut self) {
+        if self.link.is_none() {
+            self.launch();
+        }
     }
 
     fn set_look(&mut self, look: Look, _height: f32) {
@@ -239,18 +290,14 @@ impl App for External {
 
     fn open(&mut self) {
         self.visible = true;
+        if self.closing {
+            // Elle n'a pas fini de se fermer, et on la veut de nouveau.
+            self.stop("fermee");
+            self.requests.clear();
+        }
         if self.link.is_none() {
             self.image.fill(theme::BACKGROUND.rgb(self.look.day));
-            match self.start() {
-                Ok(link) => {
-                    self.link = Some(link);
-                    self.post(ToApp::Look(self.look));
-                }
-                Err(e) => {
-                    log(&format!("{} : {e}", self.package.id));
-                    self.requests.push(Request::Home);
-                }
-            }
+            self.launch();
         }
         self.post(ToApp::Show);
     }
@@ -339,7 +386,6 @@ impl App for External {
 
 impl Drop for External {
     fn drop(&mut self) {
-        self.visible = false;
         self.stop("fermee");
     }
 }

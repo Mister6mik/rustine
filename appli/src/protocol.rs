@@ -47,6 +47,8 @@ pub enum ToApp {
     Action,
     /// Un doigt.
     Touch(Touch),
+    /// L'utilisateur ferme l'appli : ce qui est en cours est perdu, et elle s'arrête.
+    Close,
 }
 
 /// Ce qu'une appli dit à l'interface.
@@ -58,14 +60,47 @@ pub enum FromApp {
     Frame(Range<u32>),
     /// Réponse à [`ToApp::Hide`] : ce qui devait être enregistré l'est.
     Hidden,
-    /// Vrai si l'appli travaille même cachée.
-    Busy(bool),
+    /// Ce que l'appli fait même cachée, ou rien.
+    Activity(Option<Activity>),
+    /// Ce que l'appli demande à l'écran.
+    Needs(Needs),
+    /// Ce qui est enregistré, en une phrase. Elle rassure si l'appli plante.
+    Kept(String),
     /// Vibrer pendant ce nombre de millisecondes.
     Vibrate(u16),
     /// Passer au premier plan, et rallumer l'écran.
     Forward,
     /// Revenir à l'accueil.
     Home,
+}
+
+/// Un travail qui continue même si l'appli est cachée. Sa tuile porte alors une pastille.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// Son nom, par exemple « Minuteur ».
+    pub name: String,
+    /// Où il en est, par exemple « Encore 4 minutes ».
+    pub detail: String,
+    /// Ce que fermer l'appli fait perdre, en une phrase. Vide s'il n'y a rien à perdre.
+    pub loss: String,
+}
+
+/// Ce que l'appli affichée demande à l'écran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "quatre demandes sans lien entre elles"
+)]
+pub struct Needs {
+    /// Le doigt glisse partout : pas de gestes depuis les bords, et les alertes attendent.
+    pub whole_screen: bool,
+    /// L'écran reste allumé sans qu'on le touche, dix minutes au plus.
+    pub awake: bool,
+    /// Le clavier est ouvert, en bas.
+    pub keyboard: bool,
+    /// Une alerte programmée par l'utilisateur : la barre et l'en-tête prennent la couleur de
+    /// la pastille.
+    pub alarm: bool,
 }
 
 /// Icône d'une action.
@@ -139,6 +174,7 @@ impl Message for ToApp {
             Self::Shown => vec![2],
             Self::Back => vec![3],
             Self::Action => vec![4],
+            Self::Close => vec![7],
             Self::Look(look) => {
                 let size = Size::ALL.iter().position(|size| *size == look.size);
                 let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
@@ -166,6 +202,7 @@ impl Message for ToApp {
             [2] => Self::Shown,
             [3] => Self::Back,
             [4] => Self::Action,
+            [7] => Self::Close,
             [6, day, size] => Self::Look(Look {
                 day: *day != 0,
                 size: *Size::ALL.get(usize::from(*size))?,
@@ -215,7 +252,32 @@ impl Message for FromApp {
                 bytes
             }
             Self::Hidden => vec![2],
-            Self::Busy(busy) => vec![3, (*busy).into()],
+            Self::Activity(None) => vec![3],
+            Self::Activity(Some(activity)) => {
+                let mut bytes = vec![3];
+                for text in [&activity.name, &activity.detail, &activity.loss] {
+                    bytes.extend(text.bytes().filter(|byte| *byte != 0));
+                    bytes.push(0);
+                }
+                bytes
+            }
+            Self::Needs(needs) => {
+                let Needs {
+                    whole_screen,
+                    awake,
+                    keyboard,
+                    alarm,
+                } = *needs;
+                let all = [whole_screen, awake, keyboard, alarm];
+                let mut bytes = vec![7];
+                bytes.extend(all.map(u8::from));
+                bytes
+            }
+            Self::Kept(text) => {
+                let mut bytes = vec![8];
+                bytes.extend(text.bytes());
+                bytes
+            }
             Self::Vibrate(time) => {
                 let [low, high] = time.to_le_bytes();
                 vec![4, low, high]
@@ -254,7 +316,26 @@ impl Message for FromApp {
                 (start <= end).then_some(Self::Frame(start..end))?
             }
             [2] => Self::Hidden,
-            [3, busy] => Self::Busy(*busy != 0),
+            [3] => Self::Activity(None),
+            [3, texts @ .., 0] => {
+                let mut texts = str::from_utf8(texts).ok()?.split('\0').map(str::to_owned);
+                let activity = Activity {
+                    name: texts.next()?,
+                    detail: texts.next()?,
+                    loss: texts.next()?,
+                };
+                texts
+                    .next()
+                    .is_none()
+                    .then_some(Self::Activity(Some(activity)))?
+            }
+            [7, whole_screen, awake, keyboard, alarm] => Self::Needs(Needs {
+                whole_screen: *whole_screen != 0,
+                awake: *awake != 0,
+                keyboard: *keyboard != 0,
+                alarm: *alarm != 0,
+            }),
+            [8, text @ ..] => Self::Kept(str::from_utf8(text).ok()?.to_owned()),
             [4, low, high] => Self::Vibrate(u16::from_le_bytes([*low, *high])),
             [5] => Self::Forward,
             [6] => Self::Home,
@@ -322,6 +403,7 @@ mod tests {
             ToApp::Shown,
             ToApp::Back,
             ToApp::Action,
+            ToApp::Close,
             ToApp::Look(Look {
                 day: true,
                 size: Size::Largest,
@@ -343,7 +425,17 @@ mod tests {
             FromApp::Header(Header::new("")),
             FromApp::Frame(3..1384),
             FromApp::Hidden,
-            FromApp::Busy(true),
+            FromApp::Activity(None),
+            FromApp::Activity(Some(Activity {
+                name: "Minuteur".into(),
+                detail: "Encore 4 minutes".into(),
+                loss: String::new(),
+            })),
+            FromApp::Needs(Needs {
+                awake: true,
+                ..Needs::default()
+            }),
+            FromApp::Kept("Tes notes sont gardées.".into()),
             FromApp::Vibrate(500),
             FromApp::Forward,
             FromApp::Home,
@@ -364,6 +456,11 @@ mod tests {
             &[1, 1, 0, 0, 0],
             &[1, 2, 0, 0, 0, 1, 0, 0, 0],
             &[4, 1],
+            &[3, 1],
+            &[3, 0],
+            &[3, 0, 0, 0, 0],
+            &[7, 1],
+            &[8, 0xff],
         ] {
             assert_eq!(FromApp::decode(bytes), None, "{bytes:?}");
         }

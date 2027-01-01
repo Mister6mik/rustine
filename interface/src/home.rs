@@ -1,5 +1,7 @@
 //! Écran d'accueil : l'heure en grand, puis les applis à portée de pouce.
 
+use std::time::{Duration, Instant};
+
 use crate::{
     app::{App, BAR},
     phone::Phone,
@@ -18,6 +20,16 @@ const GAP: f32 = 12.0;
 const PAGE: usize = 8;
 /// Distance horizontale à parcourir pour changer de page.
 const SWIPE: f32 = 60.0;
+
+/// Temps à garder le doigt sur une tuile ouverte pour fermer son appli.
+const HOLD: Duration = Duration::from_millis(500);
+
+/// Ce que l'utilisateur veut faire d'une appli, par son numéro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Open(usize),
+    Close(usize),
+}
 
 /// Ce qui est affiché. L'écran est redessiné quand cela change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,12 +51,18 @@ pub struct Home {
     pages: usize,
     /// Doigt posé, et où.
     start: Option<(usize, f32)>,
+    /// Tuile tenue, et moment où son appli se ferme.
+    held: Option<(usize, Instant)>,
 }
 
 impl Home {
-    /// Traite un toucher. Renvoie le numéro de l'appli à ouvrir.
-    pub fn touch(&mut self, touch: Touch) -> Option<usize> {
+    /// Traite un toucher. Renvoie l'appli à ouvrir.
+    pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
         let chosen = self.press.handle(touch, &self.places);
+        let pressed = self.press.current();
+        if self.held.map(|(index, _)| index) != pressed {
+            self.held = pressed.map(|index| (index, Instant::now() + HOLD));
+        }
         match (touch.phase, self.start) {
             (Phase::Down, None) => self.start = Some((touch.finger, touch.at.x)),
             (Phase::Up, Some((finger, start))) if finger == touch.finger => {
@@ -61,7 +79,33 @@ impl Home {
             }
             _ => {}
         }
-        Some(self.page * PAGE + chosen?)
+        Some(Choice::Open(self.page * PAGE + chosen?))
+    }
+
+    /// Moment où `tick` doit être appelé.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.held.map(|(_, when)| when)
+    }
+
+    /// Renvoie l'appli à fermer, si sa tuile est tenue assez longtemps.
+    pub fn tick(&mut self, apps: &[Box<dyn App>]) -> Option<Choice> {
+        let (index, when) = self.held?;
+        if when > Instant::now() {
+            return None;
+        }
+        self.held = None;
+        let index = self.page * PAGE + index;
+        apps.get(index).filter(|app| app.is_running())?;
+        // Lever le doigt ne doit plus ouvrir l'appli.
+        self.release();
+        Some(Choice::Close(index))
+    }
+
+    /// Oublie les doigts posés.
+    pub fn release(&mut self) {
+        self.press = Press::default();
+        self.start = None;
+        self.held = None;
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, apps: &[Box<dyn App>], full: bool) {
@@ -78,17 +122,7 @@ impl Home {
         }
         let height = canvas.height();
         canvas.fill(Rect::new(0.0, BAR, WIDTH, height - BAR), theme::BACKGROUND);
-        let clock = &shown.clock;
-        canvas.text(
-            at(MARGIN, BAR + 48.0),
-            text::HOUR,
-            theme::TEXT,
-            &clock.time(),
-        );
-        let date = at(MARGIN, BAR + 136.0);
-        let day = clock.date();
-        let style = canvas.fitted(text::LABEL, &day, WIDTH - 2.0 * MARGIN);
-        canvas.text(date, style, theme::TEXT_SOFT, &day);
+        draw_clock(canvas, &shown.clock);
 
         let apps: Vec<_> = apps.iter().skip(self.page * PAGE).take(PAGE).collect();
         self.places = places(apps.len(), self.bottom(height));
@@ -125,6 +159,17 @@ impl Home {
             canvas.disc(at(x(page), y), radius, color);
         }
     }
+}
+
+/// L'heure en grand et la date. Renvoie le bas de la date.
+pub fn draw_clock(canvas: &mut Canvas, clock: &Clock) -> f32 {
+    let hour = at(MARGIN, BAR + 48.0);
+    canvas.text(hour, text::HOUR, theme::TEXT, &clock.time());
+    let date = at(MARGIN, BAR + 136.0);
+    let day = clock.date();
+    let style = canvas.fitted(text::LABEL, &day, WIDTH - 2.0 * MARGIN);
+    canvas.text(date, style, theme::TEXT_SOFT, &day);
+    date.y + style.line
 }
 
 fn tile(canvas: &mut Canvas, rect: Rect, app: &dyn App, pressed: bool) {

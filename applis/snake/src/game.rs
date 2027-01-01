@@ -71,6 +71,52 @@ impl Game {
         }
     }
 
+    /// Écrit la partie sur une ligne : direction, score, pastille, puis le serpent.
+    pub fn to_text(&self) -> Option<String> {
+        let (x, y) = self.pill?;
+        let direction = match self.direction {
+            Direction::Up => 'h',
+            Direction::Down => 'b',
+            Direction::Left => 'g',
+            Direction::Right => 'd',
+        };
+        let snake: Vec<_> = self.snake.iter().map(|(x, y)| format!("{x},{y}")).collect();
+        let (score, snake) = (self.score, snake.join(" "));
+        Some(format!("{direction} {score} {x},{y} {snake}"))
+    }
+
+    /// Relit une partie. `None` si elle ne respecte pas les règles.
+    pub fn parse(text: &str) -> Option<Self> {
+        let cell = |text: &str| {
+            let (x, y) = text.split_once(',')?;
+            let cell: Cell = (x.parse().ok()?, y.parse().ok()?);
+            let inside = (0..COLUMNS).contains(&cell.0) && (0..ROWS).contains(&cell.1);
+            inside.then_some(cell)
+        };
+        let mut words = text.split_whitespace();
+        let direction = match words.next()? {
+            "h" => Direction::Up,
+            "b" => Direction::Down,
+            "g" => Direction::Left,
+            "d" => Direction::Right,
+            _ => return None,
+        };
+        let score = words.next()?.parse().ok()?;
+        let pill = cell(words.next()?)?;
+        let snake: VecDeque<Cell> = words.map(cell).collect::<Option<_>>()?;
+        let touching = |(a, b): (&Cell, &Cell)| a.0.abs_diff(b.0) + a.1.abs_diff(b.1) == 1;
+        let whole = snake.iter().zip(snake.iter().skip(1)).all(touching);
+        let length = snake.len();
+        (whole && length >= 3 && !snake.contains(&pill)).then_some(Self {
+            snake,
+            direction,
+            turns: VecDeque::new(),
+            pill: Some(pill),
+            score,
+            over: false,
+        })
+    }
+
     pub fn snake(&self) -> &VecDeque<Cell> {
         &self.snake
     }
@@ -146,6 +192,26 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_survives_a_stop() {
+        let mut game = Game::new();
+        game.turn(Direction::Up);
+        game.step();
+        let text = game.to_text().unwrap_or_default();
+        assert_eq!(text, "h 0 4,5 7,10 7,11 8,11");
+        let again = Game::parse(&text).and_then(|game| game.to_text());
+        assert_eq!(again, Some(text));
+        for damaged in [
+            "",
+            "h 0 4,5 7,10 9,11 8,11",
+            "x 0 1,1 2,2",
+            "h 0 7,10 7,10 7,11 8,11",
+            "h 0 4,5 7,24 7,23 7,22",
+        ] {
+            assert!(Game::parse(damaged).is_none(), "{damaged}");
+        }
+    }
 
     #[test]
     fn eats_grows_and_dies_on_the_wall() {

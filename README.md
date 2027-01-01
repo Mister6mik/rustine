@@ -59,17 +59,28 @@ Pour installer la version suivante, ouvre Réglages puis « Installer une versio
 
 Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre applis intégrées. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
 
-- **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler.
+- **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler, et le dessin est gardé.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, vibration, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
+- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, vibration, mise en veille, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
+
+Pour passer d'un écran à l'autre :
+
+- glisser depuis le bord gauche revient en arrière, comme la flèche, et glisser depuis le bas ramène à l'accueil ;
+- tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
+- garder le doigt sur une tuile qui porte une pastille ferme son appli. Une question est posée si du travail serait perdu.
+
+L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Il n'a pas de code : ce n'est pas une protection. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
 Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
 | `main.rs` | boucle principale et liste des applis intégrées |
-| `ui.rs` | passe d'un écran à l'autre, dessine la barre d'état et l'en-tête |
+| `ui.rs` | passe d'un écran à l'autre, décide à qui va chaque doigt |
+| `bars.rs`, `gesture.rs` | barre d'état et en-tête, gestes depuis les bords |
+| `shade.rs`, `lock.rs`, `welcome.rs` | volet, écran verrouillé, premier démarrage |
+| `alerts.rs`, `watch.rs`, `banner.rs` | alertes : la liste, ce qui les déclenche, leur bandeau |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
 | `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
@@ -87,7 +98,7 @@ Trois applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
 - **Bloc-notes** : des notes enregistrées toutes seules.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
-Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête et revient à l'accueil. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
+Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
 
 ### Écrire une appli
 
@@ -96,6 +107,8 @@ Une appli utilise la bibliothèque `appli` : dessin, texte, boutons, clavier, et
 - `Cargo.toml`, dont le paquet porte le même nom que le dossier, et `src/main.rs` ;
 - `appli.toml` : trois lignes `id = "snake"`, `nom = "Snake"` et `version = "1"` ;
 - `icone.svg` : 24 unités de côté, un seul `<path>` en traits et au plus un `<circle>`, la pastille.
+
+Une appli peut aussi dire ce qu'elle fait quand elle est cachée (`Program::activity`), demander à garder l'écran allumé ou tout entier (`Program::needs`), et annoncer ce qu'elle a enregistré (`System::kept`), ce qui rassure si elle plante. Elle peut être arrêtée à tout moment : elle enregistre son travail dès que l'événement « caché » arrive.
 
 `sudo -E qemu/build-initramfs.sh` la livre alors avec Rustine. Pour l'ajouter à un téléphone sans changer d'image, fabrique son paquet :
 
@@ -151,7 +164,7 @@ Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus 
 - Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
 - Les tests automatiques simulent le port USB (`dummy_hcd`), l'écran (`virtio-gpu`), le tactile et les boutons (`virtio-input`), la batterie (`test_power`) et le disque (`virtio-blk`) : ils ne remplacent pas un essai sur le Wiko.
 - L'affichage demande un écran `fbdev` en 32 bits par pixel.
-- Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès.
+- Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès. L'écran verrouillé n'a pas de code.
 
 ## Licence
 

@@ -5,6 +5,8 @@ mod timer;
 
 use std::{
     f32::consts::TAU,
+    fs, io,
+    path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -12,8 +14,9 @@ use std::{
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     clock::Clock,
+    file,
     icons::{self, Icon},
-    program::{Event, Header, Program, System},
+    program::{Activity, Event, Header, Needs, Program, System},
     text, theme,
     widgets::{self, Kind, Phase, Press, TABS, TOUCH, Touch},
 };
@@ -36,14 +39,25 @@ const FOOT: f32 = TOUCH + 32.0;
 /// Un bouton tenu répète après ce délai, puis à ce rythme.
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
 const REPEAT_EVERY: Duration = Duration::from_millis(80);
-/// Le téléphone vibre à ce rythme quand le minuteur est terminé, pendant une minute.
+/// Le téléphone vibre à ce rythme quand le minuteur est terminé, pendant cinq minutes.
 const RING_EVERY: Duration = Duration::from_secs(1);
-const RINGS: u32 = 60;
+const RINGS: u32 = 300;
+/// Fichier qui garde l'onglet, le minuteur et le chronomètre.
+const FILE: &str = "etat";
 /// Tours affichés : les derniers.
 const LAPS: usize = 7;
 
 fn main() -> ExitCode {
-    appli::run(App::default())
+    let mut app = App {
+        file: PathBuf::from(FILE),
+        ..App::default()
+    };
+    match fs::read_to_string(&app.file) {
+        Ok(text) => app.restore(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("{FILE} : {e}"),
+    }
+    appli::run(app)
 }
 
 /// Ce qu'un bouton fait.
@@ -108,9 +122,35 @@ struct App {
     /// Prochaine vibration, et nombre restant.
     ring: Option<(Instant, u32)>,
     shown: Shown,
+    /// Où garder ce qui est en cours. Nulle part si le chemin est vide.
+    file: PathBuf,
 }
 
 impl App {
+    fn to_text(&self) -> String {
+        let (timer, watch) = (self.timer.to_text(), self.watch.to_text());
+        format!("{}\n{timer}\n{watch}\n", self.tab)
+    }
+
+    /// Reprend là où l'appli s'était arrêtée. Une ligne abîmée est ignorée.
+    fn restore(&mut self, text: &str) {
+        let mut lines = text.lines();
+        let mut next = || lines.next().unwrap_or_default();
+        let tab = next().parse().ok().filter(|tab| *tab < NAMES.len());
+        self.tab = tab.unwrap_or(0);
+        self.timer = Timer::parse(next()).unwrap_or_default();
+        self.watch = Stopwatch::parse(next()).unwrap_or_default();
+    }
+
+    fn save(&self) {
+        if self.file.as_os_str().is_empty() {
+            return;
+        }
+        if let Err(e) = file::replace(&self.file, self.to_text().as_bytes()) {
+            eprintln!("{FILE} : {e}");
+        }
+    }
+
     fn buttons(&self) -> Vec<Action> {
         match (self.tab, self.timer.state()) {
             (_, State::Done) => vec![Action::StopRinging],
@@ -150,6 +190,10 @@ impl App {
             Action::StopWatch => self.watch.stop(),
             Action::Lap => self.watch.lap(),
             Action::Reset => self.watch = Stopwatch::default(),
+        }
+        // Les deux boutons qui se répètent seront enregistrés avec la suite.
+        if !matches!(action, Action::Less | Action::More) {
+            self.save();
         }
     }
 
@@ -280,6 +324,36 @@ impl Program for App {
         }
     }
 
+    fn activity(&self) -> Option<Activity> {
+        if self.timer.state() != State::Idle {
+            return Some(Activity {
+                name: "Minuteur".to_owned(),
+                detail: match self.timer.state() {
+                    State::Done => "Terminé".to_owned(),
+                    State::Paused => "En pause".to_owned(),
+                    _ => self.timer.words(),
+                },
+                loss: "Le minuteur sera arrêté.".to_owned(),
+            });
+        }
+        self.watch.is_running().then(|| Activity {
+            name: "Chrono".to_owned(),
+            detail: "En marche".to_owned(),
+            loss: "Le chrono sera arrêté.".to_owned(),
+        })
+    }
+
+    fn needs(&self) -> Needs {
+        let state = self.timer.state();
+        Needs {
+            awake: state == State::Done
+                || (self.tab == 1 && state == State::Running)
+                || (self.tab == 2 && self.watch.is_running()),
+            alarm: state == State::Done,
+            ..Needs::default()
+        }
+    }
+
     fn event(&mut self, event: Event, _system: &mut System) {
         match event {
             Event::Show => self.visible = true,
@@ -289,6 +363,12 @@ impl Program for App {
                 self.tab_press = Press::default();
                 self.repeat = None;
                 self.sliding = None;
+                self.save();
+            }
+            Event::Close => {
+                self.timer.cancel();
+                self.watch = Stopwatch::default();
+                self.save();
             }
             Event::Back | Event::Action => {}
         }
@@ -306,7 +386,9 @@ impl Program for App {
         };
         let repeat = self.repeat.map(|(_, when)| when);
         let ring = self.ring.map(|(when, _)| when);
-        [shown, repeat, ring, self.timer.end()]
+        // Les mots de l'écran verrouillé suivent, même si l'appli est cachée.
+        let words = self.timer.next_words();
+        [shown, repeat, ring, words, self.timer.end()]
             .into_iter()
             .flatten()
             .min()
@@ -323,6 +405,7 @@ impl Program for App {
         if self.timer.finish() {
             self.press = Press::default();
             self.ring = Some((now, RINGS));
+            self.save();
             system.come_forward();
         }
         if let Some((when, left)) = self.ring
@@ -331,10 +414,6 @@ impl Program for App {
             system.vibrate(500);
             self.ring = (left > 1).then(|| (now + RING_EVERY, left - 1));
         }
-    }
-
-    fn is_busy(&self) -> bool {
-        self.timer.state() != State::Idle || self.watch.is_running()
     }
 
     fn draw(&mut self, canvas: &mut Canvas, full: bool) {
@@ -604,9 +683,9 @@ mod tests {
         capture(&mut app, &mut canvas, "glisse");
         press(&mut app, &mut canvas, Action::Preset(2));
         assert_eq!(app.sliding, None);
-        assert!(!app.is_busy());
+        assert!(app.activity().is_none());
         press(&mut app, &mut canvas, Action::Start);
-        assert!(app.is_busy());
+        assert!(app.activity().is_some());
         app.timer.skip(Duration::from_secs(7 * 60 + 23));
         capture(&mut app, &mut canvas, "minuteur");
         press(&mut app, &mut canvas, Action::Pause);
@@ -616,7 +695,7 @@ mod tests {
         assert!(app.ring.is_some());
         capture(&mut app, &mut canvas, "termine");
         press(&mut app, &mut canvas, Action::StopRinging);
-        assert!(!app.is_busy());
+        assert!(app.activity().is_none());
         app.draw(&mut canvas, false);
         tab(&mut app, 2);
         press(&mut app, &mut canvas, Action::StartWatch);

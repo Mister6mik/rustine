@@ -5,7 +5,13 @@
 
 use std::{os::fd::BorrowedFd, time::Instant};
 
-use appli::{canvas::Canvas, icons::Icon, protocol::Header, theme::Look, widgets::Touch};
+use appli::{
+    canvas::Canvas,
+    icons::Icon,
+    protocol::{Activity, Header, Needs},
+    theme::Look,
+    widgets::Touch,
+};
 
 use crate::{packages::Package, phone::Phone};
 
@@ -23,12 +29,21 @@ pub const TOP: f32 = BAR + 56.0;
 /// Ce qu'une appli demande à l'interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
+    /// Dire que l'appli s'est arrêtée sans qu'on le lui demande. Vrai si elle travaillait.
+    Crashed(bool),
     /// Vibrer, en millisecondes.
     Vibrate(u16),
     /// Passer au premier plan et rallumer l'écran.
     Forward,
     /// Revenir à l'accueil, si l'appli est affichée.
     Home,
+}
+
+/// Un écran des réglages, ouvert depuis un autre endroit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Wifi,
+    Display,
 }
 
 /// Une appli de l'écran d'accueil.
@@ -45,9 +60,35 @@ pub trait App {
         Header::new(self.name())
     }
 
-    /// Vrai si l'appli travaille même cachée : sa tuile porte alors une pastille.
+    /// Vrai si l'appli est ouverte même cachée : sa tuile porte alors une pastille.
     fn is_running(&self) -> bool {
-        false
+        self.activity().is_some()
+    }
+
+    /// Ce qu'elle fait en ce moment, même cachée.
+    fn activity(&self) -> Option<Activity> {
+        None
+    }
+
+    /// Ce qu'elle demande à l'écran quand elle est affichée.
+    fn needs(&self) -> Needs {
+        Needs::default()
+    }
+
+    /// Ce qu'elle a enregistré, en une phrase. Peut être vide.
+    fn kept(&self) -> String {
+        String::new()
+    }
+
+    /// Arrête l'appli, et oublie ce qu'elle faisait.
+    fn quit(&mut self) {}
+
+    /// Relance sans l'afficher une appli qui s'est arrêtée en plein travail.
+    fn relaunch(&mut self) {}
+
+    /// Va à cet écran, si l'appli l'a. Elle vient d'être ouverte.
+    fn go_to(&mut self, place: Place) {
+        let _ = place;
     }
 
     /// Les couleurs ou la taille du texte ont changé. `height` est celle de l'écran. Un

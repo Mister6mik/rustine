@@ -54,13 +54,17 @@ pub struct Phone {
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
-    /// Luminosité à rétablir après un signal lumineux.
-    flashing: Option<u8>,
+    /// Luminosité à rétablir après un signal lumineux, ou après l'assombrissement qui
+    /// annonce la veille.
+    usual: Option<u8>,
+    dimmed: bool,
     /// État du Wi-Fi. `None` si son service ne tourne pas.
     pub wifi: Option<wifi::State>,
     preferences: Preferences,
     /// Le fichier des réglages est lu, ou n'a plus à l'être.
     loaded: bool,
+    /// Les réglages sont gardés d'un démarrage à l'autre.
+    lasting: bool,
 }
 
 impl Phone {
@@ -82,6 +86,7 @@ impl Phone {
         // `/data` est montée un peu après le lancement de l'interface.
         if !self.loaded && data_is_mounted() {
             self.loaded = true;
+            self.lasting = true;
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
             }
@@ -117,6 +122,11 @@ impl Phone {
         }
     }
 
+    /// Vrai au tout premier démarrage. Sans endroit où le noter, on n'en parle pas.
+    pub fn is_new(&self) -> bool {
+        self.lasting && !self.preferences.welcomed
+    }
+
     /// Couleurs et taille du texte du moment.
     pub fn look(&self) -> Look {
         self.preferences.look(self.status.clock.is_day())
@@ -132,17 +142,29 @@ impl Phone {
     /// Sans vibration, un signal se voit : l'écran passe à sa pleine luminosité, jusqu'au
     /// prochain geste.
     pub fn flash(&mut self) {
-        if !self.preferences.vibration && self.flashing.is_none() && !self.is_asleep() {
-            self.flashing = Some(self.brightness());
+        if !self.preferences.vibration && !self.is_asleep() {
+            self.usual = Some(self.brightness());
+            self.dimmed = false;
             self.write(u8::MAX);
         }
     }
 
-    /// Le signal est vu.
-    pub fn stop_flash(&mut self) {
-        if let Some(level) = self.flashing.take() {
+    /// Assombrit l'écran : la veille approche.
+    pub fn dim(&mut self) {
+        if !self.dimmed && !self.is_asleep() {
+            let level = self.brightness();
+            self.usual = Some(level);
+            self.dimmed = true;
+            self.write((level / 4).max(4));
+        }
+    }
+
+    /// Rend à l'écran sa luminosité habituelle. Renvoie vrai s'il était assombri.
+    pub fn stop_signal(&mut self) -> bool {
+        if let Some(level) = self.usual.take() {
             self.write(level);
         }
+        std::mem::take(&mut self.dimmed)
     }
 
     pub fn is_asleep(&self) -> bool {
@@ -150,7 +172,7 @@ impl Phone {
     }
 
     pub fn brightness(&self) -> u8 {
-        self.asleep.unwrap_or_else(|| {
+        self.asleep.or(self.usual).unwrap_or_else(|| {
             self.backlights
                 .iter()
                 .find_map(|path| fs::read_to_string(path).ok()?.trim().parse().ok())
@@ -160,13 +182,14 @@ impl Phone {
 
     pub fn set_brightness(&mut self, level: u8) {
         if !self.is_asleep() {
+            self.stop_signal();
             self.write(level.max(BRIGHTNESS_MIN));
         }
     }
 
     /// Un cran de plus ou de moins, pour les boutons de volume.
     pub fn step_brightness(&mut self, up: bool) {
-        self.stop_flash();
+        self.stop_signal();
         let level = self.brightness();
         self.set_brightness(if up {
             level.saturating_add(BRIGHTNESS_STEP)
@@ -177,7 +200,7 @@ impl Phone {
     }
 
     pub fn sleep(&mut self) {
-        self.stop_flash();
+        self.stop_signal();
         if !self.is_asleep() {
             self.asleep = Some(self.brightness().max(BRIGHTNESS_MIN));
             self.write(0);
@@ -270,6 +293,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&path)?, "255");
         phone.sleep();
         phone.wake();
+        assert_eq!(fs::read_to_string(&path)?, "100");
+        phone.dim();
+        phone.dim();
+        assert_eq!(fs::read_to_string(&path)?, "25");
+        assert_eq!(phone.brightness(), 100);
+        assert!(phone.stop_signal() && !phone.stop_signal());
         assert_eq!(fs::read_to_string(&path)?, "100");
         fs::remove_file(path)
     }
