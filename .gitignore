@@ -1,3 +1,6 @@
 target/
 qemu/out/
 __pycache__/
+# Sauvegardes et images du téléphone : jamais dans le dépôt.
+*.bin
+*.img
