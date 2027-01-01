@@ -1,7 +1,7 @@
 //! Éléments communs aux écrans : toucher, boutons et jauges.
 
 use crate::{
-    canvas::{Canvas, Point, Rect, at},
+    canvas::{Canvas, Point, Rect, WIDTH, at},
     icons::{self, Icon},
     text,
     theme::{self, Rgb},
@@ -10,18 +10,25 @@ use crate::{
 /// Hauteur d'un bouton, et de toute zone à toucher.
 pub const TOUCH: f32 = 48.0;
 
+/// Étape d'un toucher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Le doigt se pose.
     Down,
+    /// Il bouge.
     Move,
+    /// Il se lève.
     Up,
 }
 
 /// Un doigt sur l'écran. Au lever, `at` est sa dernière position.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Touch {
+    /// Numéro du doigt.
     pub finger: usize,
+    /// Ce qu'il fait.
     pub phase: Phase,
+    /// Sa position.
     pub at: Point,
 }
 
@@ -34,6 +41,7 @@ pub struct Press {
 
 impl Press {
     /// Élément à montrer pressé.
+    #[must_use]
     pub fn current(&self) -> Option<usize> {
         self.held
             .filter(|_| self.inside)
@@ -67,7 +75,10 @@ impl Press {
 pub enum Kind {
     /// Action principale : une seule par écran.
     Main,
+    /// Action courante.
     Secondary,
+    /// Action qui perd quelque chose.
+    Danger,
 }
 
 /// Bouton avec une icône facultative devant son libellé.
@@ -83,6 +94,7 @@ pub fn button(
         (true, _) => (theme::TEXT, theme::TEXT, theme::BACKGROUND),
         (false, Kind::Main) => (theme::PATCH, theme::PATCH, theme::ON_PATCH),
         (false, Kind::Secondary) => (theme::OUTLINE, theme::BACKGROUND, theme::TEXT),
+        (false, Kind::Danger) => (theme::DANGER, theme::BACKGROUND, theme::DANGER),
     };
     canvas.rounded(rect, theme::RADIUS, border);
     if paper != border {
@@ -95,8 +107,52 @@ pub fn button(
     let width = 28.0 + canvas.measure(text::LABEL, label);
     let center = rect.center();
     let left = center.x - width / 2.0;
-    icons::draw(canvas, icon, at(left, center.y - 10.0), 20.0, ink);
+    icons::draw(canvas, &icon, at(left, center.y - 10.0), 20.0, ink);
     canvas.text(at(left + 28.0, center.y - 12.0), text::LABEL, ink, label);
+}
+
+/// Places de deux boutons côte à côte.
+#[must_use]
+pub fn pair(top: f32) -> [Rect; 2] {
+    let width = (WIDTH - 2.0 * theme::MARGIN - 12.0) / 2.0;
+    [theme::MARGIN, theme::MARGIN + width + 12.0].map(|x| Rect::new(x, top, width, TOUCH))
+}
+
+/// Hauteur des onglets.
+pub const TABS: f32 = 64.0;
+
+/// Places de `count` onglets, en bas de l'écran.
+#[must_use]
+pub fn tab_places(count: u8, height: f32) -> Vec<Rect> {
+    let width = (WIDTH - 2.0 * theme::MARGIN) / f32::from(count.max(1));
+    (0..count)
+        .map(|index| {
+            let x = theme::MARGIN + width * f32::from(index);
+            Rect::new(x, height - TABS, width, TABS)
+        })
+        .collect()
+}
+
+/// Onglets, en bas de l'écran. Une pastille marque celui qui est choisi.
+pub fn tabs(canvas: &mut Canvas, places: &[Rect], names: &[&str], chosen: usize) {
+    let top = canvas.height() - TABS;
+    canvas.fill(Rect::new(0.0, top, WIDTH, TABS), theme::BACKGROUND);
+    canvas.fill(Rect::new(0.0, top, WIDTH, 1.0), theme::LINE);
+    for (index, (place, name)) in places.iter().zip(names).enumerate() {
+        if index != chosen {
+            canvas.centered(*place, text::LABEL, theme::TEXT_SOFT, name);
+            continue;
+        }
+        let center = place.center();
+        let left = center.x - f32::midpoint(18.0, canvas.measure(text::LABEL, name));
+        canvas.disc(at(left + 5.0, center.y), 5.0, theme::PATCH);
+        canvas.text(
+            at(left + 18.0, center.y - 12.0),
+            text::LABEL,
+            theme::TEXT,
+            name,
+        );
+    }
 }
 
 /// Hauteur occupée par une jauge.
@@ -130,6 +186,7 @@ fn gauge_position(percent: u8) -> f32 {
 }
 
 /// Valeur de 0 à 1 désignée par un doigt sur une jauge.
+#[must_use]
 pub fn gauge_value(x: f32) -> f32 {
     ((x - GAUGE_START) / GAUGE_LENGTH).clamp(0.0, 1.0)
 }

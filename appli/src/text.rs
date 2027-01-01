@@ -7,16 +7,22 @@ use fontdue::{Font, FontSettings};
 /// Une des quatre polices embarquées.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
+    /// Texte courant.
     Regular,
+    /// Libellés.
     SemiBold,
+    /// Titres.
     ExtraBold,
+    /// Chasse fixe.
     Mono,
 }
 
 /// Un style du design system. Tailles en unités logiques.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
+    /// Police.
     pub face: Face,
+    /// Hauteur des lettres.
     pub size: f32,
     /// Hauteur de ligne.
     pub line: f32,
@@ -38,10 +44,15 @@ pub const HOUR: Style = Style {
     spacing: -0.03,
     ..style(Face::ExtraBold, 88.0, 80.0)
 };
+/// Titre d'un écran.
 pub const TITLE: Style = style(Face::ExtraBold, 28.0, 32.0);
+/// Nom d'un bouton ou d'une ligne.
 pub const LABEL: Style = style(Face::SemiBold, 18.0, 24.0);
+/// Texte à lire ou à écrire.
 pub const BODY: Style = style(Face::Regular, 16.0, 24.0);
+/// Précision, sous un libellé.
 pub const DETAIL: Style = style(Face::Regular, 14.0, 20.0);
+/// Texte du terminal.
 pub const TERMINAL: Style = style(Face::Mono, 14.0, 20.0);
 /// Lettres du clavier.
 pub const KEY: Style = style(Face::Mono, 18.0, 24.0);
@@ -50,10 +61,13 @@ pub const KEY_NAME: Style = style(Face::SemiBold, 14.0, 20.0);
 
 /// Une lettre prête à dessiner. Mesures en pixels.
 pub struct Glyph {
+    /// Distance jusqu'à la lettre suivante.
     pub advance: f32,
+    /// Décalage de l'image vers la droite.
     pub left: f32,
     /// Distance entre la ligne de base et le haut de l'image.
     pub top: f32,
+    /// Largeur de l'image.
     pub width: usize,
     /// Opacité de chaque pixel, ligne par ligne.
     pub image: Vec<u8>,
@@ -71,6 +85,11 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// Lit les polices embarquées.
+    ///
+    /// # Errors
+    ///
+    /// Si l'une d'elles est illisible.
     pub fn load() -> Result<Self, &'static str> {
         let load = |data: &[u8]| Font::from_bytes(data, FontSettings::default());
         Ok(Self {
@@ -92,6 +111,7 @@ impl Fonts {
     }
 
     /// Distance entre le haut de la ligne et la ligne de base, en pixels.
+    #[must_use]
     pub fn baseline(&self, style: Style, scale: f32) -> f32 {
         let (ascent, descent) = self
             .font(style.face)

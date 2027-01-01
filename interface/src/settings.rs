@@ -1,14 +1,17 @@
 //! Réglages : batterie, place libre et luminosité.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use nix::sys::{statvfs::statvfs, utsname::uname};
 
 use crate::{
     app::{App, TOP},
+    packages::data_is_mounted,
+    phone::{Phone, Stop, battery_state},
+};
+use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     icons::{self, Icon},
-    phone::{Phone, Stop, battery_state},
     text,
     theme::{self, MARGIN},
     widgets::{self, GAUGE, Kind, Phase, Press, TOUCH, Touch},
@@ -160,11 +163,7 @@ fn megabytes(bytes: u64) -> String {
 
 /// Octets utilisés et total de `/data`, si une partition y est montée.
 fn storage() -> Option<(u64, u64)> {
-    let mounts = fs::read_to_string("/proc/mounts").ok()?;
-    let mounted = mounts
-        .lines()
-        .any(|line| line.split(' ').nth(1) == Some("/data"));
-    if !mounted {
+    if !data_is_mounted() {
         return None;
     }
     let info = statvfs(Path::new("/data")).ok()?;

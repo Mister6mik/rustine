@@ -2,10 +2,12 @@
 
 use crate::{
     app::{App, TOP},
-    canvas::{Canvas, Point, Rect, WIDTH, at},
-    icons::{self, Icon},
     input::FINGERS,
     phone::Phone,
+};
+use appli::{
+    canvas::{Canvas, Point, Rect, WIDTH, at},
+    icons::{self, Icon},
     text,
     theme::{self, MARGIN, Rgb},
     widgets::{self, Kind, Phase, Press, TOUCH, Touch},

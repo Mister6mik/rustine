@@ -24,11 +24,14 @@ pub const WIDTH: f32 = 360.0;
 /// Un point, en unités logiques.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
+    /// Vers la droite.
     pub x: f32,
+    /// Vers le bas.
     pub y: f32,
 }
 
 /// Raccourci pour écrire un point.
+#[must_use]
 pub const fn at(x: f32, y: f32) -> Point {
     Point { x, y }
 }
@@ -36,22 +39,31 @@ pub const fn at(x: f32, y: f32) -> Point {
 /// Un rectangle, en unités logiques.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
+    /// Bord gauche.
     pub x: f32,
+    /// Bord haut.
     pub y: f32,
+    /// Largeur.
     pub w: f32,
+    /// Hauteur.
     pub h: f32,
 }
 
 impl Rect {
+    /// Coin haut gauche, largeur et hauteur.
+    #[must_use]
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
 
+    /// Vrai si le point est dedans.
+    #[must_use]
     pub fn contains(self, point: Point) -> bool {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
     }
 
     /// Rétrécit de `margin` de chaque côté (agrandit si négatif).
+    #[must_use]
     pub fn inset(self, margin: f32) -> Self {
         Self::new(
             self.x + margin,
@@ -61,6 +73,8 @@ impl Rect {
         )
     }
 
+    /// Son centre.
+    #[must_use]
     pub fn center(self) -> Point {
         at(self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
@@ -81,6 +95,11 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    /// Toile de cette taille, en pixels.
+    ///
+    /// # Errors
+    ///
+    /// Si une police est illisible.
     pub fn new(width: usize, height: usize) -> Result<Self, &'static str> {
         Ok(Self {
             width,
@@ -93,7 +112,14 @@ impl Canvas {
         })
     }
 
+    /// Largeur et hauteur en pixels.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// Hauteur de l'écran en unités logiques.
+    #[must_use]
     pub fn height(&self) -> f32 {
         self.height as f32 / self.scale
     }
@@ -107,6 +133,30 @@ impl Canvas {
             .skip(rows.start)
             .take(rows.len());
         (rows, lines)
+    }
+
+    /// Comme [`Self::take_changes`], avec toutes les lignes d'un seul tenant.
+    pub fn take_pixels(&mut self) -> (Range<usize>, &[Rgb]) {
+        let rows = std::mem::take(&mut self.dirty);
+        let span = rows.start * self.width..rows.end * self.width;
+        (rows, self.pixels.get(span).unwrap_or_default())
+    }
+
+    /// Copie des lignes entières de pixels, à partir de `top` en unités logiques.
+    /// Seules les lignes `rows` de l'image sont copiées.
+    pub fn paste(&mut self, top: f32, image: &[Rgb], rows: Range<usize>) {
+        let first = (top * self.scale).round() as usize;
+        let lines = image.chunks_exact(self.width).enumerate();
+        let changed = first + rows.start..first + rows.end;
+        for (row, line) in lines.skip(rows.start).take(rows.len()) {
+            let row = first + row;
+            if self.clip.contains(&row)
+                && let Some(span) = self.span(row, 0..self.width)
+            {
+                span.copy_from_slice(line);
+            }
+        }
+        self.touch(&changed);
     }
 
     /// Dessine en ne touchant qu'à la bande horizontale `top..bottom`.
@@ -200,6 +250,43 @@ impl Canvas {
         pen / self.scale - origin.x
     }
 
+    /// Nombre dont les chiffres ont tous la même largeur : il ne bouge pas en changeant.
+    pub fn figures(&mut self, origin: Point, style: Style, color: Rgb, text: &str) {
+        let digit = self.digit(style);
+        let mut x = origin.x;
+        for c in text.chars() {
+            let mut buffer = [0; 4];
+            let letter = c.encode_utf8(&mut buffer);
+            let width = self.measure(style, letter);
+            let cell = if c.is_ascii_digit() { digit } else { width };
+            self.text(at(x + (cell - width) / 2.0, origin.y), style, color, letter);
+            x += cell;
+        }
+    }
+
+    /// Largeur de [`Self::figures`].
+    pub fn measure_figures(&mut self, style: Style, text: &str) -> f32 {
+        let digit = self.digit(style);
+        let mut buffer = [0; 4];
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_digit() {
+                    digit
+                } else {
+                    self.measure(style, c.encode_utf8(&mut buffer))
+                }
+            })
+            .sum()
+    }
+
+    /// Largeur du chiffre le plus large.
+    fn digit(&mut self, style: Style) -> f32 {
+        ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+            .map(|digit| self.measure(style, digit))
+            .into_iter()
+            .fold(0.0, f32::max)
+    }
+
     /// Largeur d'un texte sans le dessiner.
     pub fn measure(&mut self, style: Style, text: &str) -> f32 {
         let px = style.size * self.scale;
@@ -291,14 +378,18 @@ impl Canvas {
         };
     }
 
-    #[cfg(test)]
+    /// Couleur d'un point, pour les tests.
+    #[must_use]
     pub fn pixel(&self, x: f32, y: f32) -> Option<Rgb> {
         let (x, y) = ((x * self.scale) as usize, (y * self.scale) as usize);
         self.pixels.get(y * self.width + x).copied()
     }
 
     /// Enregistre l'image au format PPM, pour la regarder sur un ordinateur.
-    #[cfg(test)]
+    ///
+    /// # Errors
+    ///
+    /// Si le fichier ne peut pas être écrit.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut data = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
         data.extend(self.pixels.iter().flatten());

@@ -1,12 +1,13 @@
-//! Ce que l'interface attend d'une appli.
+//! Ce que l'interface attend d'une appli, intégrée ou installée.
 //!
 //! L'interface dessine la barre d'état et l'en-tête : on peut ainsi toujours sortir.
-//! L'appli occupe le reste. Une future appli `.rustine`, qui tourne dans son propre
-//! programme, n'aura qu'à fournir ce trait.
+//! L'appli occupe le reste.
 
 use std::{os::fd::BorrowedFd, time::Instant};
 
-use crate::{canvas::Canvas, icons::Icon, phone::Phone, widgets::Touch};
+use appli::{canvas::Canvas, icons::Icon, protocol::Header, widgets::Touch};
+
+use crate::{packages::Package, phone::Phone};
 
 /// Encoche du Wiko : zone invisible, centrée en haut de l'écran.
 #[cfg(test)]
@@ -19,14 +20,32 @@ pub const BAR: f32 = NOTCH_HEIGHT.max(32.0);
 /// Haut de la zone d'une appli, sous la barre d'état et l'en-tête (56).
 pub const TOP: f32 = BAR + 56.0;
 
+/// Ce qu'une appli demande à l'interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Vibrer, en millisecondes.
+    Vibrate(u16),
+    /// Passer au premier plan et rallumer l'écran.
+    Forward,
+    /// Revenir à l'accueil, si l'appli est affichée.
+    Home,
+}
+
 /// Une appli de l'écran d'accueil.
 pub trait App {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     fn icon(&self) -> Icon;
 
+    /// Son paquet, si elle n'est pas intégrée à l'interface.
+    fn package(&self) -> Option<&Package> {
+        None
+    }
+
+    fn header(&self) -> Header {
+        Header::new(self.name())
+    }
+
     /// Vrai si l'appli travaille même cachée : sa tuile porte alors une pastille.
-    ///
-    /// Une appli affichée qui cesse de tourner ramène à l'accueil.
     fn is_running(&self) -> bool {
         false
     }
@@ -36,6 +55,20 @@ pub trait App {
 
     /// L'appli n'est plus affichée.
     fn close(&mut self) {}
+
+    /// L'écran s'éteint, ou une question couvre l'appli.
+    fn sleep(&mut self) {}
+
+    /// L'appli est de nouveau visible.
+    fn wake(&mut self) {}
+
+    /// Flèche retour. Renvoie `false` s'il faut revenir à l'accueil.
+    fn back(&mut self) -> bool {
+        false
+    }
+
+    /// Action de l'en-tête.
+    fn action(&mut self) {}
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone);
 
@@ -55,4 +88,9 @@ pub trait App {
     }
 
     fn read(&mut self) {}
+
+    /// Demandes faites depuis le dernier appel.
+    fn take_requests(&mut self) -> Vec<Request> {
+        Vec::new()
+    }
 }

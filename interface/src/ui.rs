@@ -1,23 +1,29 @@
 //! Assemble les écrans, et donne à chacun les touchers et les boutons qui le concernent.
 
 use std::{
-    path::Path,
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
+};
+
+use appli::{
+    canvas::{Canvas, Point, Rect, WIDTH, at},
+    dialog::Dialog,
+    icons,
+    protocol::{Header, Sign},
+    text,
+    theme::{self, MARGIN},
+    widgets::{Kind, Phase, Press, TOUCH, Touch},
 };
 
 use crate::{
-    app::{App, BAR, TOP},
-    canvas::{Canvas, Point, Rect, WIDTH, at},
-    dialog::{Answer, Dialog},
+    app::{App, BAR, Request, TOP},
     display::Display,
+    external::External,
     home::{Choice, Home},
-    icons,
     input::{Button, Event, FINGERS},
     log::log,
+    packages::{self, Package},
     phone::{self, Phone, Stop},
-    text,
-    theme::{self, MARGIN},
-    widgets::{Phase, Press, Touch},
 };
 
 /// Zone de la flèche retour, dans l'en-tête. Elle déborde vers les bords de l'écran.
@@ -31,11 +37,15 @@ const LOGO: Duration = Duration::from_millis(1500);
 /// Taille de la toile tant que l'écran n'est pas ouvert : celle du Wiko.
 const DEFAULT_SIZE: (usize, usize) = (720, 1560);
 
+/// Temps entre deux recherches d'applis ajoutées ou retirées.
+const REFRESH: Duration = Duration::from_secs(2);
+
 /// À qui appartient un doigt, décidé quand il se pose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Dialog,
-    Back,
+    /// La flèche ou l'action de l'en-tête.
+    Header,
     /// L'accueil, ou l'appli de ce numéro.
     Screen(Option<usize>),
 }
@@ -51,8 +61,16 @@ pub struct Ui {
     home: Home,
     /// Appli affichée, ou l'accueil.
     current: Option<usize>,
-    dialog: Option<Dialog>,
-    back: Press,
+    /// Question posée, et ce qui suit un accord.
+    dialog: Option<(Dialog, Stop)>,
+    /// Élément pressé dans l'en-tête : 0 pour la flèche, 1 pour l'action.
+    press: Press,
+    /// En-tête affiché, et place de son action.
+    header: Header,
+    action: Rect,
+    /// Applis installées lors de la dernière recherche, et prochaine recherche.
+    installed: Vec<(PathBuf, Option<SystemTime>)>,
+    refresh_at: Instant,
     fingers: [Option<(Target, Point)>; FINGERS],
     /// Début de l'appui sur Power, et vrai si l'appui long a déjà agi.
     power: Option<(Instant, bool)>,
@@ -76,7 +94,11 @@ impl Ui {
             home: Home::default(),
             current: None,
             dialog: None,
-            back: Press::default(),
+            press: Press::default(),
+            header: Header::default(),
+            action: Rect::default(),
+            installed: Vec::new(),
+            refresh_at: Instant::now(),
             fingers: [None; FINGERS],
             power: None,
             logo_until: None,
@@ -99,16 +121,108 @@ impl Ui {
         &self.apps
     }
 
-    /// Lit ce que les programmes des applis ont produit.
+    /// Ajoute les applis livrées avec Rustine, devant les autres.
+    pub fn add_system_apps(&mut self) {
+        let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
+        // L'ordre de la maquette, puis les autres.
+        let rank = |id: &str| {
+            ["horloge", "bloc-notes", "snake"]
+                .iter()
+                .position(|x| *x == id)
+        };
+        apps.sort_by_key(|app| {
+            let id = app.package().map(|package| package.id.as_str());
+            id.and_then(rank).unwrap_or(usize::MAX)
+        });
+        apps.append(&mut self.apps);
+        self.apps = apps;
+    }
+
+    fn externals(&self, packages: Vec<Package>) -> Vec<Box<dyn App>> {
+        let size = self.canvas.size();
+        let external = |package| Box::new(External::new(package, size)) as Box<dyn App>;
+        packages.into_iter().map(external).collect()
+    }
+
+    /// Installe les paquets posés dans `/data/applis`, et suit les ajouts et les retraits.
+    ///
+    /// Seulement sur l'accueil : le numéro de l'appli affichée ne doit pas changer.
+    fn refresh_apps(&mut self, folder: &Path) {
+        if self.current.is_some() || self.dialog.is_some() || self.refresh_at > Instant::now() {
+            return;
+        }
+        self.refresh_at = Instant::now() + REFRESH;
+        packages::install_waiting(folder);
+        let stamp = packages::stamp(folder);
+        if stamp == self.installed {
+            return;
+        }
+        self.installed = stamp;
+        let mut found = packages::list(folder);
+        // Une appli installée remplace celle du système qui a le même identifiant.
+        self.apps.retain(|app| {
+            app.package().is_none_or(|old| {
+                if let Some(index) = found.iter().position(|new| new == old) {
+                    found.remove(index);
+                    return true;
+                }
+                let replaced = found.iter().any(|new| new.id == old.id);
+                old.program.starts_with(packages::SYSTEM) && !replaced
+            })
+        });
+        let mut added = self.externals(found);
+        self.apps.append(&mut added);
+        // Une appli du système revient si son remplaçant est retiré.
+        let system = packages::list(Path::new(packages::SYSTEM));
+        let missing = system.into_iter().filter(|package| {
+            let mut packages = self.apps.iter().filter_map(|app| app.package());
+            !packages.any(|known| known.id == package.id)
+        });
+        let mut missing = self.externals(missing.collect());
+        self.apps.append(&mut missing);
+        self.fingers = [None; FINGERS];
+        self.home = Home::default();
+        self.redraw = true;
+    }
+
+    /// Lit ce que les programmes des applis ont produit, et fait ce qu'elles demandent.
     pub fn read_apps(&mut self) {
-        let is_running = |ui: &Self| ui.app().is_some_and(App::is_running);
-        let before = is_running(self);
         for app in &mut self.apps {
             app.read();
         }
-        // « exit » dans le terminal : il n'y a plus rien à montrer.
-        if before && !is_running(self) {
-            self.show_screen(None);
+        self.serve_requests();
+    }
+
+    fn serve_requests(&mut self) {
+        for index in 0..self.apps.len() {
+            let requests = self.apps.get_mut(index).map(|app| app.take_requests());
+            for request in requests.unwrap_or_default() {
+                match request {
+                    Request::Vibrate(time) => phone::vibrate(time),
+                    Request::Home if self.current == Some(index) => self.show_screen(None),
+                    Request::Home => {}
+                    Request::Forward => self.bring_forward(index),
+                }
+            }
+        }
+    }
+
+    fn bring_forward(&mut self, index: usize) {
+        if self.stopping || self.logo_until.is_some() {
+            return;
+        }
+        self.dialog = None;
+        if self.current == Some(index) {
+            if let Some(app) = self.apps.get_mut(index) {
+                app.wake();
+            }
+        } else {
+            self.show_screen(Some(index));
+        }
+        if self.phone.is_asleep() {
+            self.redraw = true;
+            self.draw();
+            self.phone.wake();
         }
     }
 
@@ -132,6 +246,8 @@ impl Ui {
         for app in &mut self.apps {
             app.tick();
         }
+        self.serve_requests();
+        self.refresh_apps(Path::new(packages::INSTALLED));
         if self.logo_until.is_some_and(|until| until <= Instant::now()) {
             self.logo_until = None;
             self.redraw = true;
@@ -194,8 +310,8 @@ impl Ui {
             (Some(at), None) => {
                 let target = if self.dialog.is_some() {
                     Target::Dialog
-                } else if self.current.is_some() && BACK.contains(at) {
-                    Target::Back
+                } else if self.current.is_some() && at.y < TOP {
+                    Target::Header
                 } else {
                     Target::Screen(self.current)
                 };
@@ -213,23 +329,35 @@ impl Ui {
     fn dispatch(&mut self, target: Target, touch: Touch) {
         match target {
             Target::Dialog => {
-                let answer = self.dialog.as_mut().and_then(|dialog| dialog.touch(touch));
+                let answer = self.dialog.as_mut().and_then(|(dialog, stop)| {
+                    let confirmed = dialog.touch(touch)?;
+                    Some((confirmed, *stop))
+                });
                 match answer {
-                    Some(Answer::Cancel) => {
+                    Some((true, stop)) => self.stop(stop),
+                    Some((false, _)) => {
                         self.dialog = None;
                         self.redraw = true;
+                        if let Some(app) = self.shown_app() {
+                            app.wake();
+                        }
                     }
-                    Some(Answer::Confirm(stop)) => self.stop(stop),
                     None => {}
                 }
             }
             _ if self.dialog.is_some() => {}
-            Target::Back => {
-                let pressed = self.back.current();
-                let chosen = self.back.handle(touch, &[BACK]).is_some();
-                self.top_changed |= pressed != self.back.current();
-                if chosen {
-                    self.show_screen(None);
+            Target::Header => {
+                let pressed = self.press.current();
+                let chosen = self.press.handle(touch, &[BACK, self.action]);
+                self.top_changed |= pressed != self.press.current();
+                match (chosen, self.shown_app()) {
+                    (Some(0), Some(app)) => {
+                        if !app.back() {
+                            self.show_screen(None);
+                        }
+                    }
+                    (Some(_), Some(app)) => app.action(),
+                    _ => {}
                 }
             }
             Target::Screen(screen) if screen == self.current => match screen {
@@ -251,8 +379,9 @@ impl Ui {
         }
     }
 
-    fn app(&self) -> Option<&dyn App> {
-        Some(self.apps.get(self.current?)?.as_ref())
+    /// L'appli affichée.
+    fn shown_app(&mut self) -> Option<&mut Box<dyn App>> {
+        self.apps.get_mut(self.current?)
     }
 
     fn show_screen(&mut self, screen: Option<usize>) {
@@ -260,7 +389,7 @@ impl Ui {
             app.close();
         }
         self.current = screen;
-        self.back = Press::default();
+        self.press = Press::default();
         if let Some(app) = screen.and_then(|index| self.apps.get_mut(index)) {
             app.open();
             log(&format!("ouvre {}", app.name()));
@@ -271,8 +400,23 @@ impl Ui {
     }
 
     fn ask(&mut self, stop: Stop) {
-        self.dialog = Some(Dialog::new(stop));
+        let closing = "Les programmes ouverts seront fermés.";
+        let (question, detail, verb) = match stop {
+            Stop::PowerOff => ("Éteindre le téléphone ?", closing, "Éteindre"),
+            Stop::Reboot => ("Redémarrer ?", closing, "Redémarrer"),
+            Stop::Fastboot => (
+                "Passer en fastboot ?",
+                "L'ordinateur pourra installer une version.",
+                "Passer",
+            ),
+        };
+        let dialog = Dialog::new(question, detail, ["Annuler", verb], Kind::Main);
+        self.dialog = Some((dialog, stop));
         self.redraw = true;
+        // L'appli enregistre son travail avant un arrêt possible.
+        if let Some(app) = self.shown_app() {
+            app.sleep();
+        }
     }
 
     fn stop(&mut self, stop: Stop) {
@@ -287,8 +431,16 @@ impl Ui {
             self.redraw = true;
             self.draw();
             self.phone.wake();
+            if self.dialog.is_none()
+                && let Some(app) = self.shown_app()
+            {
+                app.wake();
+            }
         } else {
             self.phone.sleep();
+            if let Some(app) = self.shown_app() {
+                app.sleep();
+            }
             self.fingers = [None; FINGERS];
         }
     }
@@ -316,32 +468,62 @@ impl Ui {
                     .draw(&mut self.canvas, &self.phone, &self.apps, full);
             }
         }
-        if full || std::mem::take(&mut self.top_changed) {
-            self.header();
+        let header = self.shown_app().map(|app| app.header());
+        if header.as_ref().is_some_and(|header| *header != self.header) {
+            self.header = header.unwrap_or_default();
+            self.top_changed = true;
+        }
+        if full || self.top_changed {
+            self.top_changed = false;
+            if self.current.is_some() {
+                self.draw_header();
+            }
             self.status_bar();
         }
-        if let Some(dialog) = &mut self.dialog {
+        if let Some((dialog, _)) = &mut self.dialog {
             dialog.draw(&mut self.canvas, full);
         }
         self.show();
     }
 
-    /// Flèche retour et nom de l'appli.
-    fn header(&mut self) {
-        let Some(name) = self.app().map(App::name) else {
-            return;
-        };
+    /// Flèche retour, nom et action de l'appli.
+    fn draw_header(&mut self) {
         let canvas = &mut self.canvas;
         canvas.fill(Rect::new(0.0, BAR, WIDTH, TOP - BAR), theme::BACKGROUND);
-        let ink = if self.back.current().is_some() {
-            let zone = Rect::new(4.0, BAR + 4.0, 48.0, 48.0);
-            canvas.rounded(zone, theme::RADIUS, theme::TEXT);
-            theme::BACKGROUND
-        } else {
-            theme::TEXT
+        let pressed = self.press.current();
+        let ink = |canvas: &mut Canvas, element: usize, zone: Rect, normal| {
+            if pressed == Some(element) {
+                canvas.rounded(zone, theme::RADIUS, theme::TEXT);
+                theme::BACKGROUND
+            } else {
+                normal
+            }
         };
-        icons::draw(canvas, icons::BACK, at(16.0, BAR + 16.0), 24.0, ink);
-        canvas.text(at(52.0, BAR + 12.0), text::TITLE, theme::TEXT, name);
+        let zone = Rect::new(4.0, BAR + 4.0, TOUCH, TOUCH);
+        let color = ink(canvas, 0, zone, theme::TEXT);
+        icons::draw(canvas, &icons::BACK, at(16.0, BAR + 16.0), 24.0, color);
+        let title = at(52.0, BAR + 12.0);
+        canvas.text(title, text::TITLE, theme::TEXT, &self.header.title);
+
+        self.action = Rect::default();
+        if let Some(action) = &self.header.action {
+            let width = canvas.measure(text::LABEL, &action.label);
+            let left = WIDTH - MARGIN - width - 24.0;
+            self.action = Rect::new(left - 12.0, BAR + 4.0, WIDTH - left + 8.0, TOUCH);
+            let normal = match action.sign {
+                Sign::Trash => theme::DANGER,
+                Sign::Pause => theme::TEXT,
+            };
+            let color = ink(canvas, 1, self.action, normal);
+            let icon = action.sign.icon();
+            icons::draw(canvas, &icon, at(left, BAR + 18.0), 20.0, color);
+            canvas.text(
+                at(left + 24.0, BAR + 16.0),
+                text::LABEL,
+                color,
+                &action.label,
+            );
+        }
     }
 
     /// L'heure à gauche (ou le nom du système sur l'accueil), l'état à droite.
@@ -365,7 +547,7 @@ impl Ui {
             right -= canvas.measure(text::DETAIL, &label);
             canvas.text(at(right, 6.0), text::DETAIL, color, &label);
             right -= 24.0;
-            icons::draw(canvas, icons::BATTERY, at(right, 6.0), 20.0, color);
+            icons::draw(canvas, &icons::BATTERY, at(right, 6.0), 20.0, color);
             right -= 28.0;
         } else {
             right -= 20.0;
@@ -373,9 +555,9 @@ impl Ui {
         // Deux icônes au plus : une batterie faible passe avant l'USB.
         let low = status.battery.as_ref().is_some_and(phone::is_low);
         if low {
-            icons::draw(canvas, icons::ALERT, at(right, 6.0), 20.0, theme::GLUE);
+            icons::draw(canvas, &icons::ALERT, at(right, 6.0), 20.0, theme::GLUE);
         } else if status.usb {
-            icons::draw(canvas, icons::USB, at(right, 6.0), 20.0, theme::VALVE);
+            icons::draw(canvas, &icons::USB, at(right, 6.0), 20.0, theme::VALVE);
         }
     }
 
@@ -444,7 +626,8 @@ mod tests {
     use commun::Reading;
 
     use super::*;
-    use crate::{drawing::Drawing, settings::Settings, terminal::Terminal, theme::Rgb};
+    use crate::{drawing::Drawing, settings::Settings, terminal::Terminal};
+    use appli::theme::Rgb;
 
     fn ui() -> Result<Ui, &'static str> {
         let mut phone = Phone::default();
@@ -455,7 +638,7 @@ mod tests {
             charging: true,
             microvolts: None,
         });
-        phone.status.clock = crate::clock::Clock::at(1_798_816_200);
+        phone.status.clock = appli::clock::Clock::at(1_798_816_200);
         let mut terminal = Terminal::shell();
         terminal.feed("/ # uname -m\r\narmv7l\r\n/ # ls\r\n\x1b[1;34mbin\x1b[m  init  \x1b[1;34mdata\x1b[m  \x1b[1;32mhello\x1b[m\r\n/ # echo \"d\u{e9}j\u{e0} 100 % {ok} ~ 0Oo1lI\"\r\n\x1b[7m inverse \x1b[m\r\n/ # ");
         let apps: Vec<Box<dyn App>> = vec![

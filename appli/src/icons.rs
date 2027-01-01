@@ -2,7 +2,10 @@
 //!
 //! Les tracés sont ceux des fichiers SVG du design system, lus par un petit analyseur.
 
-use std::f32::consts::{PI, TAU};
+use std::{
+    borrow::Cow,
+    f32::consts::{PI, TAU},
+};
 
 use crate::{
     canvas::{Canvas, Point, at},
@@ -10,28 +13,34 @@ use crate::{
 };
 
 /// Une icône.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Icon {
     /// Attribut `d` d'un `<path>` SVG, limité à `M L H V A Z`.
-    path: &'static str,
+    path: Cow<'static, str>,
     /// Pastille : centre et rayon.
     dot: Option<(f32, f32, f32)>,
 }
 
 const fn icon(path: &'static str, x: f32, y: f32, radius: f32) -> Icon {
     Icon {
-        path,
+        path: Cow::Borrowed(path),
         dot: Some((x, y, radius)),
     }
 }
 
 /// Signe de navigation : sans pastille.
 const fn sign(path: &'static str) -> Icon {
-    Icon { path, dot: None }
+    Icon {
+        path: Cow::Borrowed(path),
+        dot: None,
+    }
 }
 
+/// Appli Terminal.
 pub const TERMINAL: Icon = icon("M5 6l6 6-6 6", 17.0, 18.0, 2.5);
+/// Appli Journal.
 pub const JOURNAL: Icon = icon("M4 6h16M4 12h16M4 18h8", 17.5, 18.0, 2.5);
+/// Appli Réglages.
 pub const SETTINGS: Icon = icon("M4 7h7M19 7h1M4 17h16", 15.0, 7.0, 3.0);
 /// Absente du design system, dessinée selon ses règles.
 pub const DRAWING: Icon = icon(
@@ -40,28 +49,81 @@ pub const DRAWING: Icon = icon(
     7.0,
     2.5,
 );
+/// Batterie.
 pub const BATTERY: Icon = icon(
     "M4 7h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM21.5 11v2",
     8.0,
     12.0,
     2.5,
 );
+/// Port USB.
 pub const USB: Icon = icon("M12 19V4M12 15l5-3V8M12 12L7 9V6", 12.0, 20.0, 2.5);
+/// Attention.
 pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
+/// Éteindre.
 pub const POWER_OFF: Icon = icon("M7 6.5a8 8 0 1 0 10 0", 12.0, 5.0, 2.5);
+/// Redémarrer.
 pub const REBOOT: Icon = icon("M19 12a7 7 0 1 1-2.2-5.1M17 3v4h-4", 12.0, 12.0, 2.5);
+/// Flèche retour.
 pub const BACK: Icon = sign("M15 5l-7 7 7 7");
+/// Effacer la lettre précédente.
 pub const ERASE: Icon = sign("M9 6h11v12H9l-6-6ZM12 10l4 4M16 10l-4 4");
+/// Flèche vers la gauche.
 pub const LEFT: Icon = sign("M19 12H5M11 6l-6 6 6 6");
+/// Flèche vers la droite.
 pub const RIGHT: Icon = sign("M5 12h14M13 6l6 6-6 6");
+/// Flèche vers le haut.
 pub const UP: Icon = sign("M12 19V5M6 11l6-6 6 6");
+/// Flèche vers le bas.
 pub const DOWN: Icon = sign("M12 5v14M6 13l6 6 6-6");
 
+/// Ajouter.
+pub const ADD: Icon = sign("M12 5v14M5 12h14");
+/// Supprimer.
+pub const TRASH: Icon = sign("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13");
+/// Mettre en pause.
+pub const PAUSE: Icon = sign("M9 6v12M15 6v12");
+/// Démarrer ou reprendre.
+pub const PLAY: Icon = sign("M8 5l11 7-11 7Z");
+
+impl Icon {
+    /// Lit l'icône d'une appli : un fichier SVG avec un `<path>` et au plus un `<circle>`.
+    ///
+    /// Les couleurs sont ignorées. `None` si le tracé manque ou sort de la grille de 24.
+    #[must_use]
+    pub fn from_svg(svg: &str) -> Option<Self> {
+        let attribute = |element: &str, name: &str| {
+            let (_, after) = svg.split_once(&format!("<{element} "))?;
+            let (inside, _) = after.split_once('>')?;
+            // L'espace évite de confondre « r » et « stroke-width ».
+            let inside = format!(" {inside}");
+            let (_, value) = inside.split_once(&format!(" {name}=\""))?;
+            Some(value.split_once('"')?.0.to_owned())
+        };
+        let number = |name| attribute("circle", name)?.parse::<f32>().ok();
+        let icon = Self {
+            path: attribute("path", "d")?.into(),
+            dot: number("cx")
+                .zip(number("cy"))
+                .zip(number("r"))
+                .map(|((x, y), radius)| (x, y, radius)),
+        };
+        let lines = parse(&icon.path);
+        let inside = |value: f32| (0.0..=24.0).contains(&value);
+        let valid = !lines.is_empty()
+            && lines.iter().flatten().all(|p| inside(p.x) && inside(p.y))
+            && icon
+                .dot
+                .is_none_or(|(x, y, r)| inside(x) && inside(y) && (0.0..=12.0).contains(&r));
+        valid.then_some(icon)
+    }
+}
+
 /// Dessine une icône de `side` unités de côté.
-pub fn draw(canvas: &mut Canvas, icon: Icon, corner: Point, side: f32, color: Rgb) {
+pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Rgb) {
     let unit = side / 24.0;
     let place = |p: Point| at(corner.x + p.x * unit, corner.y + p.y * unit);
-    for line in parse(icon.path) {
+    for line in parse(&icon.path) {
         let line: Vec<_> = line.into_iter().map(place).collect();
         canvas.stroke(&line, 2.0 * unit, color);
     }
@@ -199,9 +261,9 @@ mod tests {
     fn every_icon_stays_in_its_grid() {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
-            ERASE, LEFT, RIGHT, UP, DOWN,
+            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY,
         ] {
-            let lines = parse(icon.path);
+            let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();
             assert_eq!(lines.len(), moves, "{}", icon.path);
             for p in lines.iter().flatten() {
@@ -237,6 +299,24 @@ mod tests {
         let long = arc(at(7.0, 6.5), at(17.0, 6.5), 8.0, true, false);
         assert!(long.iter().any(|p| p.y > 20.0), "{long:?}");
         assert!(long.last().is_some_and(|p| close(*p, at(17.0, 6.5))));
+    }
+
+    #[test]
+    fn reads_the_icon_of_an_app() {
+        let svg = r#"<svg stroke-width="2"><path fill="none" d="M4 6h16"/><circle r="2.5" cx="17" cy="18"/></svg>"#;
+        assert_eq!(Icon::from_svg(svg), Some(icon("M4 6h16", 17.0, 18.0, 2.5)));
+        assert_eq!(
+            Icon::from_svg(r#"<path d="M4 6h16"/>"#),
+            Some(sign("M4 6h16"))
+        );
+        for bad in [
+            "",
+            "<path d=\"M4",
+            "<path d=\"Q\"/>",
+            "<path d=\"M0 0h99\"/>",
+        ] {
+            assert_eq!(Icon::from_svg(bad), None, "{bad}");
+        }
     }
 
     #[test]

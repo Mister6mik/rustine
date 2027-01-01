@@ -3,14 +3,16 @@
 use std::{os::fd::BorrowedFd, time::Instant};
 
 use crate::{
-    app::{App, TOP},
-    canvas::{Canvas, Rect, WIDTH, at},
+    app::{App, Request, TOP},
     grid::{Cell, Grid},
-    icons::{self, Icon},
-    keyboard::{self, Keyboard},
     log::log,
     phone::Phone,
     process::Process,
+};
+use appli::{
+    canvas::{Canvas, Rect, WIDTH, at},
+    icons::{self, Icon},
+    keyboard::{self, Keyboard},
     text,
     theme::{self, MARGIN},
     widgets::{Phase, Touch},
@@ -58,6 +60,8 @@ pub struct Terminal {
     shown: Shown,
     /// Haut du clavier, connu au premier dessin.
     keyboard_top: f32,
+    /// Le programme s'est arrêté : il n'y a plus rien à montrer.
+    ended: bool,
 }
 
 impl Terminal {
@@ -93,6 +97,7 @@ impl Terminal {
             drag: None,
             shown: Shown::default(),
             keyboard_top: f32::MAX,
+            ended: false,
         }
     }
 
@@ -127,12 +132,12 @@ impl Terminal {
 }
 
 impl App for Terminal {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         self.name
     }
 
     fn icon(&self) -> Icon {
-        self.icon
+        self.icon.clone()
     }
 
     fn is_running(&self) -> bool {
@@ -222,6 +227,11 @@ impl App for Terminal {
         }
     }
 
+    fn take_requests(&mut self) -> Vec<Request> {
+        let ended = std::mem::take(&mut self.ended);
+        ended.then_some(Request::Home).into_iter().collect()
+    }
+
     fn descriptor(&self) -> Option<BorrowedFd<'_>> {
         self.process.as_ref().map(Process::descriptor)
     }
@@ -242,6 +252,7 @@ impl App for Terminal {
                 // Le programme est terminé : le noyau répond alors par une erreur.
                 Err(_) => {
                     self.process = None;
+                    self.ended = true;
                     return;
                 }
             }

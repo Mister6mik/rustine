@@ -6,25 +6,19 @@
 //! L'init lance ce programme et le relance s'il s'arrête.
 
 mod app;
-mod canvas;
-mod clock;
-mod dialog;
 mod display;
 mod drawing;
+mod external;
 mod grid;
 mod home;
-mod icons;
 mod input;
-mod keyboard;
 mod log;
+mod packages;
 mod phone;
 mod process;
 mod settings;
 mod terminal;
-mod text;
-mod theme;
 mod ui;
-mod widgets;
 
 use std::{env, process::ExitCode, thread, time::Duration};
 
@@ -52,7 +46,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     match Ui::new(apps(), Phone::new()) {
-        Ok(ui) => run(ui),
+        Ok(mut ui) => {
+            ui.add_system_apps();
+            run(ui)
+        }
         Err(e) => {
             log(&format!("police illisible : {e}"));
             ExitCode::FAILURE
@@ -60,7 +57,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Les applis, dans l'ordre de l'accueil.
+/// Les applis intégrées, dans l'ordre de l'accueil.
 fn apps() -> Vec<Box<dyn App>> {
     vec![
         Box::new(Drawing::default()),

@@ -9,16 +9,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "appli"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "nix",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "autocfg"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
 name = "bitflags"
 version = "2.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2d47281998f4d2ec3a63acf067df95af90e24463102b0e318f2bc3a979722cf"
+
+[[package]]
+name = "bloc-notes"
+version = "0.1.0"
+dependencies = [
+ "appli",
+]
 
 [[package]]
 name = "cfg-if"
@@ -79,6 +100,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horloge"
+version = "0.1.0"
+dependencies = [
+ "appli",
+]
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [
@@ -90,8 +118,8 @@ dependencies = [
 name = "interface"
 version = "0.1.0"
 dependencies = [
+ "appli",
  "commun",
- "fontdue",
  "nix",
  "vte",
 ]
@@ -115,6 +143,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -124,6 +161,14 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
+]
+
+[[package]]
+name = "snake"
+version = "0.1.0"
+dependencies = [
+ "appli",
 ]
 
 [[package]]

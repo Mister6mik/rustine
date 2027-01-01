@@ -11,9 +11,9 @@ use nix::{
     unistd::Pid,
 };
 
-use crate::{
+use crate::log::log;
+use appli::{
     clock::Clock,
-    log::log,
     theme::{GLUE, Rgb, VALVE},
 };
 
@@ -160,6 +160,17 @@ pub fn stop(stop: Stop) {
     if let Err(e) = kill(Pid::from_raw(1), signal) {
         log(&format!("arret impossible : {e}"));
     }
+}
+
+/// Fait vibrer le téléphone, une seconde au plus.
+pub fn vibrate(milliseconds: u16) {
+    let time = milliseconds.min(1000).to_string();
+    let led = Path::new("/sys/class/leds/vibrator");
+    log(&format!("vibration {time} ms"));
+    // Rien de mieux à faire qu'ignorer un téléphone sans vibreur.
+    let _ = fs::write(led.join("state"), "1")
+        .and_then(|()| fs::write(led.join("duration"), &time))
+        .and_then(|()| fs::write(led.join("activate"), "1"));
 }
 
 fn usb_connected() -> bool {

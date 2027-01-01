@@ -1,4 +1,4 @@
-//! Clavier AZERTY tactile du terminal.
+//! Clavier AZERTY tactile, pour le terminal ou pour du texte.
 
 use std::time::{Duration, Instant};
 
@@ -74,6 +74,8 @@ impl Modifier {
 /// Le clavier et les touches enfoncées.
 #[derive(Debug, Default)]
 pub struct Keyboard {
+    /// Vrai si la première rangée porte les accents, au lieu des touches du terminal.
+    prose: bool,
     layout: Layout,
     shift: Modifier,
     control: Modifier,
@@ -84,6 +86,15 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
+    /// Clavier pour écrire du texte : les lettres accentuées sont sur la première rangée.
+    #[must_use]
+    pub fn prose() -> Self {
+        Self {
+            prose: true,
+            ..Self::default()
+        }
+    }
+
     /// Traite un toucher et renvoie ce qu'il faut envoyer au programme.
     pub fn handle(&mut self, touch: Touch, top: f32) -> Vec<u8> {
         match touch.phase {
@@ -116,6 +127,7 @@ impl Keyboard {
     }
 
     /// Prochaine répétition.
+    #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         self.repeat.map(|(_, _, when)| when)
     }
@@ -192,9 +204,14 @@ impl Keyboard {
     /// Toutes les touches affichées et leur place.
     fn keys(&self, top: f32) -> Vec<(Rect, Key)> {
         let characters = |row: &str| row.chars().map(|c| (1.0, Key::Char(c))).collect();
-        let mut first = vec![(1.0, Key::Escape), (1.0, Key::Tab), (1.0, Key::Control)];
-        first.extend("/-|".chars().map(|c| (1.0, Key::Char(c))));
-        first.extend([Key::Left, Key::Up, Key::Down, Key::Right].map(|key| (1.0, key)));
+        let first = if self.prose {
+            characters("éèêàâçùîô?")
+        } else {
+            let mut first = vec![(1.0, Key::Escape), (1.0, Key::Tab), (1.0, Key::Control)];
+            first.extend("/-|".chars().map(|c| (1.0, Key::Char(c))));
+            first.extend([Key::Left, Key::Up, Key::Down, Key::Right].map(|key| (1.0, key)));
+            first
+        };
 
         let (second, third, fourth, comma) = match self.layout {
             Layout::Letters => ("azertyuiop", "qsdfghjklm", "wxcvbn'", ','),
@@ -240,6 +257,7 @@ impl Keyboard {
         keys
     }
 
+    /// Dessine tout le clavier, dont le haut est à `top`.
     pub fn draw(&self, canvas: &mut Canvas, top: f32) {
         canvas.fill(Rect::new(0.0, top, WIDTH, HEIGHT), theme::SURFACE);
         for (rect, key) in self.keys(top) {
@@ -271,7 +289,7 @@ impl Keyboard {
             let center = rect.center();
             icons::draw(
                 canvas,
-                icon,
+                &icon,
                 at(center.x - 10.0, center.y - 10.0),
                 20.0,
                 ink,

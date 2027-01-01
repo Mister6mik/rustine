@@ -12,7 +12,7 @@ use std::{
 
 use nix::libc::{c_char, c_ulong};
 
-use crate::{canvas::Canvas, theme::Rgb};
+use appli::{canvas::Canvas, theme::Rgb};
 
 /// Place d'une couleur dans un pixel (`struct fb_bitfield`).
 #[repr(C)]

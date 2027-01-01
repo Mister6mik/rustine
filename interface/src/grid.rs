@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use vte::{Params, Parser, Perform};
 
-use crate::theme::{BACKGROUND, DANGER, GLUE, OUTLINE, Rgb, SURFACE_HIGH, TEXT, TEXT_SOFT, VALVE};
+use appli::theme::{BACKGROUND, DANGER, GLUE, OUTLINE, Rgb, SURFACE_HIGH, TEXT, TEXT_SOFT, VALVE};
 
 /// Lignes gardées une fois sorties de l'écran.
 const HISTORY: usize = 1000;

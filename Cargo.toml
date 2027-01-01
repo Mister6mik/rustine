@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["commun", "init", "interface"]
+members = ["appli", "applis/*", "commun", "init", "interface"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,9 @@ panic = "abort"
 strip = true
 
 # Le dessin logiciel gagne à être rapide plutôt que petit.
+[profile.release.package.appli]
+opt-level = 3
+
 [profile.release.package.interface]
 opt-level = 3
 

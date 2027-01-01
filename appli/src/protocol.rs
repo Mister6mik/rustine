@@ -1,0 +1,352 @@
+//! Messages échangés entre l'interface et une appli.
+//!
+//! Ils passent par une prise `SOCK_SEQPACKET`, qui garde les limites de chaque message :
+//! c'est l'entrée standard de l'appli. L'image passe par un fichier en mémoire, qui est sa
+//! sortie standard : 3 octets par pixel, sans espace entre les lignes.
+//!
+//! L'appli écrit les lignes changées, puis envoie [`FromApp::Frame`]. Elle n'y touche plus
+//! jusqu'à [`ToApp::Shown`].
+
+use std::{
+    io,
+    ops::Range,
+    os::fd::{AsRawFd, BorrowedFd},
+};
+
+use nix::{
+    errno::Errno,
+    sys::socket::{MsgFlags, recv, send},
+};
+
+use crate::{
+    canvas::at,
+    icons::{self, Icon},
+    widgets::{Phase, Touch},
+};
+
+/// Variable d'environnement qui donne la taille de l'image, par exemple `720x1384`.
+pub const SIZE: &str = "RUSTINE_ECRAN";
+/// Taille maximale d'un message, en octets.
+const LIMIT: usize = 256;
+
+/// Ce que l'interface dit à une appli.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToApp {
+    /// L'appli est affichée : elle doit tout dessiner.
+    Show,
+    /// L'appli est cachée, ou l'écran est éteint. Elle répond [`FromApp::Hidden`].
+    Hide,
+    /// La dernière image est lue : la suivante peut être écrite.
+    Shown,
+    /// Flèche retour, si l'en-tête la demande.
+    Back,
+    /// Action de l'en-tête.
+    Action,
+    /// Un doigt.
+    Touch(Touch),
+}
+
+/// Ce qu'une appli dit à l'interface.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromApp {
+    /// Nouvel en-tête.
+    Header(Header),
+    /// Ces lignes de l'image ont changé.
+    Frame(Range<u32>),
+    /// Réponse à [`ToApp::Hide`] : ce qui devait être enregistré l'est.
+    Hidden,
+    /// Vrai si l'appli travaille même cachée.
+    Busy(bool),
+    /// Vibrer pendant ce nombre de millisecondes.
+    Vibrate(u16),
+    /// Passer au premier plan, et rallumer l'écran.
+    Forward,
+    /// Revenir à l'accueil.
+    Home,
+}
+
+/// Icône d'une action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// Supprimer.
+    Trash,
+    /// Mettre en pause.
+    Pause,
+}
+
+impl Sign {
+    /// L'icône à dessiner.
+    #[must_use]
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Trash => icons::TRASH,
+            Self::Pause => icons::PAUSE,
+        }
+    }
+}
+
+/// Action à droite de l'en-tête.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    /// Son icône.
+    pub sign: Sign,
+    /// Son nom : un mot.
+    pub label: String,
+}
+
+/// En-tête d'une appli, dessiné par l'interface.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Header {
+    /// Nom de l'appli ou de l'écran.
+    pub title: String,
+    /// Action, s'il y en a une.
+    pub action: Option<Action>,
+    /// Vrai si la flèche remonte dans l'appli, au lieu de ramener à l'accueil.
+    pub back: bool,
+}
+
+impl Header {
+    /// En-tête simple : un nom, et une flèche vers l'accueil.
+    #[must_use]
+    pub fn new(title: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Un message qui peut traverser la prise.
+pub trait Message: Sized {
+    /// Écrit le message en octets.
+    fn encode(&self) -> Vec<u8>;
+
+    /// Relit un message. `None` s'il est mal formé : l'autre bout n'est pas sûr.
+    fn decode(bytes: &[u8]) -> Option<Self>;
+}
+
+impl Message for ToApp {
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Show => vec![0],
+            Self::Hide => vec![1],
+            Self::Shown => vec![2],
+            Self::Back => vec![3],
+            Self::Action => vec![4],
+            Self::Touch(touch) => {
+                let phase = match touch.phase {
+                    Phase::Down => 0,
+                    Phase::Move => 1,
+                    Phase::Up => 2,
+                };
+                let finger = u8::try_from(touch.finger).unwrap_or(u8::MAX);
+                let mut bytes = vec![5, finger, phase];
+                bytes.extend(touch.at.x.to_le_bytes());
+                bytes.extend(touch.at.y.to_le_bytes());
+                bytes
+            }
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        Some(match bytes {
+            [0] => Self::Show,
+            [1] => Self::Hide,
+            [2] => Self::Shown,
+            [3] => Self::Back,
+            [4] => Self::Action,
+            [5, finger, phase, place @ ..] => {
+                let (x, y) = place.split_first_chunk()?;
+                Self::Touch(Touch {
+                    finger: (*finger).into(),
+                    phase: match phase {
+                        0 => Phase::Down,
+                        1 => Phase::Move,
+                        2 => Phase::Up,
+                        _ => return None,
+                    },
+                    at: at(
+                        f32::from_le_bytes(*x),
+                        f32::from_le_bytes(y.try_into().ok()?),
+                    ),
+                })
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Message for FromApp {
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Header(header) => {
+                let sign = match header.action.as_ref().map(|action| action.sign) {
+                    None => 0,
+                    Some(Sign::Trash) => 1,
+                    Some(Sign::Pause) => 2,
+                };
+                let label = header.action.as_ref().map_or("", |action| &action.label);
+                let mut bytes = vec![0, sign, header.back.into()];
+                bytes.extend(label.bytes().filter(|byte| *byte != 0));
+                bytes.push(0);
+                bytes.extend(header.title.bytes());
+                bytes
+            }
+            Self::Frame(rows) => {
+                let mut bytes = vec![1];
+                bytes.extend(rows.start.to_le_bytes());
+                bytes.extend(rows.end.to_le_bytes());
+                bytes
+            }
+            Self::Hidden => vec![2],
+            Self::Busy(busy) => vec![3, (*busy).into()],
+            Self::Vibrate(time) => {
+                let [low, high] = time.to_le_bytes();
+                vec![4, low, high]
+            }
+            Self::Forward => vec![5],
+            Self::Home => vec![6],
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        Some(match bytes {
+            [0, sign, back, texts @ ..] => {
+                let (label, title) = str::from_utf8(texts).ok()?.split_once('\0')?;
+                let sign = match sign {
+                    0 => None,
+                    1 => Some(Sign::Trash),
+                    2 => Some(Sign::Pause),
+                    _ => return None,
+                };
+                Self::Header(Header {
+                    title: title.to_owned(),
+                    action: sign.map(|sign| Action {
+                        sign,
+                        label: label.to_owned(),
+                    }),
+                    back: *back != 0,
+                })
+            }
+            [1, rows @ ..] => {
+                let (start, end) = rows.split_first_chunk()?;
+                let (start, end) = (
+                    u32::from_le_bytes(*start),
+                    u32::from_le_bytes(end.try_into().ok()?),
+                );
+                (start <= end).then_some(Self::Frame(start..end))?
+            }
+            [2] => Self::Hidden,
+            [3, busy] => Self::Busy(*busy != 0),
+            [4, low, high] => Self::Vibrate(u16::from_le_bytes([*low, *high])),
+            [5] => Self::Forward,
+            [6] => Self::Home,
+            _ => return None,
+        })
+    }
+}
+
+/// Envoie un message sans jamais attendre.
+///
+/// # Errors
+///
+/// Si l'autre bout est fermé, ne lit plus ses messages, ou si le message est trop long.
+pub fn post(socket: BorrowedFd<'_>, message: &impl Message) -> io::Result<()> {
+    let bytes = message.encode();
+    if bytes.len() > LIMIT {
+        return Err(io::Error::other("message trop long"));
+    }
+    let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::MSG_NOSIGNAL;
+    loop {
+        match send(socket.as_raw_fd(), &bytes, flags) {
+            Err(Errno::EINTR) => {}
+            sent => return Ok(sent.map(drop)?),
+        }
+    }
+}
+
+/// Lit le message suivant, s'il y en a un. Un message mal formé est ignoré.
+///
+/// # Errors
+///
+/// Si l'autre bout est fermé.
+pub fn receive<M: Message>(socket: BorrowedFd<'_>) -> io::Result<Option<M>> {
+    let mut buffer = [0; LIMIT];
+    loop {
+        match recv(socket.as_raw_fd(), &mut buffer, MsgFlags::MSG_DONTWAIT) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(length) => {
+                let message = buffer.get(..length).and_then(M::decode);
+                if message.is_some() {
+                    return Ok(message);
+                }
+            }
+            Err(Errno::EINTR) => {}
+            Err(Errno::EAGAIN) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_survive_the_trip() {
+        let touch = Touch {
+            finger: 1,
+            phase: Phase::Up,
+            at: at(12.5, -3.0),
+        };
+        for message in [
+            ToApp::Show,
+            ToApp::Hide,
+            ToApp::Shown,
+            ToApp::Back,
+            ToApp::Action,
+            ToApp::Touch(touch),
+        ] {
+            assert_eq!(ToApp::decode(&message.encode()), Some(message));
+        }
+        let header = Header {
+            title: "Éditer".into(),
+            action: Some(Action {
+                sign: Sign::Trash,
+                label: "Effacer".into(),
+            }),
+            back: true,
+        };
+        for message in [
+            FromApp::Header(header),
+            FromApp::Header(Header::new("")),
+            FromApp::Frame(3..1384),
+            FromApp::Hidden,
+            FromApp::Busy(true),
+            FromApp::Vibrate(500),
+            FromApp::Forward,
+            FromApp::Home,
+        ] {
+            assert_eq!(FromApp::decode(&message.encode()), Some(message));
+        }
+    }
+
+    #[test]
+    fn malformed_messages_are_rejected() {
+        for bytes in [
+            &[][..],
+            &[9],
+            &[0],
+            &[0, 1, 0, b'a'],
+            &[0, 7, 0, 0],
+            &[0, 1, 0, 0xff, 0],
+            &[1, 1, 0, 0, 0],
+            &[1, 2, 0, 0, 0, 1, 0, 0, 0],
+            &[4, 1],
+        ] {
+            assert_eq!(FromApp::decode(bytes), None, "{bytes:?}");
+        }
+        assert_eq!(ToApp::decode(&[5, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(ToApp::decode(&[5, 0, 0, 0, 0]), None);
+    }
+}
