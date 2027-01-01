@@ -298,8 +298,12 @@ impl Service {
         keep(self.memory.set(Mark::Trying, true));
         self.trial_until = Some(Instant::now() + TRIAL);
         match self.start_radio() {
-            Ok(radio) => {
+            Ok(mut radio) => {
                 say("radio allumée");
+                // Après un plantage du service, l'ancienne connexion peut encore être là.
+                if radio.disconnect().is_ok() {
+                    forget_address();
+                }
                 self.radio = Some(radio);
                 self.state.phase = Phase::On;
                 self.delay = SHORTEST;

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use commun::{Reading, backlights, battery};
+use commun::{Reading, backlights, battery, wifi};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -28,6 +28,8 @@ pub struct Status {
     pub battery: Option<Reading>,
     /// Vrai si un ordinateur a reconnu le port USB.
     pub usb: bool,
+    /// Vrai si le Wi-Fi est connecté.
+    pub wifi: bool,
 }
 
 /// Comment arrêter le téléphone.
@@ -74,6 +76,7 @@ impl Phone {
                 ..reading.steadied(self.status.battery.as_ref())
             }),
             usb: usb_connected(),
+            wifi: wifi::State::read().is_some_and(|state| state.phase == wifi::Phase::Connected),
         };
         let changed = status != self.status;
         self.status = status;

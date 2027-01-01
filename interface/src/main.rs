@@ -19,6 +19,7 @@ mod process;
 mod settings;
 mod terminal;
 mod ui;
+mod wifi;
 
 use std::{env, process::ExitCode, thread, time::Duration};
 

@@ -524,7 +524,7 @@ def wifi():
 
         m.sh("mkdir /mnt; mount -t ext4 -o ro /dev/vda4 /mnt")
         m.sh("echo interface=wlan1 > /tmp/b; echo ssid=Chez Ferris >> /tmp/b; echo channel=6 >> /tmp/b")
-        m.sh("echo hw_mode=g >> /tmp/b; echo wpa=2 >> /tmp/b; echo wpa_passphrase=rustine42 >> /tmp/b")
+        m.sh("echo hw_mode=g >> /tmp/b; echo wpa=2 >> /tmp/b; echo wpa_passphrase=rustinesecrete >> /tmp/b")
         m.sh("echo wpa_key_mgmt=WPA-PSK >> /tmp/b; echo rsn_pairwise=CCMP >> /tmp/b; L=/mnt/usr/lib")
         m.sh("echo wpa_group_rekey=20 >> /tmp/b")
         start_hostapd(m)
@@ -543,7 +543,7 @@ def wifi():
             return m.expect(PROMPT)
         out = connect(b"mauvais-secret")
         check("un mauvais mot de passe est refusé", "Mot de passe refusé." in out, out + m.sh("cat /data/wifi.txt /tmp/h"))
-        out = connect(b"rustine42")
+        out = connect(b"rustinesecrete")
         check("connexion WPA2 et adresse IP", "Connecté à Chez Ferris, adresse 10.42.0.20" in out,
               out + m.sh("cat /data/wifi.txt; dmesg | tail -20"))
         out = m.sh("cat /etc/resolv.conf; route -n; ls -ld /run/wifi /data/wifi/*")
@@ -562,7 +562,7 @@ def wifi():
         m.expect(PROMPT)
         out = m.sh("wifi; dmesg | grep -c 'connexion rompue'")
         check("la connexion tient quand la borne change de clé de groupe", "(connu)" in out and "adresse 10.42.0.20" in out
-              and re.search(r"^1\r?$", out, re.M), out)
+              and re.search(r"^2\r?$", out, re.M), out)  # mauvais mot de passe, puis borne éteinte
         m.send(b"killall wifi\n")
         m.expect(b"wifi: adresse obtenue")
         check("arrêté proprement, le Wi-Fi revient et se reconnecte", True)
@@ -572,8 +572,22 @@ def wifi():
         m.expect(PROMPT)
         out = m.sh("sleep 1; ps | grep -v grep | grep udhcpc; cat /run/wifi/etat")
         check("après un plantage, la radio ne se rallume pas seule", "udhcpc -f" not in out and "eteint" in out, out)
+        m.sh("wifi --oublier 'Chez Ferris'")
+        open_app(m, "Réglages")
+        tap(m, 180, 540)  # « Wi-Fi »
+        time.sleep(1)
+        tap(m, 180, 740)  # « Allumer »
+        m.expect(b"a portee")
+        time.sleep(1)
+        tap(m, 100, 190)  # premier réseau
+        time.sleep(1)
+        type_text(m, "rustinesecrete\n")
+        m.expect(b"wifi: adresse obtenue")
+        check("connexion depuis les réglages, mot de passe tapé à l'écran", True)
+        m.send(b"\n")
+        m.expect(PROMPT)
         out = m.sh("dmesg; cat /data/wifi.txt /data/journal.txt")
-        check("ni mot de passe ni nom de réseau dans les journaux", "rustine42" not in out and "Ferris" not in out
+        check("ni mot de passe ni nom de réseau dans les journaux", "rustinesecrete" not in out and "Ferris" not in out
               and "mauvais-secret" not in out, out)
 
 
