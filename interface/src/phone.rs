@@ -133,11 +133,16 @@ impl Phone {
 pub fn battery_state(battery: &Reading) -> Option<(&'static str, Rgb)> {
     if battery.charging {
         Some(("En charge", VALVE))
-    } else if battery.percent < 20 {
+    } else if is_low(battery) {
         Some(("Faible, à brancher", GLUE))
     } else {
         None
     }
+}
+
+/// Vrai s'il faut brancher le téléphone.
+pub fn is_low(battery: &Reading) -> bool {
+    !battery.charging && battery.percent < 20
 }
 
 /// Demande l'arrêt à l'init, comme les commandes `poweroff` et `reboot`.

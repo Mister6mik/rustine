@@ -1,7 +1,7 @@
 //! Écran d'accueil : l'heure en grand, puis les applis à portée de pouce.
 
 use crate::{
-    app::App,
+    app::{App, BAR},
     canvas::{Canvas, Rect, WIDTH, at},
     clock::Clock,
     icons,
@@ -59,13 +59,15 @@ impl Home {
             return;
         }
         let height = canvas.height();
-        canvas.fill(
-            Rect::new(0.0, 32.0, WIDTH, height - 32.0),
-            theme::BACKGROUND,
-        );
+        canvas.fill(Rect::new(0.0, BAR, WIDTH, height - BAR), theme::BACKGROUND);
         let clock = &shown.clock;
-        canvas.text(at(MARGIN, 80.0), text::HOUR, theme::TEXT, &clock.time());
-        let date = at(MARGIN, 168.0);
+        canvas.text(
+            at(MARGIN, BAR + 48.0),
+            text::HOUR,
+            theme::TEXT,
+            &clock.time(),
+        );
+        let date = at(MARGIN, BAR + 136.0);
         canvas.text(date, text::LABEL, theme::TEXT_SOFT, &clock.date());
 
         self.places = places(apps.len(), height);

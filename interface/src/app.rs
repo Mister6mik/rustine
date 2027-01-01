@@ -8,8 +8,16 @@ use std::{os::fd::BorrowedFd, time::Instant};
 
 use crate::{canvas::Canvas, icons::Icon, phone::Phone, widgets::Touch};
 
-/// Haut de la zone d'une appli, sous la barre d'état (32) et l'en-tête (56).
-pub const TOP: f32 = 88.0;
+/// Encoche du Wiko : zone invisible, centrée en haut de l'écran.
+#[cfg(test)]
+pub const NOTCH_WIDTH: f32 = 96.0;
+const NOTCH_HEIGHT: f32 = 32.0;
+
+/// Hauteur de la barre d'état, qui occupe les deux côtés de l'encoche.
+pub const BAR: f32 = NOTCH_HEIGHT.max(32.0);
+
+/// Haut de la zone d'une appli, sous la barre d'état et l'en-tête (56).
+pub const TOP: f32 = BAR + 56.0;
 
 /// Une appli de l'écran d'accueil.
 pub trait App {

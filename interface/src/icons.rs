@@ -47,6 +47,7 @@ pub const BATTERY: Icon = icon(
     2.5,
 );
 pub const USB: Icon = icon("M12 19V4M12 15l5-3V8M12 12L7 9V6", 12.0, 20.0, 2.5);
+pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 pub const POWER_OFF: Icon = icon("M7 6.5a8 8 0 1 0 10 0", 12.0, 5.0, 2.5);
 pub const REBOOT: Icon = icon("M19 12a7 7 0 1 1-2.2-5.1M17 3v4h-4", 12.0, 12.0, 2.5);
 pub const BACK: Icon = sign("M15 5l-7 7 7 7");
@@ -197,8 +198,8 @@ mod tests {
     #[test]
     fn every_icon_stays_in_its_grid() {
         for icon in [
-            TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, POWER_OFF, REBOOT, BACK, ERASE,
-            LEFT, RIGHT, UP, DOWN,
+            TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
+            ERASE, LEFT, RIGHT, UP, DOWN,
         ] {
             let lines = parse(icon.path);
             let moves = icon.path.matches(['M', 'm']).count();

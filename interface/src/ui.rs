@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    app::{App, TOP},
+    app::{App, BAR, TOP},
     canvas::{Canvas, Point, Rect, WIDTH, at},
     dialog::{Answer, Dialog},
     display::Display,
@@ -20,8 +20,6 @@ use crate::{
     widgets::{Phase, Press, Touch},
 };
 
-/// Hauteur de la barre d'état.
-const BAR: f32 = 32.0;
 /// Zone de la flèche retour, dans l'en-tête. Elle déborde vers les bords de l'écran.
 const BACK: Rect = Rect::new(0.0, BAR, 56.0, 56.0);
 /// Durée d'appui sur Power avant de proposer l'arrêt.
@@ -355,23 +353,26 @@ impl Ui {
         };
         canvas.text(at(MARGIN, 6.0), text::DETAIL, theme::TEXT, &left);
 
-        let battery = status.battery.as_ref().map(|battery| {
-            let percent = battery.percent;
-            let (note, color) = match phone::battery_state(battery) {
-                Some((_, color)) if battery.charging => (", en charge", color),
-                Some((_, color)) => (", faible", color),
-                None => ("", theme::TEXT),
-            };
-            (icons::BATTERY, format!("{percent} %{note}"), color)
-        });
-        let usb = (icons::USB, "USB".to_owned(), theme::VALVE);
+        // L'encoche du Wiko cache le milieu : l'état se résume à droite, sans mot. Les
+        // icônes l'accompagnent, et les réglages l'écrivent en toutes lettres.
         let mut right = WIDTH - MARGIN;
-        for (icon, label, color) in battery.into_iter().chain(status.usb.then_some(usb)) {
+        if let Some(battery) = &status.battery {
+            let color = phone::battery_state(battery).map_or(theme::TEXT, |(_, color)| color);
+            let label = format!("{} %", battery.percent);
             right -= canvas.measure(text::DETAIL, &label);
             canvas.text(at(right, 6.0), text::DETAIL, color, &label);
             right -= 24.0;
-            icons::draw(canvas, icon, at(right, 6.0), 20.0, color);
-            right -= 12.0;
+            icons::draw(canvas, icons::BATTERY, at(right, 6.0), 20.0, color);
+            right -= 28.0;
+        } else {
+            right -= 20.0;
+        }
+        // Deux icônes au plus : une batterie faible passe avant l'USB.
+        let low = status.battery.as_ref().is_some_and(phone::is_low);
+        if low {
+            icons::draw(canvas, icons::ALERT, at(right, 6.0), 20.0, theme::GLUE);
+        } else if status.usb {
+            icons::draw(canvas, icons::USB, at(right, 6.0), 20.0, theme::VALVE);
         }
     }
 
@@ -446,7 +447,7 @@ mod tests {
         let mut phone = Phone::default();
         phone.status.usb = true;
         phone.status.battery = Some(Reading {
-            percent: 64,
+            percent: 100,
             charging: true,
             microvolts: None,
         });
@@ -488,6 +489,12 @@ mod tests {
     fn navigates_between_home_and_apps() -> Result<(), &'static str> {
         let mut ui = ui()?;
         capture(&mut ui, "accueil");
+        // Rien sous l'encoche, même dans le cas le plus large.
+        let half = crate::app::NOTCH_WIDTH / 2.0;
+        let mut hidden = (0..=u8::MAX)
+            .map(f32::from)
+            .filter(|x| (x - 180.0).abs() < half);
+        assert!(hidden.all(|x| pixel(&ui, x, 16.0) == Some(theme::BACKGROUND)));
         // Quatre tuiles : Dessin en haut à gauche, Réglages en bas à droite.
         tap(&mut ui, 90.0, 500.0);
         assert_eq!(ui.current, Some(0));
