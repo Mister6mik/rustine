@@ -32,7 +32,7 @@ python3 qemu/test.py # vérifie automatiquement le comportement
 python3 telephone/fabriquer_recovery.py recovery.bin qemu/out/initramfs.gz recovery-rustine.bin
 ```
 
-`recovery.bin` est la partition `recovery` lue sur **ton** téléphone. Le script garde son noyau, ses device trees et sa signature, et ne remplace que le ramdisk par Rustine. Il ne communique pas avec le téléphone. L'image produite ne démarre que si le bootloader est déverrouillé. Ne publie ni tes sauvegardes, ni l'image produite, qui contient le noyau du fabricant.
+Il faut Python 3.9 ou plus. `recovery.bin` est la partition `recovery` lue sur **ton** téléphone. Le script garde son noyau, ses device trees et sa signature, et ne remplace que le ramdisk par Rustine. Il ne communique pas avec le téléphone. L'image produite ne démarre que si le bootloader est déverrouillé. Ne publie ni tes sauvegardes, ni l'image produite, qui contient le noyau du fabricant.
 
 ## Ce que fait l'init
 
