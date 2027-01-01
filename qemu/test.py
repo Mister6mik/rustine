@@ -81,7 +81,8 @@ def usb(m):
     out = talk("USB")
     check("le PC obtient un shell par USB", "USB-42 /dev/ttyGS0" in out, out + m.tail())
 
-    m.sh("echo > /sys/kernel/config/usb_gadget/rustine/UDC")
+    # send et non sh : le message de l'init peut arriver avant la fin de la commande.
+    m.send(b"echo > /sys/kernel/config/usb_gadget/rustine/UDC\n")
     m.expect(b"shell termine sur Usb, relance")
     check("port USB coupé : l'init le voit", True)
     m.expect(b"shell lance sur ttyGS0")

@@ -7,6 +7,7 @@
 //! Règle de base : PID 1 ne doit jamais se terminer, sinon le noyau panique.
 //! Chaque erreur est donc écrite dans le journal du noyau, puis on continue.
 
+mod alive;
 mod devices;
 mod log;
 mod mounts;
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
 
     mounts::setup();
     log("Rustine demarre");
+    alive::announce();
 
     match supervise(&signals) {}
 }
