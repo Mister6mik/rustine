@@ -85,14 +85,11 @@ const _: () = assert!(size_of::<FixInfo>() == 68);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<FixInfo>() == 80);
 
-/// Appliquer tout de suite, même si rien n'a changé (`FB_ACTIVATE_FORCE`).
-const ACTIVATE_NOW_FORCE: u32 = 128;
-
 mod ioctl {
     use super::{FixInfo, VarInfo};
     nix::ioctl_read_bad!(get_var, 0x4600, VarInfo);
-    nix::ioctl_readwrite_bad!(put_var, 0x4601, VarInfo);
     nix::ioctl_read_bad!(get_fix, 0x4602, FixInfo);
+    nix::ioctl_readwrite_bad!(pan_display, 0x4606, VarInfo);
 }
 
 /// Dessine sans retarder le démarrage : un pilote d'écran bloqué n'arrête pas PID 1.
@@ -132,10 +129,10 @@ fn draw(device: &Path) -> io::Result<String> {
     file.write_all(&image)?;
     var.xoffset = 0;
     var.yoffset = 0;
-    var.activate = ACTIVATE_NOW_FORCE;
+    // Sans cet appel, le Wiko garde l'ancienne image : il ne relit pas la mémoire seul.
     // SAFETY: le descripteur est ouvert et `var` a la taille exacte attendue par
-    // FBIOPUT_VSCREENINFO, qui peut la modifier mais n'en garde pas l'adresse.
-    unsafe { ioctl::put_var(file.as_raw_fd(), &raw mut var) }?;
+    // FBIOPAN_DISPLAY, qui peut la modifier mais n'en garde pas l'adresse.
+    unsafe { ioctl::pan_display(file.as_raw_fd(), &raw mut var) }?;
     Ok(description)
 }
 
