@@ -109,7 +109,7 @@ fn look() -> io::Result<()> {
     print("Recherche des réseaux…");
     turn_on()?;
     Order::Search.send()?;
-    let state = until(|state| !state.searching && state.phase != Phase::Connecting)?;
+    let state = until(|state| !state.searching)?;
     for network in &state.networks {
         print(&format!(
             "{:4} dBm  {:10}  {}{}",
