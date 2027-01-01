@@ -12,7 +12,7 @@ use nix::{
     unistd::{Pid, sync},
 };
 
-use crate::log::log;
+use crate::{log::log, storage};
 
 /// Ce qu'il faut faire de la machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,17 @@ impl Action {
     }
 }
 
+/// Demande l'arrêt depuis un autre thread, comme la commande `poweroff` ou `reboot`.
+pub fn request(action: Action) {
+    let signal = match action {
+        Action::Reboot => Signal::SIGTERM,
+        Action::PowerOff => Signal::SIGUSR2,
+    };
+    if let Err(e) = kill(Pid::this(), signal) {
+        log(&format!("arret impossible : {e}"));
+    }
+}
+
 /// Termine tous les processus, vide les caches disque, puis arrête la machine.
 ///
 /// Ne revient que si le noyau refuse.
@@ -49,6 +60,7 @@ pub fn shutdown(action: Action) {
         signal_everyone(Signal::SIGKILL);
         wait_for_children(20);
     }
+    storage::close();
     sync();
 
     let mode = match action {
@@ -57,6 +69,7 @@ pub fn shutdown(action: Action) {
     };
     let Err(e) = reboot(mode);
     log(&format!("le noyau refuse l'arret : {e}"));
+    storage::reopen();
 }
 
 /// Envoie un signal à tous les processus sauf PID 1.

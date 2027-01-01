@@ -8,6 +8,7 @@
 //! Chaque erreur est donc écrite dans le journal du noyau, puis on continue.
 
 mod alive;
+mod battery;
 mod devices;
 mod input;
 mod log;
@@ -15,6 +16,7 @@ mod mounts;
 mod power;
 mod screen;
 mod shell;
+mod storage;
 mod ui;
 mod usb;
 
@@ -59,6 +61,8 @@ fn main() -> ExitCode {
 
     mounts::setup();
     log("Rustine demarre");
+    storage::start();
+    battery::start();
     ui::start();
     alive::announce();
 

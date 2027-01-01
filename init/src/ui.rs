@@ -14,14 +14,13 @@ use std::{
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
-    sys::signal::{Signal, kill},
-    unistd::Pid,
 };
 
 use crate::{
     alive,
     input::{Button, Event, FINGERS, Inputs},
     log::log,
+    power::{Action, request},
     screen::{Display, Rgb},
 };
 
@@ -197,10 +196,7 @@ impl Ui {
             self.power_since = None;
             write_level(&self.backlights, 0);
             log("appui long sur Power");
-            // Même chemin que la commande `poweroff` : PID 1 reçoit SIGUSR2.
-            if let Err(e) = kill(Pid::this(), Signal::SIGUSR2) {
-                log(&format!("arret impossible : {e}"));
-            }
+            request(Action::PowerOff);
         }
     }
 

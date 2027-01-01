@@ -2,16 +2,17 @@
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
 import json, os, re, selectors, socket, subprocess, sys, tempfile, time
 
-RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUN = os.path.join(HERE, "run.sh")
 PROMPT = b"/ # "
 
 
 class Machine:
-    def __init__(self, *options):
+    def __init__(self, *options, disk=""):
         self.dir = tempfile.TemporaryDirectory()
         self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp})
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
         self.log, self.pos = b"", 0
@@ -215,6 +216,36 @@ def without_devtmpfs():
     check("reboot redémarre la machine", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs}
+def storage():
+    print("--- stockage et batterie", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        m = Machine(disk=disk)
+        m.expect(b"init: stockage : vda dans /data")
+        m.send(b"\n")  # l'invite a pu s'afficher avant ce message
+        m.expect(PROMPT)
+        m.sh("echo bonjour > /data/essai")
+        m.send(b"echo 3350000 > /sys/module/test_power/parameters/battery_voltage\n")
+        m.expect(b"init: batterie vide, arret")
+        m.finish(b"reboot: Power down")
+        check("batterie vide : arrêt automatique", True)
+        state = subprocess.run(["e2fsck", "-fn", disk], capture_output=True, text=True)
+        check("/data démonté proprement", state.returncode == 0 and "recovering" not in state.stdout,
+              state.stdout + state.stderr)
+
+        m = Machine(disk=disk)
+        m.expect(b"init: stockage : vda dans /data")
+        m.send(b"\n")  # l'invite a pu s'afficher avant ce message
+        m.expect(PROMPT)
+        time.sleep(2)
+        out = m.sh("cat /data/essai /data/journal.txt")
+        check("fichiers et journal gardés entre deux démarrages", "bonjour" in out
+              and out.count("--- demarrage ---") == 2 and "batterie vide, arret" in out, out)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()
