@@ -2,15 +2,19 @@
 
 use std::{
     io,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
 };
 
-use nix::sys::{
-    socket::{
-        AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, bind, recv, send,
-        setsockopt, socket, sockopt::ReceiveTimeout,
+use nix::{
+    errno::Errno,
+    libc,
+    sys::{
+        socket::{
+            AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, bind, recv,
+            send, setsockopt, socket, sockopt::ReceiveTimeout,
+        },
+        time::{TimeVal, TimeValLike},
     },
-    time::{TimeVal, TimeValLike},
 };
 
 const REQUEST: u16 = 0x1;
@@ -68,6 +72,13 @@ pub fn attribute(data: &[u8], kind: u16) -> Option<&[u8]> {
     attributes(data).find_map(|(found, content)| (found == kind).then_some(content))
 }
 
+/// Une demande ou une réponse de la famille « générique » : numéro, version, attributs.
+pub fn command(number: u8, attributes: &Attributes) -> Vec<u8> {
+    let mut body = vec![number, 1, 0, 0];
+    body.extend(attributes.bytes());
+    body
+}
+
 /// Une conversation avec le noyau.
 pub struct Link {
     socket: OwnedFd,
@@ -116,29 +127,100 @@ impl Link {
     }
 }
 
+/// Ce que le noyau annonce de lui-même.
+pub struct Announcements(OwnedFd);
+
+impl Announcements {
+    /// S'abonne à un groupe d'annonces de la famille « générique ».
+    pub fn open(group: u32) -> io::Result<Self> {
+        let socket = socket(
+            AddressFamily::Netlink,
+            SockType::Raw,
+            SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
+            SockProtocol::NetlinkGeneric,
+        )?;
+        bind(socket.as_raw_fd(), &NetlinkAddr::new(0, 0))?;
+        let length = libc::socklen_t::try_from(size_of::<u32>()).map_err(io::Error::other)?;
+        // SAFETY: la prise est ouverte, et le noyau lit `length` octets de `group`.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_NETLINK,
+                libc::NETLINK_ADD_MEMBERSHIP,
+                (&raw const group).cast(),
+                length,
+            )
+        };
+        Errno::result(result)?;
+        Ok(Self(socket))
+    }
+
+    /// Annonces arrivées depuis la dernière lecture : leur famille et leur contenu.
+    pub fn read(&self) -> io::Result<Vec<(u16, Vec<u8>)>> {
+        let (mut found, mut buffer) = (Vec::new(), vec![0; 64 << 10]);
+        loop {
+            match recv(self.0.as_raw_fd(), &mut buffer, MsgFlags::empty()) {
+                Ok(length) => {
+                    let mut data = buffer.get(..length).unwrap_or_default();
+                    while let Some((kind, _, body, rest)) = next(data)? {
+                        found.push((kind, body.to_vec()));
+                        data = rest;
+                    }
+                }
+                Err(Errno::EAGAIN) => return Ok(found),
+                // Trop d'annonces d'un coup : certaines sont perdues, la suite reste lisible.
+                Err(Errno::ENOBUFS | Errno::EINTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl AsFd for Announcements {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Un message : son type, son numéro, son contenu, puis les messages suivants.
+type Part<'a> = (u16, u32, &'a [u8], &'a [u8]);
+
+/// Découpe le premier message. `None` s'il n'y en a plus.
+fn next(data: &[u8]) -> io::Result<Option<Part<'_>>> {
+    let Some((header, _)) = data.split_first_chunk::<HEADER>() else {
+        return Ok(None);
+    };
+    let [l0, l1, l2, l3, k0, k1, _, _, s0, s1, s2, s3, ..] = *header;
+    let length = u32::from_ne_bytes([l0, l1, l2, l3]);
+    let length = usize::try_from(length).map_err(io::Error::other)?;
+    let body = data
+        .get(HEADER..length)
+        .ok_or_else(|| io::Error::other("message du noyau incomplet"))?;
+    let rest = data.get(length.next_multiple_of(4)..).unwrap_or_default();
+    let (kind, sequence) = (
+        u16::from_ne_bytes([k0, k1]),
+        u32::from_ne_bytes([s0, s1, s2, s3]),
+    );
+    Ok(Some((kind, sequence, body, rest)))
+}
+
 /// Range les réponses reçues. Renvoie `true` quand le noyau a tout dit.
 fn read(mut data: &[u8], sequence: u32, answers: &mut Vec<Vec<u8>>) -> io::Result<bool> {
-    while let Some((header, _)) = data.split_first_chunk::<HEADER>() {
-        let [l0, l1, l2, l3, k0, k1, _, _, s0, s1, s2, s3, ..] = *header;
-        let length = u32::from_ne_bytes([l0, l1, l2, l3]);
-        let length = usize::try_from(length).map_err(io::Error::other)?;
-        let body = data
-            .get(HEADER..length)
-            .ok_or_else(|| io::Error::other("réponse du noyau incomplète"))?;
-        if u32::from_ne_bytes([s0, s1, s2, s3]) == sequence {
-            match u16::from_ne_bytes([k0, k1]) {
+    while let Some((kind, number, body, rest)) = next(data)? {
+        if number == sequence {
+            match kind {
                 DONE => return Ok(true),
                 ERROR => {
                     let code = body.first_chunk().map_or(0, |c| i32::from_ne_bytes(*c));
                     return match code {
                         0 => Ok(true),
-                        code => Err(io::Error::from_raw_os_error(-code)),
+                        code => Err(io::Error::from_raw_os_error(code.saturating_neg())),
                     };
                 }
                 _ => answers.push(body.to_vec()),
             }
         }
-        data = data.get(length.next_multiple_of(4)..).unwrap_or_default();
+        data = rest;
     }
     Ok(false)
 }

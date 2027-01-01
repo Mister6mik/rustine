@@ -134,8 +134,14 @@ fn start_driver() -> io::Result<()> {
     Ok(())
 }
 
+/// La puce allumée. Son pilote reste ouvert : il peut redemander le firmware.
+pub struct Chip {
+    /// Réglages d'usine, s'ils ont pu être lus.
+    calibration: Option<Vec<u8>>,
+}
+
 /// Allume la puce et lui donne son firmware.
-pub fn start() -> io::Result<()> {
+pub fn start(calibration: Option<Vec<u8>>) -> io::Result<Chip> {
     // Le noyau cherche le firmware dans ce dossier, sans passer par un programme.
     fs::write("/sys/module/firmware_class/parameters/path", FIRMWARE)?;
     // Le pilote ne supporterait pas d'être mis en route deux fois.
@@ -167,7 +173,7 @@ pub fn start() -> io::Result<()> {
     for attempt in 1..=TRIES {
         // SAFETY: le descripteur est ouvert et la commande prend un entier.
         match unsafe { ioctl::power(fd, 2) } {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(Chip { calibration }),
             Err(e) => say(&format!("allumage de la puce, essai {attempt} : {e}")),
         }
         // SAFETY: comme ci-dessus.
@@ -260,21 +266,23 @@ fn find_patches(folder: &Path, prefix: &str, rom: bool) -> io::Result<Vec<(Patch
     names.into_iter().map(read).collect()
 }
 
-/// Donne au pilote les réglages d'usine de la radio, puis demande une interface réseau.
-pub fn enable(calibration: Option<&[u8]>) -> io::Result<()> {
-    load("wmt_chrdev_wifi")?;
-    load("wlan_drv_gen4m")?;
-    let mut switch = open("wmtWifi")?;
-    if let Some(data) = calibration {
-        // Le pilote attend tout en une seule écriture.
-        let message = [b"WR-BUF:NVRAM", data].concat();
-        match switch.write_all(&message) {
-            Ok(()) => say("réglages d'usine transmis"),
-            Err(e) => say(&format!("réglages d'usine refusés : {e}")),
+impl Chip {
+    /// Donne au pilote les réglages d'usine de la radio, puis demande une interface réseau.
+    pub fn enable(&self) -> io::Result<()> {
+        load("wmt_chrdev_wifi")?;
+        load("wlan_drv_gen4m")?;
+        let mut switch = open("wmtWifi")?;
+        if let Some(data) = &self.calibration {
+            // Le pilote attend tout en une seule écriture.
+            let message = [b"WR-BUF:NVRAM", data.as_slice()].concat();
+            match switch.write_all(&message) {
+                Ok(()) => say("réglages d'usine transmis"),
+                Err(e) => say(&format!("réglages d'usine refusés : {e}")),
+            }
         }
+        say("allumage du Wi-Fi");
+        switch.write_all(b"1")
     }
-    say("allumage du Wi-Fi");
-    switch.write_all(b"1")
 }
 
 /// Éteint la partie Wi-Fi de la puce.

@@ -59,3 +59,10 @@ uptime
 hwclock
 pidof
 printf
+ip
+ifconfig
+route
+ping
+nslookup
+wget
+udhcpc

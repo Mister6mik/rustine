@@ -7,11 +7,12 @@ out=$here/out
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 chmod 755 "$root"
-mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "$root"/root
+mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "$root"/root "$root"/etc
 bin=$here/../target/armv7-unknown-linux-musleabihf/release
 install -m 755 "$bin/init" "$root/init"
 install -m 755 "$bin/interface" "$root/sbin/interface"
 install -m 755 "$bin/wifi" "$root/bin/wifi"
+install -m 755 "$here/adresse.sh" "$root/etc/adresse.sh"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")
     id=$(basename "$folder")

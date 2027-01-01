@@ -224,7 +224,7 @@ def screen(m):
     m.expect(b"interface: accueil")
 
     m.send(b"killall interface\n")
-    m.expect(b"init: interface terminee, relance")
+    m.expect(b"init: interface termine, relance")
     m.expect(b"interface: ecran :")
     time.sleep(2)
     check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(100, 480)) == "1e2327")
@@ -462,9 +462,9 @@ def apps():
 
 def phone_disk(folder):
     """Fabrique un disque partitionné comme le téléphone : `super`, avec un faux `vendor`, `nvdata`, et nos outils."""
-    def ext4(name, content, megabytes):
+    def ext4(name, content, megabytes, *options):
         path = os.path.join(folder, name + ".ext4")
-        subprocess.run(["mkfs.ext4", "-q", "-d", content, path, f"{megabytes}M"], check=True)
+        subprocess.run(["mkfs.ext4", "-q", *options, "-d", content, path, f"{megabytes}M"], check=True)
         with open(path, "rb") as image:
             return image.read()
 
@@ -473,7 +473,9 @@ def phone_disk(folder):
     with open(os.path.join(vendor, "lib/modules/wmt_drv.ko"), "w") as module:
         module.write("ceci n'est pas un pilote")
     nvdata = os.path.join(folder, "nvdata")
+    data = os.path.join(folder, "data")
     os.makedirs(nvdata)
+    os.makedirs(data)
     vendor = ext4("vendor", vendor, 8)
     start = 2048  # secteur de `vendor` dans `super`
     table = struct.pack("<36s4I", b"vendor", 1, 0, 1, 0) + struct.pack("<QIQI", len(vendor) // 512, 0, start, 0)
@@ -482,6 +484,7 @@ def phone_disk(folder):
         "super": b"".join((bytes(4096), struct.pack("<II32sIII", 0x616C4467, 52, b"", 65536, 2, 4096).ljust(8192, b"\0"),
                            (header.ljust(128, b"\0") + table).ljust(start * 512 - 12288, b"\0"), vendor)),
         "nvdata": ext4("nvdata", nvdata, 4),
+        "userdata": ext4("data", data, 16, "-L", "RUSTINE"),
         "essai": ext4("essai", os.path.join(HERE, "out", "hostapd"), 32),
     }
     disk = os.path.join(folder, "disque.img")
@@ -498,30 +501,80 @@ def phone_disk(folder):
     return disk
 
 
+def start_hostapd(m):
+    m.send(b"$L/ld-linux-armhf.so.3 --library-path $L/arm-linux-gnueabihf /mnt/usr/sbin/hostapd -B /tmp/b > /tmp/h\n")
+    m.expect(PROMPT)
+
+
 def wifi():
     print("--- Wi-Fi, avec une borne simulée", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         m = Machine(disk=phone_disk(folder))
+        m.expect(b"init: stockage : vda3 dans /data")
+        m.send(b"\n")
         m.expect(PROMPT)
         # Sans wlan0, il faut démarrer la puce : c'est impossible ici, mais tout ce qui précède doit marcher.
-        m.sh("busybox ip link set wlan0 name cache0")
-        out = m.sh("wifi")
-        check("le pilote est cherché dans la partition vendor", "allumage de la puce radio" in out and "ÉCHEC" in out, out)
+        m.sh("ip link set wlan0 name cache0")
+        out = m.sh("wifi; cat /data/wifi.txt")
+        check("le pilote est cherché dans la partition vendor", "La radio ne s'allume pas." in out
+              and "allumage de la puce radio" in out and "ÉCHEC" in out, out)
         out = m.sh("ls /vendor/lib/modules; mount")
         check("vendor est en lecture seule", "wmt_drv.ko" in out and re.search(r"/vendor type ext4 \(ro,", out), out)
-        m.sh("busybox ip link set cache0 name wlan0")
+        m.sh("ip link set cache0 name wlan0")
 
-        m.sh("mkdir /mnt; mount -t ext4 -o ro /dev/vda3 /mnt")
+        m.sh("mkdir /mnt; mount -t ext4 -o ro /dev/vda4 /mnt")
         m.sh("echo interface=wlan1 > /tmp/b; echo ssid=Chez Ferris >> /tmp/b; echo channel=6 >> /tmp/b")
         m.sh("echo hw_mode=g >> /tmp/b; echo wpa=2 >> /tmp/b; echo wpa_passphrase=rustine42 >> /tmp/b")
         m.sh("echo wpa_key_mgmt=WPA-PSK >> /tmp/b; echo rsn_pairwise=CCMP >> /tmp/b; L=/mnt/usr/lib")
-        m.send(b"$L/ld-linux-armhf.so.3 --library-path $L/arm-linux-gnueabihf /mnt/usr/sbin/hostapd /tmp/b > /tmp/h &\n")
-        time.sleep(4)
+        m.sh("echo wpa_group_rekey=20 >> /tmp/b")
+        start_hostapd(m)
+        m.sh("ifconfig wlan1 10.42.0.1; echo interface wlan1 > /tmp/d; echo start 10.42.0.20 >> /tmp/d")
+        m.sh("echo end 10.42.0.20 >> /tmp/d; echo option dns 10.42.0.1 >> /tmp/d; echo lease_file /tmp/l >> /tmp/d")
+        m.sh("echo option router 10.42.0.254 >> /tmp/d; touch /tmp/l; busybox udhcpd /tmp/d")
+        out = m.sh("wifi")
+        check("la borne est trouvée", re.search(r"-\d+ dBm  WPA2 +Chez Ferris", out) and "1 réseau(x)" in out,
+              out + m.sh("cat /tmp/h"))
+
+        def connect(password):
+            m.send(b"wifi 'Chez Ferris'\n")
+            m.expect("(invisible) : ".encode())
+            time.sleep(0.5)
+            m.send(password + b"\n")
+            return m.expect(PROMPT)
+        out = connect(b"mauvais-secret")
+        check("un mauvais mot de passe est refusé", "Mot de passe refusé." in out, out + m.sh("cat /data/wifi.txt /tmp/h"))
+        out = connect(b"rustine42")
+        check("connexion WPA2 et adresse IP", "Connecté à Chez Ferris, adresse 10.42.0.20" in out,
+              out + m.sh("cat /data/wifi.txt; dmesg | tail -20"))
+        out = m.sh("cat /etc/resolv.conf; route -n; ls -ld /run/wifi /data/wifi/*")
+        check("DNS et route en place, fichiers privés", "nameserver 10.42.0.1" in out and re.search(r"0\.0\.0\.0 +10\.42\.0\.254", out)
+              and "drwx------" in out and re.search(r"-rw-------.*/data/wifi/reseaux", out), out)
+        m.sh("killall hostapd ld-linux-armhf.so.3")
+        m.expect(b"wifi: connexion rompue")
         m.send(b"\n")
         m.expect(PROMPT)
-        out = m.sh("wifi")
-        check("la borne est trouvée", re.search(r"-\d+ dBm  2437 MHz  WPA2 +Chez Ferris", out) and "1 réseau(x)" in out,
-              out + m.sh("cat /tmp/h"))
+        start_hostapd(m)
+        m.sh("ifconfig wlan1 10.42.0.1")
+        m.expect(b"wifi: adresse obtenue")
+        check("la connexion est reprise toute seule", True)
+        time.sleep(25)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("wifi; dmesg | grep -c 'connexion rompue'")
+        check("la connexion tient quand la borne change de clé de groupe", "(connu)" in out and "adresse 10.42.0.20" in out
+              and re.search(r"^1\r?$", out, re.M), out)
+        m.send(b"killall wifi\n")
+        m.expect(b"wifi: adresse obtenue")
+        check("arrêté proprement, le Wi-Fi revient et se reconnecte", True)
+        m.send(b"killall -9 wifi\n")
+        m.expect(b"wifi: le dernier allumage a mal fini")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("sleep 1; ps | grep -v grep | grep udhcpc; cat /run/wifi/etat")
+        check("après un plantage, la radio ne se rallume pas seule", "udhcpc -f" not in out and "eteint" in out, out)
+        out = m.sh("dmesg; cat /data/wifi.txt /data/journal.txt")
+        check("ni mot de passe ni nom de réseau dans les journaux", "rustine42" not in out and "Ferris" not in out
+              and "mauvais-secret" not in out, out)
 
 
 SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "wifi": wifi}

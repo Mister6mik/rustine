@@ -10,4 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "kmod", "mount", "net", "poll", "socket", "user"] }
+aes-kw = "0.2"
+commun = { path = "../commun" }
+hmac = "0.12"
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "kmod", "mount", "net", "poll", "process", "signal", "socket", "term", "user"] }
+pbkdf2 = "0.12"
+sha1 = "0.10"
+subtle = "2"
