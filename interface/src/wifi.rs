@@ -1,4 +1,4 @@
-//! Écran Wi-Fi des réglages : réseaux alentour, mot de passe et état de la connexion.
+//! Écran Wi-Fi des réglages : réseaux alentour, mot de passe et suivi de la connexion.
 //!
 //! Le service `wifi` fait le travail. Cet écran lit l'état qu'il publie et lui donne des
 //! ordres, sans jamais l'attendre.
@@ -7,50 +7,98 @@ use std::time::{Duration, Instant};
 
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
+    dialog::{Answer, Dialog},
+    icons,
     keyboard::{self, Keyboard},
-    protocol::Header,
+    protocol::{self, Header, Sign},
     text,
     theme::{self, MARGIN},
-    widgets::{self, Kind, Phase as Touching, Press, TOUCH, Touch},
+    widgets::{self, Kind, Press, TOUCH, Touch},
 };
-use commun::wifi::{Name, Network, Order, Phase, Secret, State};
+use commun::wifi::{Name, Network, Order, Phase, Secret, Security, State, Step};
 
-use crate::app::TOP;
+use crate::{
+    app::TOP,
+    page::{Button, End, Hit, Item, Lead, Page, Row},
+};
 
-const ROW: f32 = 60.0;
-/// Haut de la liste, sous les deux lignes d'état.
-const LIST: f32 = TOP + 68.0;
-/// Le doigt peut trembler d'autant sans faire défiler.
-const SLACK: f32 = 8.0;
 /// Temps entre deux lectures de l'état.
 const REFRESH: Duration = Duration::from_millis(400);
 /// Temps entre deux recherches, tant que la liste est affichée sans connexion.
 const SEARCH: Duration = Duration::from_secs(20);
+/// Temps laissé au service pour commencer une connexion demandée.
+const GRACE: Duration = Duration::from_secs(3);
+/// Une étape plus longue mérite une explication.
+const SLOW: Duration = Duration::from_secs(10);
+/// Longueurs permises par WPA2.
+const SHORTEST: usize = 8;
+const LONGEST: usize = 63;
 
-/// Doigt posé sur la liste.
-#[derive(Clone, Copy, Debug)]
-struct Drag {
-    finger: usize,
-    /// Hauteur du doigt et défilement au départ.
-    start: f32,
-    offset: f32,
-    row: Option<usize>,
-    moved: bool,
+/// Ce que fait un appui.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    Toggle,
+    /// Rejoindre ce réseau.
+    Join(Network),
+    /// Montrer le réseau connecté.
+    Details(Name),
+    /// Suivre la connexion en cours.
+    Follow(Name),
+    Forget,
+    Cancel,
+    Retry,
+}
+
+/// Une connexion demandée, suivie étape par étape.
+#[derive(Debug)]
+struct Joining {
+    name: Name,
+    /// Gardé pour réessayer, jusqu'à la connexion ou la sortie de l'écran.
+    secret: Option<Secret>,
+    asked_at: Instant,
+    /// Le service s'en occupe, ou s'en est occupé.
+    seen: bool,
+    step: Step,
+    step_at: Instant,
+    slow: bool,
+    /// Pourquoi elle a échoué.
+    failure: Option<String>,
+}
+
+impl Joining {
+    fn new(name: Name, secret: Option<Secret>) -> Self {
+        Self {
+            name,
+            secret,
+            asked_at: Instant::now(),
+            seen: false,
+            step: Step::default(),
+            step_at: Instant::now(),
+            slow: false,
+            failure: None,
+        }
+    }
+}
+
+/// Mot de passe en train d'être tapé.
+#[derive(Debug)]
+struct Password {
+    name: Name,
+    secret: Secret,
+    visible: bool,
+    /// La borne vient de le refuser.
+    refused: bool,
 }
 
 /// Ce que l'écran montre.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 enum View {
     #[default]
     List,
-    /// Mot de passe d'un réseau, en train d'être tapé.
-    Password {
-        name: Name,
-        secret: Secret,
-        visible: bool,
-    },
-    /// Un réseau connu.
-    Detail(Name),
+    Password(Password),
+    Joining(Joining),
+    /// Le réseau connecté.
+    Details(Name),
 }
 
 /// L'écran Wi-Fi.
@@ -58,69 +106,97 @@ pub struct Panel {
     /// Dernier état lu. `None` si le service ne répond pas.
     state: Option<State>,
     view: View,
-    offset: f32,
-    drag: Option<Drag>,
+    page: Page<Action>,
+    /// « Oublier ce réseau ? »
+    question: Option<Dialog>,
     press: Press,
-    /// Boutons affichés, dans l'ordre de `view`.
-    buttons: Vec<Rect>,
+    /// « Montrer », puis « Se connecter », sur l'écran du mot de passe.
+    buttons: [Rect; 2],
     keyboard: Keyboard,
     read_at: Instant,
     search_at: Instant,
     changed: bool,
+    /// Tout est à redessiner.
+    redraw: bool,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self::with_state(State::read())
+    }
 }
 
 impl Panel {
-    pub fn new() -> Self {
-        Self::with_state(State::read())
-    }
-
     fn with_state(state: Option<State>) -> Self {
         Self {
             state,
             view: View::List,
-            offset: 0.0,
-            drag: None,
+            page: Page::default(),
+            question: None,
             press: Press::default(),
-            buttons: Vec::new(),
-            keyboard: Keyboard::default(),
+            buttons: [Rect::default(); 2],
+            keyboard: Keyboard::password(),
             read_at: Instant::now() + REFRESH,
             search_at: Instant::now(),
             changed: true,
+            redraw: true,
         }
     }
 
     pub fn header(&self) -> Header {
         let title = match self.view {
             View::List => "Wi-Fi",
-            View::Password { .. } => "Mot de passe",
-            View::Detail(_) => "Réseau",
+            View::Password(_) => "Mot de passe",
+            View::Joining(_) => "Connexion",
+            View::Details(_) => "Réseau",
         };
+        let ready = !matches!(self.phase(), Phase::Off | Phase::Starting);
+        let search = matches!(self.view, View::List) && ready;
         Header {
             back: true,
+            action: search.then(|| protocol::Action {
+                sign: Sign::Word,
+                label: "Chercher".to_owned(),
+            }),
             ..Header::new(title)
         }
     }
 
     /// Flèche retour. Renvoie `false` s'il faut quitter cet écran.
     pub fn back(&mut self) -> bool {
-        if self.view == View::List {
+        if self.question.take().is_some() {
+            self.redraw = true;
+            return true;
+        }
+        if matches!(self.view, View::List) {
             return false;
         }
         self.show(View::List);
         true
     }
 
+    /// « Chercher », dans l'en-tête.
+    pub fn action(&mut self) {
+        self.order(&Order::Search);
+    }
+
     /// Oublie les doigts posés.
     pub fn release(&mut self) {
-        self.drag = None;
+        self.page.release();
         self.press = Press::default();
         self.keyboard.release();
         self.changed = true;
     }
 
     fn show(&mut self, view: View) {
+        if matches!(view, View::Password(_)) {
+            self.keyboard = Keyboard::password();
+        }
         self.view = view;
-        self.release();
+        self.page = Page::default();
+        self.press = Press::default();
+        self.question = None;
+        self.redraw = true;
     }
 
     pub fn deadline(&self) -> Instant {
@@ -135,17 +211,56 @@ impl Panel {
             return;
         }
         self.read_at = Instant::now() + REFRESH;
-        let state = State::read();
-        if state != self.state {
-            self.state = state;
-            self.changed = true;
-        }
-        let idle = self.view == View::List
-            && self.drag.is_none()
+        self.receive(State::read());
+        let idle = matches!(self.view, View::List)
+            && self.question.is_none()
             && self.phase() == Phase::On
             && self.state.as_ref().is_some_and(|state| !state.searching);
         if idle && self.search_at <= Instant::now() {
             self.order(&Order::Search);
+        }
+    }
+
+    /// Prend en compte un nouvel état du service.
+    pub fn receive(&mut self, state: Option<State>) {
+        if state != self.state {
+            self.state = state;
+            self.changed = true;
+        }
+        let (View::Joining(joining), Some(state)) = (&mut self.view, &self.state) else {
+            return;
+        };
+        let here = state.current.as_ref() == Some(&joining.name);
+        match state.phase {
+            Phase::Connected if here => self.show(View::List),
+            Phase::Connecting if here => {
+                joining.seen = true;
+                if joining.step != state.step || joining.failure.take().is_some() {
+                    (joining.step, joining.step_at) = (state.step, Instant::now());
+                }
+                let slow = joining.step_at.elapsed() >= SLOW;
+                self.changed |= slow != joining.slow;
+                joining.slow = slow;
+            }
+            // L'ordre n'est peut-être pas encore lu : ce problème serait alors un ancien.
+            _ if !joining.seen && joining.asked_at.elapsed() < GRACE => {}
+            _ if state.refused => {
+                let (name, secret) = (joining.name.clone(), joining.secret.take());
+                self.show(View::Password(Password {
+                    name,
+                    secret: secret.unwrap_or_default(),
+                    visible: true,
+                    refused: true,
+                }));
+            }
+            _ => {
+                let problem = state.problem.as_deref();
+                let problem = problem.unwrap_or("La connexion n'a pas abouti.");
+                if joining.failure.as_deref() != Some(problem) {
+                    joining.failure = Some(problem.to_owned());
+                    self.changed = true;
+                }
+            }
         }
     }
 
@@ -155,7 +270,14 @@ impl Panel {
         }
         // Un service absent se voit déjà à son état.
         let _ = order.send();
+        // La réponse vient vite : inutile d'attendre la prochaine lecture prévue.
+        self.read_at = Instant::now() + REFRESH / 4;
         self.changed = true;
+    }
+
+    fn join(&mut self, name: Name, secret: Option<Secret>) {
+        self.order(&Order::Connect(name.clone(), secret.clone()));
+        self.show(View::Joining(Joining::new(name, secret)));
     }
 
     fn phase(&self) -> Phase {
@@ -166,374 +288,415 @@ impl Panel {
         self.state.as_ref().map_or(&[], |state| &state.networks)
     }
 
-    fn is_current(&self, name: &Name) -> bool {
-        let current = self.state.as_ref().and_then(|state| state.current.as_ref());
-        current == Some(name)
-    }
-
     pub fn touch(&mut self, touch: Touch, height: f32) {
-        self.changed = true;
-        let chosen = self.press.handle(touch, &self.buttons);
-        if matches!(self.view, View::Password { .. }) {
-            let typed = self.keyboard.handle(touch, height - keyboard::HEIGHT);
-            self.type_bytes(&typed);
-        }
-        if let Some(button) = chosen {
-            self.activate(button);
-        } else if self.view == View::List {
-            self.drag(touch);
-        }
-    }
-
-    fn activate(&mut self, button: usize) {
-        let off = self.phase() == Phase::Off;
-        match (&mut self.view, button) {
-            (View::List, 0) if off => self.order(&Order::TurnOn),
-            (View::List, 0) => self.order(&Order::TurnOff),
-            (View::List, _) => self.order(&Order::Search),
-            (View::Password { visible, .. }, 0) => *visible = !*visible,
-            (View::Password { .. }, _) => self.submit(),
-            (View::Detail(name), 0) => {
+        if let Some(dialog) = &mut self.question {
+            self.changed = true;
+            let answer = dialog.touch(touch);
+            if answer == Some(1)
+                && let View::Details(name) = &self.view
+            {
                 let order = Order::Forget(name.clone());
                 self.order(&order);
                 self.show(View::List);
+            } else if answer.is_some() {
+                self.question = None;
+                self.redraw = true;
             }
-            (View::Detail(name), _) => {
-                let order = Order::Connect(name.clone(), None);
-                self.order(&order);
+            return;
+        }
+        if let View::Password(password) = &mut self.view {
+            self.changed = true;
+            let chosen = self.press.handle(touch, &self.buttons);
+            let typed = self.keyboard.handle(touch, height - keyboard::HEIGHT);
+            match chosen {
+                Some(0) => password.visible = !password.visible,
+                Some(_) => self.submit(),
+                None => self.type_bytes(&typed),
+            }
+            return;
+        }
+        if let Some(Hit::Chosen(action)) = self.page.touch(touch) {
+            self.act(action);
+        }
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Toggle if self.phase() == Phase::Off => self.order(&Order::TurnOn),
+            Action::Toggle => self.order(&Order::TurnOff),
+            Action::Join(network) => {
+                if network.known || network.security == Security::Open {
+                    self.join(network.name, None);
+                } else {
+                    self.show(View::Password(Password {
+                        name: network.name,
+                        secret: Secret::default(),
+                        visible: false,
+                        refused: false,
+                    }));
+                }
+            }
+            Action::Details(name) => self.show(View::Details(name)),
+            Action::Follow(name) => self.show(View::Joining(Joining::new(name, None))),
+            Action::Forget => {
+                let erase = Answer::new("Oublier").kind(Kind::Danger);
+                self.question = Some(Dialog::new(
+                    "Oublier ce réseau ?",
+                    "Il faudra retaper son mot de passe.",
+                    [Answer::new("Annuler"), erase],
+                ));
+                self.redraw = true;
+            }
+            Action::Cancel => {
+                self.order(&Order::Cancel);
                 self.show(View::List);
+            }
+            Action::Retry => {
+                if let View::Joining(joining) = &mut self.view {
+                    let (name, secret) = (joining.name.clone(), joining.secret.take());
+                    let network = self.networks().iter().find(|n| n.name == name);
+                    match network.filter(|_| secret.is_none()).cloned() {
+                        // L'écran a été quitté entre-temps : le mot de passe est oublié.
+                        Some(network) => self.act(Action::Join(network)),
+                        None => self.join(name, secret),
+                    }
+                }
             }
         }
     }
 
     fn submit(&mut self) {
-        let View::Password { name, secret, .. } = &self.view else {
-            return;
-        };
-        if is_ready(secret) {
-            let order = Order::Connect(name.clone(), Some(secret.clone()));
-            self.order(&order);
-            self.show(View::List);
+        if let View::Password(password) = &mut self.view
+            && is_ready(&password.secret)
+        {
+            let secret = std::mem::take(&mut password.secret);
+            let name = password.name.clone();
+            self.join(name, Some(secret));
         }
     }
 
     fn type_bytes(&mut self, bytes: &[u8]) {
-        let View::Password { secret, .. } = &mut self.view else {
+        let View::Password(password) = &mut self.view else {
             return;
         };
+        let secret = &mut password.secret.0;
         match bytes {
-            [] => {}
-            [0x7f] => {
-                secret.0.pop();
-            }
-            b"\r" => self.submit(),
-            // Un mot de passe WPA2 n'a pas d'accent. Le reste est une flèche ou un raccourci.
-            [byte @ b' '..=b'~'] if secret.0.len() < 63 => secret.0.push(char::from(*byte)),
-            _ => {}
+            [0x7f] => drop(secret.pop()),
+            b"\r" => return self.submit(),
+            // Un mot de passe WPA2 n'a pas d'accent. Le reste est un raccourci.
+            [byte @ b' '..=b'~'] if secret.len() < LONGEST => secret.push(char::from(*byte)),
+            _ => return,
         }
+        password.refused = false;
         self.changed = true;
     }
 
-    /// Bas de la partie qui défile.
-    fn bottom(&self) -> f32 {
-        self.buttons.first().map_or(LIST, |button| button.y) - MARGIN
-    }
-
-    fn rows_height(&self) -> f32 {
-        self.networks().iter().map(|_| ROW).sum()
-    }
-
-    fn row_at(&self, y: f32) -> Option<usize> {
-        let mut bottom = LIST - self.offset;
-        self.networks().iter().position(|_| {
-            bottom += ROW;
-            (bottom - ROW..bottom).contains(&y)
-        })
-    }
-
-    fn drag(&mut self, touch: Touch) {
-        match (touch.phase, self.drag) {
-            (Touching::Down, None) if (LIST..self.bottom()).contains(&touch.at.y) => {
-                self.drag = Some(Drag {
-                    finger: touch.finger,
-                    start: touch.at.y,
-                    offset: self.offset,
-                    row: self.row_at(touch.at.y),
-                    moved: false,
-                });
-            }
-            (Touching::Move, Some(mut drag)) if drag.finger == touch.finger => {
-                let distance = touch.at.y - drag.start;
-                drag.moved |= distance.abs() > SLACK;
-                self.drag = Some(drag);
-                if drag.moved {
-                    self.offset = (drag.offset - distance).clamp(0.0, self.most());
-                }
-            }
-            (Touching::Up, Some(drag)) if drag.finger == touch.finger => {
-                self.drag = None;
-                let row = drag.row.filter(|_| !drag.moved);
-                if let Some(network) = row.and_then(|row| self.networks().get(row)) {
-                    self.choose(&network.clone());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Défilement le plus grand.
-    fn most(&self) -> f32 {
-        (self.rows_height() + LIST - self.bottom()).max(0.0)
-    }
-
-    fn choose(&mut self, network: &Network) {
-        let name = network.name.clone();
-        if network.known || self.is_current(&name) {
-            self.show(View::Detail(name));
-        } else if network.security == commun::wifi::Security::Open {
-            self.order(&Order::Connect(name, None));
-        } else if network.security.is_supported() {
-            self.show(View::Password {
-                name,
-                secret: Secret::default(),
-                visible: false,
-            });
-        }
-    }
-
     pub fn draw(&mut self, canvas: &mut Canvas, full: bool) {
-        if !std::mem::take(&mut self.changed) && !full {
+        let full = std::mem::take(&mut self.redraw) || full;
+        if !std::mem::take(&mut self.changed) && !full && !self.page.has_changed() {
             return;
         }
         let height = canvas.height();
-        canvas.fill(Rect::new(0.0, TOP, WIDTH, height - TOP), theme::BACKGROUND);
-        match &self.view {
-            View::List => self.draw_list(canvas),
-            View::Password {
-                name,
-                secret,
-                visible,
-            } => {
-                let top = TOP + 124.0;
-                self.buttons = widgets::pair(top).to_vec();
-                draw_password(canvas, name, secret, *visible);
-                let pressed = self.press.current();
-                let eye = if *visible { "Cacher" } else { "Montrer" };
-                let kind = if is_ready(secret) {
-                    Kind::Main
-                } else {
-                    Kind::Secondary
-                };
-                let labels = [(eye, Kind::Secondary), ("Se connecter", kind)];
-                for (index, (place, (label, kind))) in self.buttons.iter().zip(labels).enumerate() {
-                    widgets::button(canvas, *place, kind, None, label, pressed == Some(index));
-                }
-                self.keyboard.draw(canvas, height - keyboard::HEIGHT);
-            }
-            View::Detail(name) => {
-                let name = name.clone();
-                self.draw_detail(canvas, &name);
-            }
-        }
-    }
-
-    fn draw_list(&mut self, canvas: &mut Canvas) {
-        let (title, detail) = self.summary();
-        let title = fit(canvas, text::LABEL, &title, WIDTH - 2.0 * MARGIN);
-        canvas.text(at(MARGIN, TOP + 8.0), text::LABEL, theme::TEXT, &title);
-        let problem = self.state.as_ref().is_some_and(|s| s.problem.is_some());
-        let color = if problem {
-            theme::GLUE
-        } else {
-            theme::TEXT_SOFT
-        };
-        canvas.text(at(MARGIN, TOP + 34.0), text::DETAIL, color, &detail);
-
-        let place = canvas.height() - MARGIN - TOUCH;
-        let pressed = self.press.current();
-        let off = self.phase() == Phase::Off;
-        let labels: &[(&str, Kind)] = if self.state.is_none() {
-            self.buttons.clear();
+        if let View::Password(password) = &self.view {
+            let keyboard = height - keyboard::HEIGHT;
+            let area = Rect::new(0.0, TOP, WIDTH, keyboard - TOP);
+            canvas.fill(area, theme::BACKGROUND);
+            self.buttons = draw_password(canvas, password, self.press.current(), keyboard);
+            self.keyboard.draw(canvas, keyboard);
             return;
-        } else if off {
-            self.buttons = vec![Rect::new(MARGIN, place, WIDTH - 2.0 * MARGIN, TOUCH)];
-            &[("Allumer", Kind::Main)]
-        } else {
-            self.buttons = widgets::pair(place).to_vec();
-            &[("Éteindre", Kind::Secondary), ("Chercher", Kind::Secondary)]
-        };
-        for (index, (place, (label, kind))) in self.buttons.iter().zip(labels).enumerate() {
-            widgets::button(canvas, *place, *kind, None, label, pressed == Some(index));
         }
-        if !off {
-            self.offset = self.offset.min(self.most());
-            let bottom = self.bottom();
-            canvas.clipped(LIST, bottom, |canvas| self.draw_rows(canvas));
+        // La page ne doit pas repasser sur la question.
+        if self.question.is_none() || full {
+            self.page.set(self.items());
+            self.page.draw(canvas, (TOP, height), full);
+        }
+        if let Some(dialog) = &mut self.question {
+            dialog.draw(canvas, full);
         }
     }
 
-    /// Deux lignes : où en est le Wi-Fi, et une précision.
-    fn summary(&self) -> (String, String) {
+    fn items(&self) -> Vec<Item<Action>> {
+        match &self.view {
+            View::Joining(joining) => self.joining_items(joining),
+            View::Details(name) => self.detail_items(name),
+            View::List | View::Password(_) => self.list_items(),
+        }
+    }
+
+    fn list_items(&self) -> Vec<Item<Action>> {
+        let soft = |text: &str| Item::Text(text.to_owned(), theme::TEXT_SOFT);
         let Some(state) = &self.state else {
-            return (
-                "Indisponible".to_owned(),
-                "Le service Wi-Fi ne répond pas.".to_owned(),
-            );
+            return vec![soft("Le service Wi-Fi ne répond pas.")];
         };
-        let name = state.current.as_ref().map(Name::to_string);
-        let name = name.unwrap_or_default();
-        let (title, detail) = match state.phase {
-            Phase::Off => ("Éteint".to_owned(), ""),
-            Phase::Starting => ("Allumage de la radio…".to_owned(), "Quelques secondes."),
-            Phase::On if state.searching => ("Recherche des réseaux…".to_owned(), ""),
-            Phase::On => ("Allumé".to_owned(), "Choisis un réseau."),
-            Phase::Connecting => (format!("Connexion à {name}…"), ""),
-            Phase::Connected => (format!("Connecté à {name}"), ""),
+        let on = state.phase != Phase::Off;
+        let word = match state.phase {
+            Phase::Off => "Désactivé",
+            Phase::Starting => "Allumage, quelques secondes",
+            _ => "Activé",
         };
-        let detail = match (&state.problem, &state.address) {
-            (Some(problem), _) => problem.clone(),
-            (None, Some(address)) => format!("Adresse {address}"),
-            (None, None) => detail.to_owned(),
-        };
-        (title, detail)
-    }
-
-    fn draw_rows(&self, canvas: &mut Canvas) {
-        let top = LIST - self.offset;
-        let paper = Rect::new(MARGIN, top, WIDTH - 2.0 * MARGIN, self.rows_height());
-        canvas.rounded(paper, theme::RADIUS, theme::SURFACE);
-        let pressed = self.drag.filter(|drag| !drag.moved).and_then(|d| d.row);
-        let mut y = top;
-        for (index, network) in self.networks().iter().enumerate() {
-            let usable = network.security.is_supported();
-            let (ink, soft) = if pressed == Some(index) && usable {
-                let row = Rect::new(MARGIN, y, paper.w, ROW);
-                canvas.rounded(row, theme::RADIUS, theme::TEXT);
-                (theme::BACKGROUND, theme::BACKGROUND)
-            } else {
-                if index > 0 {
-                    canvas.fill(Rect::new(MARGIN, y, paper.w, 1.0), theme::LINE);
-                }
-                let ink = if usable {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_SOFT
-                };
-                (ink, theme::TEXT_SOFT)
-            };
-            let strength = strength(network.signal);
-            let width = canvas.measure(text::DETAIL, strength);
-            let right = MARGIN + paper.w - 16.0;
-            canvas.text(at(right - width, y + 20.0), text::DETAIL, soft, strength);
-            let mut left = MARGIN + 16.0;
-            if self.is_current(&network.name) && self.phase() == Phase::Connected {
-                canvas.disc(at(left + 5.0, y + 20.0), 5.0, theme::PATCH);
-                left += 18.0;
+        let switch = Row::new("Wi-Fi", word, Action::Toggle).end(End::Switch(on));
+        let mut items = vec![Item::Rows(vec![switch])];
+        if let Some(problem) = &state.problem {
+            items.push(Item::Text(problem.clone(), theme::GLUE));
+        }
+        if !on {
+            items.push(soft("Active le Wi-Fi pour voir les réseaux à portée."));
+            return items;
+        }
+        let mut group = |title: &str, rows: Vec<Row<Action>>| {
+            if !rows.is_empty() {
+                items.push(Item::Heading(title.to_owned()));
+                items.push(Item::Rows(rows));
             }
-            let room = right - width - 12.0 - left;
-            let name = fit(canvas, text::LABEL, &network.name.to_string(), room);
-            canvas.text(at(left, y + 8.0), text::LABEL, ink, &name);
-            canvas.text(
-                at(MARGIN + 16.0, y + 32.0),
-                text::DETAIL,
-                soft,
-                &kind(network),
-            );
-            y += ROW;
-        }
-    }
-
-    fn draw_detail(&mut self, canvas: &mut Canvas, name: &Name) {
-        let room = WIDTH - 2.0 * MARGIN;
-        let title = fit(canvas, text::TITLE, &name.to_string(), room);
-        canvas.text(at(MARGIN, TOP + 16.0), text::TITLE, theme::TEXT, &title);
-        let here = self.is_current(name) && self.phase() == Phase::Connected;
-        let mut lines = Vec::new();
-        if here {
-            lines.push("Connecté".to_owned());
-            let address = self.state.as_ref().and_then(|s| s.address.as_ref());
-            lines.extend(address.map(|address| format!("Adresse {address}")));
-        }
-        match self.networks().iter().find(|n| n.name == *name) {
-            Some(network) => lines.push(format!(
-                "Protection {}, signal {}",
-                network.security.label(),
-                strength(network.signal).to_lowercase()
-            )),
-            None => lines.push("Hors de portée".to_owned()),
-        }
-        let mut y = TOP + 60.0;
-        for line in lines {
-            canvas.text(at(MARGIN, y), text::BODY, theme::TEXT_SOFT, &line);
-            y += 28.0;
-        }
-        let place = canvas.height() - MARGIN - TOUCH;
-        let mut labels = vec![("Oublier", Kind::Danger)];
-        self.buttons = if here {
-            vec![Rect::new(MARGIN, place, room, TOUCH)]
-        } else {
-            labels.push(("Se connecter", Kind::Main));
-            widgets::pair(place).to_vec()
         };
-        let pressed = self.press.current();
-        for (index, (place, (label, kind))) in self.buttons.iter().zip(labels).enumerate() {
-            widgets::button(canvas, *place, kind, None, label, pressed == Some(index));
+        if let Some(name) = &state.current {
+            let network = state.networks.iter().find(|n| n.name == *name);
+            let word = network.map_or("", |network| strength(network.signal));
+            let connected = state.phase == Phase::Connected;
+            let (title, detail, action) = if connected {
+                let address = state.address.as_deref().unwrap_or("inconnue");
+                let detail = format!("Adresse {address}");
+                ("Connecté", detail, Action::Details(name.clone()))
+            } else {
+                let step = steps(network).get(step_index(network, state.step)).copied();
+                let detail = step.unwrap_or_default().to_owned();
+                ("Connexion en cours", detail, Action::Follow(name.clone()))
+            };
+            let row = Row {
+                lead: Lead::Choice(connected),
+                word,
+                ..Row::new(name.to_string(), detail, action)
+            };
+            group(title, vec![row.end(End::Open)]);
         }
+        let mut others: Vec<_> = state.networks.iter().collect();
+        others.retain(|network| state.current.as_ref() != Some(&network.name));
+        others.sort_by_key(|network| std::cmp::Reverse(network.signal));
+        let (ready, strange): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|network| network.security.is_supported());
+        let row = |network: &Network| Row {
+            word: strength(network.signal),
+            action: (network.security.is_supported()).then(|| Action::Join(network.clone())),
+            ..Row::new(network.name.to_string(), kind(network), Action::Toggle)
+        };
+        let title = if state.searching {
+            "À portée, recherche en cours"
+        } else {
+            "À portée"
+        };
+        let none = ready.is_empty() && strange.is_empty() && state.current.is_none();
+        group(title, ready.into_iter().map(row).collect());
+        group(
+            "Pas encore compatibles",
+            strange.into_iter().map(row).collect(),
+        );
+        if none && state.phase == Phase::On {
+            items.push(soft(if state.searching {
+                "Recherche des réseaux."
+            } else {
+                "Aucun réseau à portée."
+            }));
+        }
+        items
+    }
+
+    fn joining_items(&self, joining: &Joining) -> Vec<Item<Action>> {
+        let network = self.networks().iter().find(|n| n.name == joining.name);
+        let current = step_index(network, joining.step);
+        let (text, color) = match &joining.failure {
+            Some(problem) => (problem.as_str(), theme::GLUE),
+            None if joining.slow => (slow_step(joining.step), theme::GLUE),
+            None => (
+                "Tu peux quitter cet écran, la connexion continue.",
+                theme::TEXT_SOFT,
+            ),
+        };
+        let button = |label, kind, action| Button {
+            label,
+            icon: None,
+            kind,
+            action,
+        };
+        let mut buttons = vec![button("Annuler", Kind::Secondary, Action::Cancel)];
+        if joining.slow || joining.failure.is_some() {
+            buttons.push(button("Réessayer", Kind::Main, Action::Retry));
+        }
+        vec![
+            Item::Title(joining.name.to_string()),
+            Item::Steps(steps(network).to_vec(), current),
+            Item::Text(text.to_owned(), color),
+            Item::Buttons(buttons),
+        ]
+    }
+
+    fn detail_items(&self, name: &Name) -> Vec<Item<Action>> {
+        let current = self.state.as_ref().filter(|state| {
+            state.current.as_ref() == Some(name) && state.phase == Phase::Connected
+        });
+        let network = self.networks().iter().find(|n| n.name == *name);
+        let mut lines = vec![match current {
+            Some(_) => "Connecté".to_owned(),
+            None => "Déconnecté".to_owned(),
+        }];
+        let address = current.and_then(|state| state.address.as_ref());
+        lines.extend(address.map(|address| format!("Adresse {address}")));
+        lines.push(network.map_or("Hors de portée".to_owned(), |network| {
+            let signal = strength(network.signal).to_lowercase();
+            format!("Signal {signal}, protection {}", network.security.label())
+        }));
+        let mut items = vec![Item::Title(name.to_string())];
+        let line = |line| Item::Text(line, theme::TEXT_SOFT);
+        items.extend(lines.into_iter().map(line));
+        items.push(Item::Buttons(vec![Button {
+            label: "Oublier ce réseau",
+            icon: None,
+            kind: Kind::Danger,
+            action: Action::Forget,
+        }]));
+        items
     }
 }
 
-/// Longueurs permises par WPA2.
-fn is_ready(secret: &Secret) -> bool {
-    secret.0.len() >= 8
-}
-
-fn draw_password(canvas: &mut Canvas, name: &Name, secret: &Secret, visible: bool) {
-    let room = WIDTH - 2.0 * MARGIN;
-    let title = fit(canvas, text::LABEL, &name.to_string(), room);
-    canvas.text(at(MARGIN, TOP + 12.0), text::LABEL, theme::TEXT, &title);
-    let field = Rect::new(MARGIN, TOP + 48.0, room, 56.0);
-    canvas.rounded(field, theme::RADIUS, theme::SURFACE);
-    let shown: String = if visible {
-        secret.0.clone()
+/// Étapes à montrer. Un réseau ouvert n'a pas de mot de passe à vérifier.
+fn steps(network: Option<&Network>) -> &'static [&'static str] {
+    if is_open(network) {
+        &["Réseau trouvé", "Adresse sur le réseau"]
     } else {
-        // Le dernier caractère reste visible, pour repérer une faute de frappe.
-        let hidden = secret.0.len().saturating_sub(1);
-        let last = secret.0.get(hidden..).unwrap_or_default();
-        "*".repeat(hidden) + last
-    };
-    // La fin compte : c'est là qu'on écrit.
-    let mut shown = shown.as_str();
-    while canvas.measure(text::KEY, shown) > room - 40.0 {
-        shown = shown.get(1..).unwrap_or_default();
+        &[
+            "Réseau trouvé",
+            "Vérification du mot de passe",
+            "Adresse sur le réseau",
+        ]
     }
-    let left = MARGIN + 16.0;
-    let end = left + canvas.text(at(left, field.y + 16.0), text::KEY, theme::TEXT, shown);
-    canvas.fill(
-        Rect::new(end + 2.0, field.y + 14.0, 2.0, 28.0),
-        theme::PATCH,
-    );
-    let hint = match secret.0.len() {
-        0 => "De 8 à 63 caractères.".to_owned(),
-        count @ ..8 => format!("Encore {} au moins.", 8 - count),
-        count => format!("{count} caractères."),
-    };
-    let under = at(MARGIN, TOP + 188.0);
-    canvas.text(under, text::DETAIL, theme::TEXT_SOFT, &hint);
 }
 
-/// Raccourcit un texte pour qu'il tienne dans `room`.
-fn fit(canvas: &mut Canvas, style: text::Style, text: &str, room: f32) -> String {
-    if canvas.measure(style, text) <= room {
-        return text.to_owned();
+fn step_index(network: Option<&Network>, step: Step) -> usize {
+    match step {
+        Step::Answer => 0,
+        Step::Password => 1,
+        Step::Address if is_open(network) => 1,
+        Step::Address => 2,
     }
-    let mut short = text.to_owned();
-    while short.pop().is_some() {
-        let candidate = format!("{}…", short.trim_end());
-        if canvas.measure(style, &candidate) <= room {
-            return candidate;
+}
+
+fn is_open(network: Option<&Network>) -> bool {
+    network.is_some_and(|network| network.security == Security::Open)
+}
+
+fn slow_step(step: Step) -> &'static str {
+    match step {
+        Step::Answer => "Le réseau tarde à répondre. Rapproche-toi, ou réessaie.",
+        Step::Password => "La vérification est plus longue que d'habitude.",
+        Step::Address => "Le réseau tarde à donner une adresse.",
+    }
+}
+
+fn is_ready(secret: &Secret) -> bool {
+    secret.0.len() >= SHORTEST
+}
+
+/// Dessine le réseau, le champ et le bouton. Renvoie les places de « Montrer » et de
+/// « Se connecter ».
+fn draw_password(
+    canvas: &mut Canvas,
+    password: &Password,
+    pressed: Option<usize>,
+    bottom: f32,
+) -> [Rect; 2] {
+    let Password {
+        name,
+        secret,
+        visible,
+        refused,
+    } = password;
+    let room = WIDTH - 2.0 * MARGIN;
+    let top = TOP + 8.0;
+    let name = name.to_string();
+    let title = canvas.paragraph(at(MARGIN, top), text::LABEL, theme::TEXT, &name, room);
+
+    let field = Rect::new(MARGIN, top + title + 12.0, room, 56.0);
+    let border = if *refused {
+        theme::DANGER
+    } else {
+        theme::OUTLINE
+    };
+    canvas.rounded(field, theme::RADIUS, border);
+    canvas.rounded(field.inset(2.0), theme::RADIUS - 2.0, theme::SURFACE);
+    let middle = field.center().y;
+    let word = if *visible { "Cacher" } else { "Montrer" };
+    let width = canvas.measure(text::LABEL, word);
+    let eye = Rect::new(
+        field.x + field.w - width - 28.0,
+        field.y + 4.0,
+        width + 24.0,
+        TOUCH,
+    );
+    let ink = if pressed == Some(0) {
+        canvas.rounded(eye, theme::RADIUS - 4.0, theme::TEXT);
+        theme::BACKGROUND
+    } else {
+        theme::TEXT
+    };
+    canvas.centered(eye, text::LABEL, ink, word);
+
+    let left = field.x + MARGIN;
+    let space = eye.x - 12.0 - left;
+    let end = if *visible {
+        // La fin compte : c'est là qu'on écrit.
+        let mut shown = secret.0.as_str();
+        while canvas.measure(text::KEY, shown) > space {
+            shown = shown.get(1..).unwrap_or_default();
         }
+        left + canvas.text(at(left, middle - 12.0), text::KEY, theme::TEXT, shown)
+    } else {
+        let step = canvas.measure(text::KEY, "0");
+        let mut x = left;
+        for _ in secret.0.chars() {
+            if x + step > left + space {
+                break;
+            }
+            canvas.disc(at(x + step / 2.0, middle), 4.0, theme::TEXT);
+            x += step;
+        }
+        x
+    };
+    let cursor = Rect::new(end + 3.0, middle - 12.0, 2.0, 24.0);
+    canvas.fill(cursor, theme::PATCH);
+    canvas.disc(at(cursor.x + 1.0, cursor.y), 5.0, theme::PATCH);
+
+    let under = field.y + field.h + 10.0;
+    let hint = match (*refused, secret.0.len()) {
+        (true, 0) => "Mot de passe refusé. Tape-le à nouveau.".to_owned(),
+        (true, _) => "Mot de passe refusé. Vérifie-le, puis réessaie.".to_owned(),
+        (false, 7) => "Encore 1 caractère au moins.".to_owned(),
+        (false, count @ 1..SHORTEST) => format!("Encore {} caractères au moins.", SHORTEST - count),
+        (false, _) => format!("De {SHORTEST} à {LONGEST} caractères."),
+    };
+    if *refused {
+        let line = canvas.line(text::DETAIL);
+        let corner = at(MARGIN, under + line / 2.0 - 10.0);
+        icons::draw(canvas, &icons::ALERT, corner, 20.0, theme::DANGER);
+        let place = at(MARGIN + 24.0, under);
+        canvas.paragraph(place, text::DETAIL, theme::DANGER, &hint, room - 24.0);
+    } else {
+        let place = at(MARGIN, under);
+        canvas.paragraph(place, text::DETAIL, theme::TEXT_SOFT, &hint, room);
     }
-    String::new()
+
+    let connect = Rect::new(MARGIN, bottom - MARGIN - TOUCH, room, TOUCH);
+    let (kind, held) = if is_ready(secret) {
+        (Kind::Main, pressed == Some(1))
+    } else {
+        (Kind::Disabled, false)
+    };
+    let label = if *refused {
+        "Réessayer"
+    } else {
+        "Se connecter"
+    };
+    widgets::button(canvas, connect, kind, None, label, held);
+    [eye, connect]
 }
 
 fn strength(signal: i32) -> &'static str {
@@ -544,26 +707,20 @@ fn strength(signal: i32) -> &'static str {
     }
 }
 
-fn kind(network: &Network) -> String {
-    use commun::wifi::Security;
-    let kind = match network.security {
+fn kind(network: &Network) -> &'static str {
+    match network.security {
+        _ if network.known => "Déjà utilisé",
         Security::Open => "Ouvert, sans protection",
-        Security::Wpa2 => "WPA2",
-        Security::Old => "Trop ancien, pas géré",
-        Security::Wpa3 => "WPA3, pas encore géré",
-        Security::Enterprise => "Entreprise, pas géré",
-    };
-    if network.known {
-        format!("Connu, {kind}")
-    } else {
-        kind.to_owned()
+        Security::Wpa2 => "Protégé",
+        Security::Old => "Protection trop ancienne",
+        Security::Wpa3 => "Protection trop récente",
+        Security::Enterprise => "Compte d'entreprise",
     }
 }
 
 #[cfg(test)]
 pub mod tests {
-    use appli::canvas::Point;
-    use commun::wifi::Security;
+    use appli::widgets::Phase as Touching;
 
     use super::*;
 
@@ -577,22 +734,19 @@ pub mod tests {
             security,
             known,
         };
-        let mut networks = vec![
-            network("Chez Ferris", -42, Security::Wpa2, true),
-            network("Le crabe du troisième étage", -58, Security::Wpa2, false),
-            network("Café du port", -66, Security::Open, false),
-            network("Atelier", -71, Security::Wpa3, false),
-            network("Bureau", -79, Security::Enterprise, false),
-        ];
-        networks.extend(
-            (1..7).map(|n| network(&format!("Voisin {n}"), -80 - n, Security::Wpa2, false)),
-        );
-        let connected = phase == Phase::Connected;
+        let busy = matches!(phase, Phase::Connected | Phase::Connecting);
         State {
             phase,
-            current: connected.then(|| Name(b"Chez Ferris".to_vec())),
-            address: connected.then(|| "192.168.1.23".to_owned()),
-            networks,
+            step: Step::Password,
+            current: busy.then(|| Name(b"Chez Ferris".to_vec())),
+            address: (phase == Phase::Connected).then(|| "192.168.1.23".to_owned()),
+            networks: vec![
+                network("Chez Ferris", -42, Security::Wpa2, true),
+                network("Le crabe du troisième étage", -58, Security::Wpa2, false),
+                network("Atelier", -66, Security::Wpa2, true),
+                network("Café du port", -71, Security::Open, false),
+                network("Bureau", -79, Security::Enterprise, false),
+            ],
             ..State::default()
         }
     }
@@ -604,23 +758,43 @@ pub mod tests {
         panel
     }
 
-    fn slide(panel: &mut Panel, from: Point, to: Point) {
-        for (phase, at) in [
-            (Touching::Down, from),
-            (Touching::Move, to),
-            (Touching::Up, to),
-        ] {
-            let touch = Touch {
-                finger: 0,
-                phase,
-                at,
-            };
-            panel.touch(touch, HEIGHT);
+    impl Panel {
+        /// Montre la connexion au deuxième réseau, puis ce que le service en dit.
+        pub fn join_second(&mut self, state: State) {
+            let name = Name("Le crabe du troisième étage".into());
+            self.join(name, Some(Secret("crabe-2027".to_owned())));
+            self.receive(Some(state));
+            self.read_at = Instant::now() + Duration::from_secs(3600);
         }
     }
 
-    fn tap(panel: &mut Panel, x: f32, y: f32) {
-        slide(panel, at(x, y), at(x, y));
+    /// État d'une connexion au deuxième réseau, à cette étape.
+    pub fn joining(step: Step) -> State {
+        State {
+            step,
+            current: Some(Name("Le crabe du troisième étage".into())),
+            ..example(Phase::Connecting)
+        }
+    }
+
+    pub fn refusal() -> State {
+        State {
+            problem: Some("Mot de passe refusé.".to_owned()),
+            refused: true,
+            ..example(Phase::On)
+        }
+    }
+
+    fn tap(panel: &mut Panel, canvas: &mut Canvas, x: f32, y: f32) {
+        for phase in [Touching::Down, Touching::Up] {
+            let touch = Touch {
+                finger: 0,
+                phase,
+                at: at(x, y),
+            };
+            panel.touch(touch, HEIGHT);
+            panel.draw(canvas, false);
+        }
     }
 
     fn drawn(phase: Phase) -> Result<(Panel, Canvas), &'static str> {
@@ -632,45 +806,96 @@ pub mod tests {
     #[test]
     fn a_new_network_asks_for_its_password() -> Result<(), &'static str> {
         let (mut panel, mut canvas) = drawn(Phase::On)?;
-        tap(&mut panel, 100.0, LIST + ROW * 1.5);
-        panel.draw(&mut canvas, false);
-        assert!(matches!(panel.view, View::Password { .. }));
-        // Trop court : « Entrée » ne fait rien.
+        // Chez Ferris est en premier, déjà utilisé ; le deuxième ne l'est pas.
+        tap(&mut panel, &mut canvas, 100.0, 310.0);
+        assert!(matches!(panel.view, View::Password(_)), "{:?}", panel.view);
+        // Trop court : « Entrée » et le bouton ne font rien.
         for key in [b"m", b"o", b"t", b"x", b"\x7f", b"\r"] {
             panel.type_bytes(key);
         }
         panel.type_bytes(b"\x1b[D");
-        let View::Password { secret, .. } = &panel.view else {
+        tap(&mut panel, &mut canvas, 180.0, 470.0);
+        let View::Password(password) = &panel.view else {
             return Err("écran quitté trop tôt");
         };
-        assert_eq!(secret.0, "mot");
+        assert_eq!(password.secret.0, "mot");
         for _ in 0..5 {
             panel.type_bytes(b"1");
         }
-        panel.type_bytes(b"\r");
-        assert_eq!(panel.view, View::List);
+        panel.draw(&mut canvas, false);
+        tap(&mut panel, &mut canvas, 180.0, 470.0);
+        assert!(matches!(panel.view, View::Joining(_)));
         Ok(())
     }
 
     #[test]
-    fn known_and_unsupported_networks_do_not_ask() -> Result<(), &'static str> {
-        let (mut panel, _) = drawn(Phase::Connected)?;
-        tap(&mut panel, 100.0, LIST + ROW * 3.5);
-        assert_eq!(panel.view, View::List, "WPA3");
-        tap(&mut panel, 100.0, LIST + ROW * 0.5);
-        assert!(matches!(panel.view, View::Detail(_)));
+    fn known_networks_are_joined_at_once_and_strange_ones_never() -> Result<(), &'static str> {
+        let (mut panel, mut canvas) = drawn(Phase::On)?;
+        tap(&mut panel, &mut canvas, 100.0, 550.0);
+        assert!(matches!(panel.view, View::List), "compte d'entreprise");
+        tap(&mut panel, &mut canvas, 100.0, 240.0);
+        assert!(matches!(panel.view, View::Joining(_)), "{:?}", panel.view);
         assert!(panel.back() && !panel.back());
         Ok(())
     }
 
     #[test]
-    fn the_list_scrolls_to_its_end_and_no_further() -> Result<(), &'static str> {
+    fn forgetting_asks_first() -> Result<(), &'static str> {
+        let (mut panel, mut canvas) = drawn(Phase::Connected)?;
+        tap(&mut panel, &mut canvas, 100.0, 240.0);
+        assert!(matches!(panel.view, View::Details(_)));
+        tap(&mut panel, &mut canvas, 180.0, 740.0);
+        assert!(panel.question.is_some());
+        tap(&mut panel, &mut canvas, 90.0, 740.0);
+        assert!(panel.question.is_none() && matches!(panel.view, View::Details(_)));
+        tap(&mut panel, &mut canvas, 180.0, 740.0);
+        tap(&mut panel, &mut canvas, 270.0, 740.0);
+        assert!(matches!(panel.view, View::List));
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_password_comes_back_to_be_fixed() -> Result<(), &'static str> {
         let (mut panel, _) = drawn(Phase::On)?;
-        slide(&mut panel, at(100.0, 500.0), at(100.0, -900.0));
-        assert!((panel.offset - panel.most()).abs() < 0.01 && panel.offset > 0.0);
-        assert_eq!(panel.view, View::List, "glisser ne choisit rien");
-        slide(&mut panel, at(100.0, 300.0), at(100.0, 2000.0));
-        assert!(panel.offset.abs() < 0.01);
+        // Un ancien refus, lu avant que le service ne prenne l'ordre, ne compte pas.
+        panel.join_second(refusal());
+        assert!(matches!(panel.view, View::Joining(_)));
+        panel.receive(Some(joining(Step::Password)));
+        panel.receive(Some(refusal()));
+        let View::Password(password) = &panel.view else {
+            return Err("le mot de passe n'est pas redemandé");
+        };
+        assert!(password.visible && password.refused);
+        assert_eq!(password.secret.0, "crabe-2027");
+        panel.type_bytes(b"!");
+        panel.submit();
+        panel.receive(Some(joining(Step::Address)));
+        assert!(matches!(&panel.view, View::Joining(j) if j.step == Step::Address));
+        // Connecté : la liste revient, et le mot de passe est oublié.
+        panel.receive(Some(State {
+            phase: Phase::Connected,
+            ..joining(Step::Address)
+        }));
+        assert!(matches!(panel.view, View::List));
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_or_failed_step_can_be_retried() -> Result<(), &'static str> {
+        let (mut panel, _) = drawn(Phase::On)?;
+        panel.join_second(joining(Step::Answer));
+        let View::Joining(current) = &mut panel.view else {
+            return Err("pas de suivi");
+        };
+        let before = Instant::now().checked_sub(SLOW);
+        current.step_at = before.ok_or("horloge trop jeune")?;
+        panel.receive(Some(joining(Step::Answer)));
+        assert!(matches!(&panel.view, View::Joining(j) if j.slow));
+        panel.receive(Some(example(Phase::On)));
+        assert!(matches!(&panel.view, View::Joining(j) if j.failure.is_some()));
+        panel.act(Action::Retry);
+        assert!(matches!(&panel.view, View::Joining(j)
+            if j.failure.is_none() && j.secret.is_some() && !j.slow));
         Ok(())
     }
 }

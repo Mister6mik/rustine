@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     canvas::{Canvas, Point, at},
-    theme::Rgb,
+    theme::Color,
 };
 
 /// Une icône.
@@ -71,6 +71,22 @@ pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 pub const POWER_OFF: Icon = icon("M7 6.5a8 8 0 1 0 10 0", 12.0, 5.0, 2.5);
 /// Redémarrer.
 pub const REBOOT: Icon = icon("M19 12a7 7 0 1 1-2.2-5.1M17 3v4h-4", 12.0, 12.0, 2.5);
+/// Affichage et luminosité.
+pub const SUN: Icon = icon(
+    "M12 2.5v1.5M12 20v1.5M2.5 12h1.5M20 12h1.5M5.3 5.3l1 1M17.7 17.7l1 1M18.7 5.3l-1 1M6.3 17.7l-1 1",
+    12.0,
+    12.0,
+    4.0,
+);
+/// Vibration.
+pub const VIBRATION: Icon = icon(
+    "M9 4h6a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM4 9v6M20 9v6",
+    12.0,
+    15.5,
+    2.0,
+);
+/// Ouvre un écran.
+pub const OPEN: Icon = sign("M9 5l7 7-7 7");
 /// Flèche retour.
 pub const BACK: Icon = sign("M15 5l-7 7 7 7");
 /// Effacer la lettre précédente.
@@ -127,7 +143,7 @@ impl Icon {
 }
 
 /// Dessine une icône de `side` unités de côté.
-pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Rgb) {
+pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Color) {
     let unit = side / 24.0;
     let place = |p: Point| at(corner.x + p.x * unit, corner.y + p.y * unit);
     for line in parse(&icon.path) {
@@ -268,7 +284,7 @@ mod tests {
     fn every_icon_stays_in_its_grid() {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
-            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY,
+            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();

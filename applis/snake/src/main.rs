@@ -6,7 +6,7 @@ use std::{fs, process::ExitCode, time::Instant};
 
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
-    dialog::Dialog,
+    dialog::{Answer, Dialog},
     icons,
     program::{Action, Event, Header, Program, Sign, System},
     text,
@@ -113,8 +113,9 @@ impl App {
             "Perdu"
         };
         let title = format!("{verb}, avec {score} {points}");
-        let answers = ["Accueil", "Rejouer"];
-        self.dialog = Some(Dialog::new(&title, &detail, answers, Kind::Main));
+        let again = Answer::new("Rejouer").kind(Kind::Main);
+        let answers = [Answer::new("Accueil"), again];
+        self.dialog = Some(Dialog::new(&title, &detail, answers));
         self.state = State::Lost;
         self.swipe = None;
         self.redraw = true;
@@ -164,8 +165,8 @@ impl Program for App {
                 }
             }
             State::Lost => match self.dialog.as_mut().and_then(|d| d.touch(touch)) {
-                Some(true) => self.play(),
-                Some(false) => {
+                Some(1) => self.play(),
+                Some(_) => {
                     *self = Self::new(self.record);
                     system.go_home();
                 }
@@ -224,7 +225,7 @@ impl Program for App {
             State::Playing if full => {
                 let place = at(BOARD.x, BOARD.y + BOARD.h + 16.0);
                 let hint = "Glisse le doigt pour tourner.";
-                canvas.text(place, text::BODY, theme::TEXT_SOFT, hint);
+                canvas.paragraph(place, text::BODY, theme::TEXT_SOFT, hint, BOARD.w);
             }
             State::Ready | State::Paused if full || pressed != self.shown_press => {
                 let top = canvas.height() - MARGIN - TOUCH;
@@ -248,12 +249,15 @@ impl Program for App {
 
 impl App {
     fn draw_score(&self, canvas: &mut Canvas) {
-        canvas.fill(Rect::new(0.0, 16.0, WIDTH, 24.0), theme::BACKGROUND);
+        canvas.fill(Rect::new(0.0, 4.0, WIDTH, 40.0), theme::BACKGROUND);
+        let middle = 28.0;
         let score = format!("Score {}", self.game.score());
-        canvas.text(at(BOARD.x, 16.0), text::LABEL, theme::TEXT, &score);
+        let top = middle - canvas.line(text::LABEL) / 2.0;
+        canvas.text(at(BOARD.x, top), text::LABEL, theme::TEXT, &score);
         let record = format!("Record {}", self.record);
         let width = canvas.measure(text::DETAIL, &record);
-        let place = at(BOARD.x + BOARD.w - width, 19.0);
+        let top = middle - canvas.line(text::DETAIL) / 2.0 + 1.0;
+        let place = at(BOARD.x + BOARD.w - width, top);
         canvas.text(place, text::DETAIL, theme::TEXT_SOFT, &record);
     }
 

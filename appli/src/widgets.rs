@@ -3,8 +3,7 @@
 use crate::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     icons::{self, Icon},
-    text,
-    theme::{self, Rgb},
+    text, theme,
 };
 
 /// Hauteur d'un bouton, et de toute zone à toucher.
@@ -79,6 +78,8 @@ pub enum Kind {
     Secondary,
     /// Action qui perd quelque chose.
     Danger,
+    /// Action impossible pour l'instant. À l'écran qui l'affiche d'ignorer les touchers.
+    Disabled,
 }
 
 /// Bouton avec une icône facultative devant son libellé.
@@ -95,20 +96,24 @@ pub fn button(
         (false, Kind::Main) => (theme::PATCH, theme::PATCH, theme::ON_PATCH),
         (false, Kind::Secondary) => (theme::OUTLINE, theme::BACKGROUND, theme::TEXT),
         (false, Kind::Danger) => (theme::DANGER, theme::BACKGROUND, theme::DANGER),
+        (false, Kind::Disabled) => (theme::SURFACE_HIGH, theme::SURFACE_HIGH, theme::TEXT_SOFT),
     };
     canvas.rounded(rect, theme::RADIUS, border);
     if paper != border {
         canvas.rounded(rect.inset(2.0), theme::RADIUS - 2.0, paper);
     }
+    let space = if icon.is_some() { 28.0 } else { 0.0 };
+    let style = canvas.fitted(text::LABEL, label, rect.w - 24.0 - space);
     let Some(icon) = icon else {
-        canvas.centered(rect, text::LABEL, ink, label);
+        canvas.centered(rect, style, ink, label);
         return;
     };
-    let width = 28.0 + canvas.measure(text::LABEL, label);
+    let width = space + canvas.measure(style, label);
     let center = rect.center();
     let left = center.x - width / 2.0;
     icons::draw(canvas, &icon, at(left, center.y - 10.0), 20.0, ink);
-    canvas.text(at(left + 28.0, center.y - 12.0), text::LABEL, ink, label);
+    let top = center.y - style.line / 2.0;
+    canvas.text(at(left + space, top), style, ink, label);
 }
 
 /// Places de deux boutons côte à côte.
@@ -139,56 +144,70 @@ pub fn tabs(canvas: &mut Canvas, places: &[Rect], names: &[&str], chosen: usize)
     canvas.fill(Rect::new(0.0, top, WIDTH, TABS), theme::BACKGROUND);
     canvas.fill(Rect::new(0.0, top, WIDTH, 1.0), theme::LINE);
     for (index, (place, name)) in places.iter().zip(names).enumerate() {
+        let style = canvas.fitted(text::LABEL, name, place.w - 24.0);
         if index != chosen {
-            canvas.centered(*place, text::LABEL, theme::TEXT_SOFT, name);
+            canvas.centered(*place, style, theme::TEXT_SOFT, name);
             continue;
         }
         let center = place.center();
-        let left = center.x - f32::midpoint(18.0, canvas.measure(text::LABEL, name));
+        let left = center.x - f32::midpoint(18.0, canvas.measure(style, name));
         canvas.disc(at(left + 5.0, center.y), 5.0, theme::PATCH);
-        canvas.text(
-            at(left + 18.0, center.y - 12.0),
-            text::LABEL,
-            theme::TEXT,
-            name,
-        );
+        let top = center.y - style.line / 2.0;
+        canvas.text(at(left + 18.0, top), style, theme::TEXT, name);
     }
 }
 
-/// Hauteur occupée par une jauge.
-pub const GAUGE: f32 = 64.0;
+/// Largeur et hauteur d'un interrupteur.
+pub const SWITCH: (f32, f32) = (56.0, 32.0);
 
-/// Jauge : valeur à gauche, mot d'état à droite, puis la piste et sa pastille.
-pub fn gauge(canvas: &mut Canvas, top: f32, percent: u8, value: &str, (state, color): (&str, Rgb)) {
-    let (left, right) = (theme::MARGIN, 360.0 - theme::MARGIN);
-    canvas.text(at(left, top), text::LABEL, theme::TEXT, value);
-    let width = canvas.measure(text::DETAIL, state);
-    canvas.text(at(right - width, top + 2.0), text::DETAIL, color, state);
-    let track = Rect::new(left, top + 44.0, right - left, 12.0);
-    canvas.rounded(track, 6.0, theme::SURFACE_HIGH);
+/// Interrupteur, dont `corner` est le coin haut gauche. La ligne qui le contient dit aussi
+/// son état en toutes lettres.
+pub fn switch(canvas: &mut Canvas, corner: Point, on: bool) {
+    let track = Rect::new(corner.x, corner.y, SWITCH.0, SWITCH.1);
+    let border = if on { theme::TEXT } else { theme::OUTLINE };
+    canvas.rounded(track, track.h / 2.0, border);
+    let inside = track.inset(2.0);
+    canvas.rounded(inside, inside.h / 2.0, theme::SURFACE_HIGH);
+    let middle = corner.y + SWITCH.1 / 2.0;
+    if on {
+        canvas.disc(at(corner.x + 40.0, middle), 12.0, theme::PATCH);
+    } else {
+        let center = at(corner.x + 16.0, middle);
+        canvas.disc(center, 10.0, theme::OUTLINE);
+        canvas.disc(center, 8.0, theme::SURFACE_HIGH);
+    }
+}
+
+/// Niveau à lire : une piste, sans pastille, car rien ne s'y fait glisser.
+pub fn level(canvas: &mut Canvas, track: Rect, percent: u8) {
+    let radius = track.h / 2.0;
+    canvas.rounded(track, radius, theme::SURFACE_HIGH);
+    if percent > 0 {
+        let width = track.w * f32::from(percent.min(100)) / 100.0;
+        let filled = Rect::new(track.x, track.y, width.max(track.h), track.h);
+        canvas.rounded(filled, radius, theme::TEXT);
+    }
+}
+
+/// Rayon de la pastille d'un curseur.
+const KNOB: f32 = 10.0;
+
+/// Curseur : la pastille se fait glisser le long de la piste.
+pub fn slider(canvas: &mut Canvas, track: Rect, percent: u8) {
+    level(canvas, track, 0);
     // La pastille reste entière aux deux bouts de la piste.
-    let end = gauge_position(percent);
-    canvas.rounded(
-        Rect::new(left, track.y, (end - left).max(12.0), 12.0),
-        6.0,
-        theme::TEXT,
-    );
-    let center = at(end, track.y + 6.0);
-    canvas.disc(center, 14.0, theme::BACKGROUND);
-    canvas.disc(center, 10.0, theme::PATCH);
+    let end = track.x + KNOB + (track.w - 2.0 * KNOB) * f32::from(percent.min(100)) / 100.0;
+    let filled = Rect::new(track.x, track.y, end - track.x, track.h);
+    canvas.rounded(filled, track.h / 2.0, theme::TEXT);
+    let center = at(end, track.center().y);
+    canvas.disc(center, KNOB + 4.0, theme::BACKGROUND);
+    canvas.disc(center, KNOB, theme::PATCH);
 }
 
-const GAUGE_START: f32 = theme::MARGIN + 10.0;
-const GAUGE_LENGTH: f32 = 360.0 - 2.0 * GAUGE_START;
-
-fn gauge_position(percent: u8) -> f32 {
-    GAUGE_START + GAUGE_LENGTH * f32::from(percent.min(100)) / 100.0
-}
-
-/// Valeur de 0 à 1 désignée par un doigt sur une jauge.
+/// Valeur de 0 à 1 désignée par un doigt sur un curseur.
 #[must_use]
-pub fn gauge_value(x: f32) -> f32 {
-    ((x - GAUGE_START) / GAUGE_LENGTH).clamp(0.0, 1.0)
+pub fn slider_value(track: Rect, x: f32) -> f32 {
+    ((x - track.x - KNOB) / (track.w - 2.0 * KNOB)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

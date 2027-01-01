@@ -7,21 +7,23 @@ use std::collections::VecDeque;
 
 use vte::{Params, Parser, Perform};
 
-use appli::theme::{BACKGROUND, DANGER, GLUE, OUTLINE, Rgb, SURFACE_HIGH, TEXT, TEXT_SOFT, VALVE};
+use appli::theme::{
+    BACKGROUND, Color, DANGER, GLUE, OUTLINE, SURFACE_HIGH, TEXT, TEXT_SOFT, VALVE,
+};
 
 /// Lignes gardées une fois sorties de l'écran.
 const HISTORY: usize = 1000;
 /// Réponses gardées pour le programme. Au-delà, il ne les lit pas.
 const REPLIES: usize = 256;
 /// Couleurs 0 à 7 des programmes, prises dans le thème. L'orange reste réservé à l'actif.
-const PALETTE: [Rgb; 8] = [SURFACE_HIGH, DANGER, GLUE, GLUE, VALVE, DANGER, VALVE, TEXT];
+const PALETTE: [Color; 8] = [SURFACE_HIGH, DANGER, GLUE, GLUE, VALVE, DANGER, VALVE, TEXT];
 
 /// Une case de la grille.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub character: char,
-    pub ink: Rgb,
-    pub paper: Rgb,
+    pub ink: Color,
+    pub paper: Color,
 }
 
 const BLANK: Cell = Cell {
@@ -58,8 +60,8 @@ struct Screen {
     main: Option<(Vec<Row>, Cursor)>,
     /// Zone de défilement : première et dernière ligne.
     region: (usize, usize),
-    ink: Rgb,
-    paper: Rgb,
+    ink: Color,
+    paper: Color,
     reverse: bool,
     wrap: bool,
     replies: Vec<u8>,
@@ -96,6 +98,36 @@ impl Grid {
 
     pub fn columns(&self) -> usize {
         self.screen.columns
+    }
+
+    /// Change de taille en gardant ce qui est écrit. Une ligne trop longue est coupée.
+    pub fn resize(&mut self, rows: usize, columns: usize) {
+        let (rows, columns) = (rows.max(1), columns.max(1));
+        let screen = &mut self.screen;
+        let fit = |lines: &mut Vec<Row>, cursor: &mut Cursor| {
+            for line in lines.iter_mut() {
+                line.resize(columns, BLANK);
+            }
+            // Le curseur reste visible : ce qui est au-dessus part d'abord.
+            let above = (cursor.row + 1).saturating_sub(rows).min(lines.len());
+            let gone: Vec<Row> = lines.drain(..above).collect();
+            lines.resize(rows, vec![BLANK; columns]);
+            cursor.row = cursor.row.saturating_sub(above).min(rows - 1);
+            cursor.column = cursor.column.min(columns - 1);
+            cursor.full = false;
+            gone
+        };
+        let gone = fit(&mut screen.lines, &mut screen.cursor);
+        if let Some((lines, cursor)) = &mut screen.main {
+            fit(lines, cursor);
+        } else {
+            screen.history.extend(gone);
+            let extra = screen.history.len().saturating_sub(HISTORY);
+            screen.history.drain(..extra);
+        }
+        screen.saved_cursor = Cursor::default();
+        screen.region = (0, rows - 1);
+        (screen.rows, screen.columns) = (rows, columns);
     }
 
     /// Traite la sortie du programme.
@@ -435,7 +467,7 @@ impl Perform for Screen {
 }
 
 /// Couleurs 0 à 15. Les versions vives sont les mêmes, sauf le noir, qui devient lisible.
-fn color(index: u16) -> Rgb {
+fn color(index: u16) -> Color {
     if index == 8 {
         return OUTLINE;
     }
@@ -443,7 +475,7 @@ fn color(index: u16) -> Rgb {
 }
 
 /// Suite d'un code 38 ou 48 : « 5;n » (256 couleurs) ou « 2;r;v;b ».
-fn extended_color(codes: &mut impl Iterator<Item = u16>) -> Option<Rgb> {
+fn extended_color(codes: &mut impl Iterator<Item = u16>) -> Option<Color> {
     let byte = |value: u16| u8::try_from(value).unwrap_or(u8::MAX);
     match codes.next()? {
         5 => {
@@ -453,16 +485,16 @@ fn extended_color(codes: &mut impl Iterator<Item = u16>) -> Option<Rgb> {
                 16..=231 => {
                     let level = |n: u16| byte(if n == 0 { 0 } else { 55 + 40 * n });
                     let cube = index - 16;
-                    [level(cube / 36), level(cube / 6 % 6), level(cube % 6)]
+                    Color::Exact([level(cube / 36), level(cube / 6 % 6), level(cube % 6)])
                 }
-                _ => [byte(8 + 10 * index.saturating_sub(232).min(23)); 3],
+                _ => Color::Exact([byte(8 + 10 * index.saturating_sub(232).min(23)); 3]),
             })
         }
-        2 => Some([
+        2 => Some(Color::Exact([
             byte(codes.next()?),
             byte(codes.next()?),
             byte(codes.next()?),
-        ]),
+        ])),
         _ => None,
     }
 }
@@ -484,6 +516,20 @@ mod tests {
         let mut grid = Grid::new(rows, columns);
         grid.feed(text.as_bytes());
         grid
+    }
+
+    #[test]
+    fn resizing_keeps_the_cursor_and_the_text_above() {
+        let mut grid = fed(4, 10, "un\r\ndeux\r\ntrois\r\n/ # ls");
+        grid.resize(2, 4);
+        assert_eq!(lines(&grid, 0), ["troi", "/ #"]);
+        assert_eq!(lines(&grid, 2), ["un", "deux"]);
+        assert_eq!(grid.cursor(), Some((1, 3)));
+        grid.feed(b"\r\nfin");
+        grid.resize(5, 8);
+        assert_eq!(lines(&grid, 0), ["/ #", "fin", "", "", ""]);
+        grid.feed(b"\x1b[5;8Hx");
+        assert_eq!(lines(&grid, 0).last().map(String::as_str), Some("       x"));
     }
 
     #[test]
@@ -532,7 +578,15 @@ mod tests {
             "\x1b[1;34ma\x1b[38;5;196mb\x1b[38;2;1;2;3mc\x1b[0md\x1b[6n",
         );
         let inks: Vec<_> = grid.view(0).flatten().take(4).map(|c| c.ink).collect();
-        assert_eq!(inks, [VALVE, [255, 0, 0], [1, 2, 3], TEXT]);
+        assert_eq!(
+            inks,
+            [
+                VALVE,
+                Color::Exact([255, 0, 0]),
+                Color::Exact([1, 2, 3]),
+                TEXT
+            ]
+        );
         assert_eq!(grid.take_replies(), b"\x1b[1;5R");
         assert_eq!(grid.take_replies(), b"");
     }

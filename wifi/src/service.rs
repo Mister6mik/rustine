@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use commun::wifi::{self, Name, Order, Phase, Security, State};
+use commun::wifi::{self, Name, Order, Phase, Security, State, Step as Stage};
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -101,6 +101,8 @@ struct Service {
     delay: Duration,
     /// Moment où la radio sera jugée saine.
     trial_until: Option<Instant>,
+    /// Réseau dont la connexion vient d'être abandonnée : ne pas y revenir tout seul.
+    avoided: Option<Name>,
 }
 
 /// Lance le service. Ne revient qu'à l'arrêt du téléphone.
@@ -126,6 +128,7 @@ pub fn run() -> io::Result<()> {
         retry_at: None,
         delay: SHORTEST,
         trial_until: None,
+        avoided: None,
     };
     service.resume();
     service.serve()
@@ -247,8 +250,9 @@ impl Service {
     fn obey(&mut self, order: Order) {
         match order {
             Order::TurnOn => {
+                self.avoided = None;
                 keep(self.memory.set(Mark::On, true));
-                self.state.problem = None;
+                self.forget_problem();
                 self.turn_on();
             }
             Order::TurnOff => {
@@ -271,7 +275,17 @@ impl Service {
                     self.state.problem = Some(problem.to_owned());
                     return;
                 }
-                self.join(&name, access, secret.is_some() || known.is_none());
+                self.avoided = None;
+                self.join(&name, access, true);
+            }
+            Order::Cancel => {
+                // Trop tard si la connexion vient d'aboutir : elle est gardée.
+                if self.state.phase == Phase::Connecting {
+                    self.avoided = self.state.current.clone();
+                    self.leave();
+                    self.forget_problem();
+                    self.retry_at = None;
+                }
             }
             Order::Forget(name) => {
                 keep(self.memory.forget(&name));
@@ -388,13 +402,19 @@ impl Service {
         if self.memory.is_empty() {
             return;
         }
-        let mut names = self.bornes.iter().map(|borne| borne.network.name.clone());
+        let names = self.bornes.iter().map(|borne| borne.network.name.clone());
+        let mut names = names.filter(|name| self.avoided.as_ref() != Some(name));
         let known = names.find_map(|name| Some((self.memory.find(&name)?, name)));
         if let Some((access, name)) = known {
             self.join(&name, Some(access), false);
         } else {
             self.try_later();
         }
+    }
+
+    fn forget_problem(&mut self) {
+        self.state.problem = None;
+        self.state.refused = false;
     }
 
     fn try_later(&mut self) {
@@ -405,7 +425,7 @@ impl Service {
     /// Demande à rejoindre un réseau déjà trouvé.
     fn join(&mut self, name: &Name, access: Option<Access>, asked: bool) {
         self.leave();
-        self.state.problem = None;
+        self.forget_problem();
         let borne = self.bornes.iter().find(|b| b.network.name == *name);
         let Some(borne) = borne.cloned() else {
             self.state.problem = Some("Ce réseau n'est plus à portée.".to_owned());
@@ -443,6 +463,7 @@ impl Service {
                     _ => None,
                 };
                 self.state.phase = Phase::Connecting;
+                self.state.step = Stage::Answer;
                 self.state.current = Some(name.clone());
                 self.session = Some(Session {
                     borne,
@@ -510,6 +531,7 @@ impl Service {
             Event::Joined => {
                 say("la borne accepte");
                 session.joined = true;
+                self.state.step = Stage::Password;
                 if session.handshake.is_none() {
                     self.opened();
                 }
@@ -538,6 +560,7 @@ impl Service {
         };
         say("clés échangées, demande d'une adresse");
         session.open = true;
+        self.state.step = Stage::Address;
         session.deadline = Some(Instant::now() + ADDRESS_TIME);
         match ask_address() {
             Ok(program) => session.address = Some(program),
@@ -557,11 +580,12 @@ impl Service {
             session.deadline = None;
             self.delay = SHORTEST;
             self.state.phase = Phase::Connected;
-            self.state.problem = None;
+            self.forget_problem();
         } else if self.state.address.is_some() {
             say("adresse perdue");
             session.deadline = Some(Instant::now() + ADDRESS_TIME);
             self.state.phase = Phase::Connecting;
+            self.state.step = Stage::Address;
         }
         self.state.address = address;
     }
@@ -577,6 +601,7 @@ impl Service {
         if give_up {
             let problem = problem.unwrap_or("La connexion n'a pas abouti.");
             self.state.problem = Some(problem.to_owned());
+            self.state.refused = problem == REFUSED;
         }
         self.try_later();
     }

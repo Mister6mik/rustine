@@ -1,0 +1,674 @@
+//! Page de réglages : des groupes de lignes, des niveaux et un curseur, qui défilent.
+//!
+//! Un écran décrit ce qu'il montre. La page calcule les hauteurs selon la taille du texte,
+//! dessine, et dit ce que le doigt a choisi.
+
+use std::cmp::Ordering;
+
+use appli::{
+    canvas::{Canvas, Rect, WIDTH, at},
+    icons::{self, Icon},
+    text::{self, Style},
+    theme::{self, Color, MARGIN},
+    widgets::{self, Kind, Phase, SWITCH, TOUCH, Touch},
+};
+
+/// Espace entre deux groupes, et sous le titre d'un groupe.
+const GROUPS: f32 = 24.0;
+const UNDER_HEADING: f32 = 8.0;
+/// Espace au-dessus du premier élément.
+const START: f32 = 8.0;
+/// Hauteur minimale d'une ligne.
+const ROW: f32 = 64.0;
+/// Espace au-dessus et au-dessous du texte d'une ligne.
+const PADDING: f32 = 10.0;
+/// Largeur d'une liste, et de tout ce qui occupe la page.
+const ROOM: f32 = WIDTH - 2.0 * MARGIN;
+/// Côté de l'icône d'une ligne, et du signe qui l'ouvre.
+const ICON: f32 = 24.0;
+const OPEN: f32 = 20.0;
+/// Espace entre deux étapes.
+const STEPS: f32 = 12.0;
+/// Le doigt peut trembler d'autant sans faire défiler.
+const SLACK: f32 = 8.0;
+/// Piste d'un curseur, entre ses deux soleils.
+const TRACK: (f32, f32) = (MARGIN + 36.0, ROOM - 76.0);
+
+/// Ce qui précède le nom d'une ligne.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Lead {
+    #[default]
+    Nothing,
+    Icon(Icon),
+    /// Un choix parmi plusieurs : la pastille marque celui qui est retenu.
+    Choice(bool),
+}
+
+/// Ce qui termine une ligne.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum End {
+    /// Un appui agit sur place.
+    #[default]
+    Nothing,
+    /// Un appui ouvre un écran.
+    Open,
+    Switch(bool),
+}
+
+/// Une ligne d'une liste.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row<A> {
+    pub lead: Lead,
+    pub name: String,
+    /// Multiplie la taille du nom, à la place du réglage du téléphone.
+    pub exactly: Option<f32>,
+    /// Sous le nom, son état. Peut être vide.
+    pub detail: String,
+    /// Mot à droite. Peut être vide.
+    pub word: &'static str,
+    pub end: End,
+    /// Ce que fait un appui. Sans action, la ligne est grisée.
+    pub action: Option<A>,
+}
+
+impl<A> Row<A> {
+    pub fn new(name: impl Into<String>, detail: impl Into<String>, action: A) -> Self {
+        Self {
+            lead: Lead::Nothing,
+            name: name.into(),
+            exactly: None,
+            detail: detail.into(),
+            word: "",
+            end: End::Nothing,
+            action: Some(action),
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.lead = Lead::Icon(icon);
+        self
+    }
+
+    pub fn end(mut self, end: End) -> Self {
+        self.end = end;
+        self
+    }
+}
+
+/// Un bouton en bas de la page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Button<A> {
+    pub label: &'static str,
+    pub icon: Option<Icon>,
+    pub kind: Kind,
+    pub action: A,
+}
+
+/// Un élément de la page.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item<A> {
+    /// Titre du groupe qui suit.
+    Heading(String),
+    /// De quoi parle la page, par exemple le nom d'un réseau.
+    Title(String),
+    /// Étapes d'un travail en cours, et le numéro de celle où il en est.
+    Steps(Vec<&'static str>, usize),
+    Text(String, Color),
+    /// Un niveau à lire : son nom, son état et la couleur de cet état.
+    Level(&'static str, String, Color, u8),
+    /// Un curseur de luminosité.
+    Slider(&'static str, u8),
+    Rows(Vec<Row<A>>),
+    /// Un ou deux boutons, en bas de l'écran s'il reste de la place.
+    Buttons(Vec<Button<A>>),
+}
+
+/// Ce que le doigt a fait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit<A> {
+    Chosen(A),
+    /// Valeur du curseur, de 0 à 1.
+    Slid(f32),
+}
+
+/// Ce qui répond au doigt, à sa place dans la page.
+#[derive(Clone, Copy, Debug)]
+enum Zone<A> {
+    Action(A),
+    Slider,
+}
+
+/// Doigt posé sur la page.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    finger: usize,
+    /// Hauteur du doigt et défilement au départ.
+    start: f32,
+    offset: f32,
+    /// Zone sous le doigt.
+    zone: Option<usize>,
+    /// Le doigt fait défiler : il ne choisira rien.
+    moved: bool,
+}
+
+/// Une page et son défilement.
+#[derive(Debug)]
+pub struct Page<A> {
+    items: Vec<Item<A>>,
+    /// Zones à toucher, en comptant depuis le haut de la page.
+    zones: Vec<(Rect, Zone<A>)>,
+    /// Hauteur de tous les éléments.
+    content: f32,
+    /// Bande de l'écran où la page se montre.
+    view: (f32, f32),
+    offset: f32,
+    drag: Option<Drag>,
+    changed: bool,
+}
+
+impl<A> Default for Page<A> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            zones: Vec::new(),
+            content: 0.0,
+            view: (0.0, 0.0),
+            offset: 0.0,
+            drag: None,
+            changed: true,
+        }
+    }
+}
+
+impl<A: Clone + PartialEq> Page<A> {
+    /// Oublie les doigts posés.
+    pub fn release(&mut self) {
+        self.changed |= self.drag.take().is_some();
+    }
+
+    /// Vrai si la page est à redessiner.
+    pub fn has_changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Remplace le contenu. Le défilement est gardé.
+    pub fn set(&mut self, items: Vec<Item<A>>) {
+        if items != self.items {
+            self.items = items;
+            self.changed = true;
+        }
+    }
+
+    /// Défilement le plus grand.
+    fn most(&self) -> f32 {
+        (self.content - (self.view.1 - self.view.0)).max(0.0)
+    }
+
+    pub fn touch(&mut self, touch: Touch) -> Option<Hit<A>> {
+        match (touch.phase, self.drag) {
+            (Phase::Down, None) if (self.view.0..self.view.1).contains(&touch.at.y) => {
+                let inside = at(touch.at.x, touch.at.y - self.view.0 + self.offset);
+                let zone = self.zones.iter().position(|(r, _)| r.contains(inside));
+                self.drag = Some(Drag {
+                    finger: touch.finger,
+                    start: touch.at.y,
+                    offset: self.offset,
+                    zone,
+                    moved: false,
+                });
+                self.changed = true;
+                self.slid(touch)
+            }
+            (Phase::Move, Some(mut drag)) if drag.finger == touch.finger => {
+                if let Some(hit) = self.slid(touch) {
+                    return Some(hit);
+                }
+                let distance = touch.at.y - drag.start;
+                if !drag.moved && distance.abs() > SLACK {
+                    drag.moved = true;
+                    self.changed = true;
+                }
+                self.drag = Some(drag);
+                let offset = (drag.offset - distance).clamp(0.0, self.most());
+                if drag.moved && (offset - self.offset).abs() > 0.1 {
+                    self.offset = offset;
+                    self.changed = true;
+                }
+                None
+            }
+            (Phase::Up, Some(drag)) if drag.finger == touch.finger => {
+                self.drag = None;
+                self.changed = true;
+                match self.zones.get(drag.zone.filter(|_| !drag.moved)?)? {
+                    (_, Zone::Action(action)) => Some(Hit::Chosen(action.clone())),
+                    (_, Zone::Slider) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Valeur du curseur, si c'est lui que le doigt tient.
+    fn slid(&self, touch: Touch) -> Option<Hit<A>> {
+        let (_, zone) = self.zones.get(self.drag?.zone?)?;
+        let track = Rect::new(TRACK.0, 0.0, TRACK.1, 0.0);
+        matches!(zone, Zone::Slider).then(|| Hit::Slid(widgets::slider_value(track, touch.at.x)))
+    }
+
+    /// Dessine la page entre `top` et `bottom` si elle a changé, ou si `full`.
+    pub fn draw(&mut self, canvas: &mut Canvas, (top, bottom): (f32, f32), full: bool) {
+        if !std::mem::take(&mut self.changed) && !full {
+            return;
+        }
+        self.view = (top, bottom);
+        self.place(canvas);
+        self.offset = self.offset.min(self.most());
+        let pressed = self.drag.filter(|drag| !drag.moved).and_then(|d| d.zone);
+        let shift = top - self.offset;
+        canvas.clipped(top, bottom, |canvas| {
+            canvas.fill(Rect::new(0.0, top, WIDTH, bottom - top), theme::BACKGROUND);
+            let mut zones = self.zones.iter().enumerate().map(|(index, (rect, _))| {
+                let rect = Rect::new(rect.x, rect.y + shift, rect.w, rect.h);
+                (rect, pressed == Some(index))
+            });
+            let mut y = START + shift;
+            for item in &self.items {
+                y += draw_item(canvas, item, y, &mut zones) + space_after(item);
+            }
+        });
+    }
+
+    /// Calcule la place de ce qui se touche, et la hauteur du tout.
+    fn place(&mut self, canvas: &mut Canvas) {
+        self.zones.clear();
+        let mut y = START;
+        for item in &self.items {
+            let mut height = height(canvas, item);
+            match item {
+                Item::Rows(rows) => {
+                    let mut top = y;
+                    for row in rows {
+                        let height = row_height(canvas, row);
+                        if let Some(action) = &row.action {
+                            let place = Rect::new(MARGIN, top, ROOM, height);
+                            self.zones.push((place, Zone::Action(action.clone())));
+                        }
+                        top += height;
+                    }
+                }
+                Item::Slider(..) => {
+                    let place = Rect::new(0.0, y + height - TOUCH, WIDTH, TOUCH);
+                    self.zones.push((place, Zone::Slider));
+                }
+                Item::Buttons(buttons) => {
+                    // Sous le pouce, s'il reste de la place.
+                    let low = self.view.1 - self.view.0 - MARGIN - TOUCH;
+                    let top = y.max(low);
+                    height += top - y;
+                    let places = match buttons.len() {
+                        2 => widgets::pair(top).to_vec(),
+                        _ => vec![Rect::new(MARGIN, top, ROOM, TOUCH)],
+                    };
+                    let actions = buttons.iter().map(|b| Zone::Action(b.action.clone()));
+                    self.zones.extend(places.into_iter().zip(actions));
+                }
+                _ => {}
+            }
+            y += height + space_after(item);
+        }
+        self.content = y - GROUPS + MARGIN;
+    }
+}
+
+fn space_after<A>(item: &Item<A>) -> f32 {
+    match item {
+        Item::Heading(_) => UNDER_HEADING,
+        _ => GROUPS,
+    }
+}
+
+fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
+    match item {
+        Item::Heading(_) => canvas.line(text::DETAIL),
+        Item::Title(title) => lines(canvas, text::LABEL, title, ROOM),
+        Item::Steps(steps, _) => {
+            let line = canvas.line(text::BODY) + STEPS;
+            steps.iter().map(|_| line).sum::<f32>() - STEPS
+        }
+        Item::Text(content, _) => lines(canvas, text::BODY, content, ROOM),
+        Item::Level(name, state, ..) => words_height(canvas, name, state) + 8.0 + 8.0,
+        Item::Slider(name, percent) => {
+            words_height(canvas, name, &percentage(*percent)) + TOUCH - 8.0
+        }
+        Item::Rows(rows) => rows.iter().map(|row| row_height(canvas, row)).sum(),
+        Item::Buttons(_) => TOUCH,
+    }
+}
+
+fn percentage(percent: u8) -> String {
+    format!("{percent} %")
+}
+
+fn lines(canvas: &mut Canvas, style: Style, text: &str, room: f32) -> f32 {
+    let line = canvas.line(style);
+    canvas.wrap(style, text, room).iter().map(|_| line).sum()
+}
+
+/// Vrai si un nom et son état tiennent sur la même ligne.
+fn same_line(canvas: &mut Canvas, name: &str, state: &str) -> bool {
+    canvas.measure(text::LABEL, name) + 16.0 + canvas.measure(text::DETAIL, state) <= ROOM
+}
+
+fn words_height(canvas: &mut Canvas, name: &str, state: &str) -> f32 {
+    let under = if same_line(canvas, name, state) {
+        0.0
+    } else {
+        lines(canvas, text::DETAIL, state, ROOM)
+    };
+    canvas.line(text::LABEL) + under
+}
+
+/// Un nom à gauche, son état à droite, ou dessous s'il n'y a pas la place.
+fn draw_words(canvas: &mut Canvas, y: f32, name: &str, state: &str, color: Color) {
+    canvas.text(at(MARGIN, y), text::LABEL, theme::TEXT, name);
+    let line = canvas.line(text::LABEL);
+    if same_line(canvas, name, state) {
+        let x = WIDTH - MARGIN - canvas.measure(text::DETAIL, state);
+        let top = y + (line - canvas.line(text::DETAIL)) / 2.0 + 1.0;
+        canvas.text(at(x, top), text::DETAIL, color, state);
+    } else {
+        canvas.paragraph(at(MARGIN, y + line), text::DETAIL, color, state, ROOM);
+    }
+}
+
+fn name_style<A>(row: &Row<A>) -> Style {
+    let exactly = |factor| text::LABEL.exactly(factor);
+    row.exactly.map_or(text::LABEL, exactly)
+}
+
+/// Début et largeur du texte d'une ligne.
+fn text_span<A>(canvas: &mut Canvas, row: &Row<A>) -> (f32, f32) {
+    let left = 2.0 * MARGIN
+        + match row.lead {
+            Lead::Nothing => 0.0,
+            Lead::Icon(_) => ICON + MARGIN,
+            Lead::Choice(_) => 22.0,
+        };
+    let mut right = WIDTH - 2.0 * MARGIN;
+    right -= match row.end {
+        End::Nothing => 0.0,
+        End::Open => OPEN + 12.0,
+        End::Switch(_) => SWITCH.0 + 12.0,
+    };
+    if !row.word.is_empty() {
+        right -= canvas.measure(text::DETAIL, row.word) + 12.0;
+    }
+    (left, right - left)
+}
+
+fn row_height<A>(canvas: &mut Canvas, row: &Row<A>) -> f32 {
+    let (_, room) = text_span(canvas, row);
+    let mut height = lines(canvas, name_style(row), &row.name, room);
+    if !row.detail.is_empty() {
+        height += lines(canvas, text::DETAIL, &row.detail, room);
+    }
+    (height + 2.0 * PADDING).max(ROW)
+}
+
+/// Dessine un élément dont le haut est à `y`, et renvoie sa hauteur. `zones` donne dans
+/// l'ordre la place de ce qui se touche, et si c'est pressé.
+fn draw_item<A>(
+    canvas: &mut Canvas,
+    item: &Item<A>,
+    y: f32,
+    zones: &mut impl Iterator<Item = (Rect, bool)>,
+) -> f32 {
+    let height = height(canvas, item);
+    match item {
+        Item::Heading(title) => {
+            canvas.text(at(MARGIN, y), text::DETAIL, theme::TEXT_SOFT, title);
+        }
+        Item::Title(title) => {
+            canvas.paragraph(at(MARGIN, y), text::LABEL, theme::TEXT, title, ROOM);
+        }
+        Item::Steps(steps, current) => draw_steps(canvas, y, steps, *current),
+        Item::Text(content, color) => {
+            canvas.paragraph(at(MARGIN, y), text::BODY, *color, content, ROOM);
+        }
+        Item::Level(name, state, color, percent) => {
+            draw_words(canvas, y, name, state, *color);
+            let track = Rect::new(MARGIN, y + height - 8.0, ROOM, 8.0);
+            widgets::level(canvas, track, *percent);
+        }
+        Item::Slider(name, percent) => {
+            let state = percentage(*percent);
+            draw_words(canvas, y, name, &state, theme::TEXT_SOFT);
+            zones.next();
+            let middle = y + height - TOUCH / 2.0;
+            let (small, big) = (
+                at(MARGIN, middle - 10.0),
+                at(WIDTH - MARGIN - 28.0, middle - 14.0),
+            );
+            icons::draw(canvas, &icons::SUN, small, 20.0, theme::TEXT);
+            icons::draw(canvas, &icons::SUN, big, 28.0, theme::TEXT);
+            let track = Rect::new(TRACK.0, middle - 6.0, TRACK.1, 12.0);
+            widgets::slider(canvas, track, *percent);
+        }
+        Item::Rows(rows) => {
+            let paper = Rect::new(MARGIN, y, ROOM, height);
+            canvas.rounded(paper, theme::RADIUS, theme::SURFACE);
+            let mut top = y;
+            for (index, row) in rows.iter().enumerate() {
+                let pressed = row.action.is_some() && zones.next().is_some_and(|(_, held)| held);
+                if index > 0 && !pressed {
+                    canvas.fill(Rect::new(MARGIN, top, ROOM, 1.0), theme::LINE);
+                }
+                top += draw_row(canvas, row, top, pressed);
+            }
+        }
+        Item::Buttons(buttons) => {
+            for (button, (place, pressed)) in buttons.iter().zip(zones) {
+                let (label, icon) = (button.label, button.icon.clone());
+                widgets::button(canvas, place, button.kind, icon, label, pressed);
+            }
+        }
+    }
+    height
+}
+
+/// Chaque étape et son disque : plein si elle est faite, pastille si elle est en cours.
+fn draw_steps(canvas: &mut Canvas, mut y: f32, steps: &[&str], current: usize) {
+    let line = canvas.line(text::BODY);
+    for (index, step) in steps.iter().enumerate() {
+        let center = at(MARGIN + 10.0, y + line / 2.0);
+        let bold = Style {
+            face: text::LABEL.face,
+            ..text::BODY
+        };
+        let (style, ink, disc) = match index.cmp(&current) {
+            Ordering::Less => (text::BODY, theme::TEXT, theme::TEXT),
+            Ordering::Equal => (bold, theme::TEXT, theme::PATCH),
+            Ordering::Greater => (text::BODY, theme::TEXT_SOFT, theme::OUTLINE),
+        };
+        canvas.disc(center, 10.0, disc);
+        if index > current {
+            canvas.disc(center, 8.0, theme::BACKGROUND);
+        }
+        let style = canvas.fitted(style, step, ROOM - 32.0);
+        canvas.text(at(MARGIN + 32.0, y), style, ink, step);
+        y += line + STEPS;
+    }
+}
+
+fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f32 {
+    let height = row_height(canvas, row);
+    let (ink, soft) = match (pressed, &row.action) {
+        (true, _) => (theme::BACKGROUND, theme::BACKGROUND),
+        (false, Some(_)) => (theme::TEXT, theme::TEXT_SOFT),
+        (false, None) => (theme::TEXT_SOFT, theme::TEXT_SOFT),
+    };
+    if pressed {
+        canvas.rounded(
+            Rect::new(MARGIN, top, ROOM, height),
+            theme::RADIUS,
+            theme::TEXT,
+        );
+    }
+    let middle = top + height / 2.0;
+    match &row.lead {
+        Lead::Icon(icon) => {
+            let corner = at(2.0 * MARGIN, middle - ICON / 2.0);
+            icons::draw(canvas, icon, corner, ICON, ink);
+        }
+        Lead::Choice(true) => canvas.disc(at(2.0 * MARGIN + 5.0, middle), 5.0, theme::PATCH),
+        Lead::Choice(false) | Lead::Nothing => {}
+    }
+
+    let (left, room) = text_span(canvas, row);
+    let style = name_style(row);
+    let name = canvas.wrap(style, &row.name, room);
+    let detail = if row.detail.is_empty() {
+        Vec::new()
+    } else {
+        canvas.wrap(text::DETAIL, &row.detail, room)
+    };
+    let (line, small) = (canvas.line(style), canvas.line(text::DETAIL));
+    let words: f32 = name
+        .iter()
+        .map(|_| line)
+        .chain(detail.iter().map(|_| small))
+        .sum();
+    let mut y = middle - words / 2.0;
+    for text in &name {
+        canvas.text(at(left, y), style, ink, text);
+        y += line;
+    }
+    for text in &detail {
+        canvas.text(at(left, y), text::DETAIL, soft, text);
+        y += small;
+    }
+
+    let mut right = WIDTH - 2.0 * MARGIN;
+    match row.end {
+        End::Nothing => {}
+        End::Open => {
+            right -= OPEN;
+            icons::draw(
+                canvas,
+                &icons::OPEN,
+                at(right, middle - OPEN / 2.0),
+                OPEN,
+                soft,
+            );
+            right -= 12.0;
+        }
+        End::Switch(on) => {
+            right -= SWITCH.0;
+            widgets::switch(canvas, at(right, middle - SWITCH.1 / 2.0), on);
+            right -= 12.0;
+        }
+    }
+    if !row.word.is_empty() {
+        let x = right - canvas.measure(text::DETAIL, row.word);
+        canvas.text(at(x, middle - small / 2.0), text::DETAIL, soft, row.word);
+    }
+    height
+}
+
+#[cfg(test)]
+mod tests {
+    use appli::theme::{Look, Size};
+
+    use super::*;
+
+    const VIEW: (f32, f32) = (88.0, 780.0);
+
+    fn touch(page: &mut Page<usize>, phase: Phase, x: f32, y: f32) -> Option<Hit<usize>> {
+        page.touch(Touch {
+            finger: 0,
+            phase,
+            at: at(x, y),
+        })
+    }
+
+    fn page(rows: usize) -> Page<usize> {
+        let row = |index: usize| Row::new(format!("Ligne {index}"), "Son état", index);
+        let mut page = Page::default();
+        page.set(vec![
+            Item::Slider("Luminosité", 50),
+            Item::Rows((0..rows).map(row).collect()),
+            Item::Buttons(vec![Button {
+                label: "Fin",
+                icon: None,
+                kind: Kind::Secondary,
+                action: 99,
+            }]),
+        ]);
+        page
+    }
+
+    #[test]
+    fn rows_and_buttons_answer_where_they_are_drawn() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        let mut page = page(2);
+        page.draw(&mut canvas, VIEW, true);
+        // Le curseur occupe 64, puis 24 d'espace.
+        let second = VIEW.0 + START + 64.0 + GROUPS + 1.5 * ROW;
+        assert_eq!(touch(&mut page, Phase::Down, 100.0, second), None);
+        page.draw(&mut canvas, VIEW, false);
+        let paper = canvas.pixel(300.0, second);
+        assert_eq!(paper, Some(theme::TEXT.rgb(false)), "ligne pressée");
+        assert_eq!(
+            touch(&mut page, Phase::Up, 100.0, second),
+            Some(Hit::Chosen(1))
+        );
+        // Le bouton est en bas de l'écran.
+        touch(&mut page, Phase::Down, 180.0, 740.0);
+        assert_eq!(
+            touch(&mut page, Phase::Up, 180.0, 740.0),
+            Some(Hit::Chosen(99))
+        );
+        // Rien à faire défiler.
+        touch(&mut page, Phase::Down, 180.0, 400.0);
+        touch(&mut page, Phase::Move, 180.0, 100.0);
+        assert!(page.offset.abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn the_slider_follows_the_finger_without_scrolling() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        let mut page = page(20);
+        page.draw(&mut canvas, VIEW, true);
+        let hit = touch(&mut page, Phase::Down, 340.0, VIEW.0 + 50.0);
+        assert_eq!(hit, Some(Hit::Slid(1.0)));
+        let hit = touch(&mut page, Phase::Move, 2.0, 600.0);
+        assert_eq!(hit, Some(Hit::Slid(0.0)));
+        assert_eq!(touch(&mut page, Phase::Up, 2.0, 600.0), None);
+        assert!(page.offset.abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_page_scrolls_to_its_end_and_chooses_nothing() -> Result<(), &'static str> {
+        let mut canvas = Canvas::new(720, 1560)?;
+        canvas.set_look(Look {
+            day: true,
+            size: Size::Largest,
+        });
+        let mut page = page(20);
+        page.draw(&mut canvas, VIEW, true);
+        touch(&mut page, Phase::Down, 100.0, 500.0);
+        touch(&mut page, Phase::Move, 100.0, -9000.0);
+        assert_eq!(touch(&mut page, Phase::Up, 100.0, -9000.0), None);
+        assert!((page.offset - page.most()).abs() < 0.01 && page.offset > 500.0);
+        page.draw(&mut canvas, VIEW, false);
+        // Le bouton suit la dernière ligne, tout en bas.
+        touch(&mut page, Phase::Down, 180.0, 740.0);
+        assert_eq!(
+            touch(&mut page, Phase::Up, 180.0, 740.0),
+            Some(Hit::Chosen(99))
+        );
+        Ok(())
+    }
+}

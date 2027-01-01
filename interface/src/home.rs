@@ -2,14 +2,14 @@
 
 use crate::{
     app::{App, BAR},
-    phone::{Phone, Stop},
+    phone::Phone,
 };
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     clock::Clock,
     icons, text,
     theme::{self, MARGIN},
-    widgets::{self, Kind, Phase, Press, TOUCH, Touch},
+    widgets::{Phase, Press, Touch},
 };
 
 const TILE: (f32, f32) = (158.0, 112.0);
@@ -18,13 +18,6 @@ const GAP: f32 = 12.0;
 const PAGE: usize = 8;
 /// Distance horizontale à parcourir pour changer de page.
 const SWIPE: f32 = 60.0;
-
-/// Ce que l'utilisateur a choisi.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
-    Open(usize),
-    Stop(Stop),
-}
 
 /// Ce qui est affiché. L'écran est redessiné quand cela change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +33,7 @@ struct Shown {
 pub struct Home {
     press: Press,
     shown: Option<Shown>,
-    /// Places des tuiles puis des deux boutons, connues au premier dessin.
+    /// Places des tuiles, connues au premier dessin.
     places: Vec<Rect>,
     page: usize,
     pages: usize,
@@ -49,7 +42,8 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
+    /// Traite un toucher. Renvoie le numéro de l'appli à ouvrir.
+    pub fn touch(&mut self, touch: Touch) -> Option<usize> {
         let chosen = self.press.handle(touch, &self.places);
         match (touch.phase, self.start) {
             (Phase::Down, None) => self.start = Some((touch.finger, touch.at.x)),
@@ -67,13 +61,7 @@ impl Home {
             }
             _ => {}
         }
-        let chosen = chosen?;
-        let tiles = self.places.len().saturating_sub(2);
-        Some(match chosen.checked_sub(tiles) {
-            None => Choice::Open(self.page * PAGE + chosen),
-            Some(0) => Choice::Stop(Stop::Reboot),
-            Some(_) => Choice::Stop(Stop::PowerOff),
-        })
+        Some(self.page * PAGE + chosen?)
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, apps: &[Box<dyn App>], full: bool) {
@@ -98,23 +86,15 @@ impl Home {
             &clock.time(),
         );
         let date = at(MARGIN, BAR + 136.0);
-        canvas.text(date, text::LABEL, theme::TEXT_SOFT, &clock.date());
+        let day = clock.date();
+        let style = canvas.fitted(text::LABEL, &day, WIDTH - 2.0 * MARGIN);
+        canvas.text(date, style, theme::TEXT_SOFT, &day);
 
         let apps: Vec<_> = apps.iter().skip(self.page * PAGE).take(PAGE).collect();
-        self.places = places(apps.len(), height);
-        for (index, rect) in self.places.iter().enumerate() {
+        self.places = places(apps.len(), self.bottom(height));
+        for (index, (rect, app)) in self.places.iter().zip(apps).enumerate() {
             let pressed = shown.pressed == Some(index);
-            match apps.get(index) {
-                Some(app) => tile(canvas, *rect, app.as_ref(), pressed),
-                None if index == apps.len() => {
-                    let icon = Some(icons::REBOOT);
-                    widgets::button(canvas, *rect, Kind::Secondary, icon, "Redémarrer", pressed);
-                }
-                None => {
-                    let icon = Some(icons::POWER_OFF);
-                    widgets::button(canvas, *rect, Kind::Secondary, icon, "Éteindre", pressed);
-                }
-            }
+            tile(canvas, *rect, app.as_ref(), pressed);
         }
         self.dots(canvas, height);
         self.shown = Some(shown);
@@ -122,12 +102,17 @@ impl Home {
 }
 
 impl Home {
-    /// Un point par page, entre les tuiles et les boutons.
+    /// Bas des tuiles. Les points des pages prennent un peu de place.
+    fn bottom(&self, height: f32) -> f32 {
+        height - MARGIN - if self.pages > 1 { 16.0 } else { 0.0 }
+    }
+
+    /// Un point par page, sous les tuiles.
     fn dots(&self, canvas: &mut Canvas, height: f32) {
         if self.pages < 2 {
             return;
         }
-        let y = height - MARGIN - TOUCH - 12.0;
+        let y = height - MARGIN;
         // Il n'y aura jamais assez de pages pour perdre en précision.
         #[allow(clippy::cast_precision_loss)]
         let x = |page: usize| WIDTH / 2.0 + 16.0 * (page as f32 - (self.pages - 1) as f32 / 2.0);
@@ -151,8 +136,9 @@ fn tile(canvas: &mut Canvas, rect: Rect, app: &dyn App, pressed: bool) {
     canvas.rounded(rect, theme::RADIUS, paper);
     let inner = rect.inset(MARGIN);
     icons::draw(canvas, &app.icon(), at(inner.x, inner.y), 28.0, ink);
-    let name = at(inner.x, inner.y + inner.h - text::LABEL.line);
-    canvas.text(name, text::LABEL, ink, app.name());
+    let style = canvas.fitted(text::TILE, app.name(), inner.w);
+    let name = at(inner.x, inner.y + inner.h - style.line);
+    canvas.text(name, style, ink, app.name());
     if app.is_running() {
         // La pastille mord le coin, comme dans le logo.
         let center = at(rect.x + rect.w - 12.0, rect.y + 12.0);
@@ -161,10 +147,8 @@ fn tile(canvas: &mut Canvas, rect: Rect, app: &dyn App, pressed: bool) {
     }
 }
 
-/// Places des tuiles, remplies depuis le bas, puis des deux boutons.
-fn places(tiles: usize, height: f32) -> Vec<Rect> {
-    let buttons = height - MARGIN - TOUCH;
-    let bottom = buttons - 24.0;
+/// Places des tuiles, remplies depuis `bottom`.
+fn places(tiles: usize, bottom: f32) -> Vec<Rect> {
     let mut row_top = bottom + GAP;
     for _ in 0..tiles.div_ceil(2) {
         row_top -= TILE.1 + GAP;
@@ -178,7 +162,6 @@ fn places(tiles: usize, height: f32) -> Vec<Rect> {
             row_top += TILE.1 + GAP;
         }
     }
-    places.extend([MARGIN, right].map(|x| Rect::new(x, buttons, TILE.0, TOUCH)));
     places
 }
 
@@ -188,10 +171,9 @@ mod tests {
 
     #[test]
     fn tiles_fill_from_the_bottom() {
-        let all = places(3, 780.0);
-        assert_eq!(all.len(), 5);
-        assert_eq!(all.first(), Some(&Rect::new(16.0, 456.0, 158.0, 112.0)));
-        assert_eq!(all.get(2), Some(&Rect::new(16.0, 580.0, 158.0, 112.0)));
-        assert_eq!(all.last(), Some(&Rect::new(186.0, 716.0, 158.0, 48.0)));
+        let all = places(3, 764.0);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.first(), Some(&Rect::new(16.0, 528.0, 158.0, 112.0)));
+        assert_eq!(all.last(), Some(&Rect::new(16.0, 652.0, 158.0, 112.0)));
     }
 }

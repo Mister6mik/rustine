@@ -21,6 +21,7 @@ use nix::{
 use crate::{
     canvas::at,
     icons::{self, Icon},
+    theme::{Look, Size},
     widgets::{Phase, Touch},
 };
 
@@ -32,6 +33,8 @@ const LIMIT: usize = 256;
 /// Ce que l'interface dit à une appli.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToApp {
+    /// Couleurs et taille du texte, avant le premier [`ToApp::Show`] et à chaque changement.
+    Look(Look),
     /// L'appli est affichée : elle doit tout dessiner.
     Show,
     /// L'appli est cachée, ou l'écran est éteint. Elle répond [`FromApp::Hidden`].
@@ -72,15 +75,18 @@ pub enum Sign {
     Trash,
     /// Mettre en pause.
     Pause,
+    /// Aucune : le mot suffit.
+    Word,
 }
 
 impl Sign {
     /// L'icône à dessiner.
     #[must_use]
-    pub fn icon(self) -> Icon {
+    pub fn icon(self) -> Option<Icon> {
         match self {
-            Self::Trash => icons::TRASH,
-            Self::Pause => icons::PAUSE,
+            Self::Trash => Some(icons::TRASH),
+            Self::Pause => Some(icons::PAUSE),
+            Self::Word => None,
         }
     }
 }
@@ -133,6 +139,11 @@ impl Message for ToApp {
             Self::Shown => vec![2],
             Self::Back => vec![3],
             Self::Action => vec![4],
+            Self::Look(look) => {
+                let size = Size::ALL.iter().position(|size| *size == look.size);
+                let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
+                vec![6, look.day.into(), size]
+            }
             Self::Touch(touch) => {
                 let phase = match touch.phase {
                     Phase::Down => 0,
@@ -155,6 +166,10 @@ impl Message for ToApp {
             [2] => Self::Shown,
             [3] => Self::Back,
             [4] => Self::Action,
+            [6, day, size] => Self::Look(Look {
+                day: *day != 0,
+                size: *Size::ALL.get(usize::from(*size))?,
+            }),
             [5, finger, phase, place @ ..] => {
                 let (x, y) = place.split_first_chunk()?;
                 Self::Touch(Touch {
@@ -184,6 +199,7 @@ impl Message for FromApp {
                     None => 0,
                     Some(Sign::Trash) => 1,
                     Some(Sign::Pause) => 2,
+                    Some(Sign::Word) => 3,
                 };
                 let label = header.action.as_ref().map_or("", |action| &action.label);
                 let mut bytes = vec![0, sign, header.back.into()];
@@ -217,6 +233,7 @@ impl Message for FromApp {
                     0 => None,
                     1 => Some(Sign::Trash),
                     2 => Some(Sign::Pause),
+                    3 => Some(Sign::Word),
                     _ => return None,
                 };
                 Self::Header(Header {
@@ -305,6 +322,10 @@ mod tests {
             ToApp::Shown,
             ToApp::Back,
             ToApp::Action,
+            ToApp::Look(Look {
+                day: true,
+                size: Size::Largest,
+            }),
             ToApp::Touch(touch),
         ] {
             assert_eq!(ToApp::decode(&message.encode()), Some(message));
@@ -348,5 +369,6 @@ mod tests {
         }
         assert_eq!(ToApp::decode(&[5, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(ToApp::decode(&[5, 0, 0, 0, 0]), None);
+        assert_eq!(ToApp::decode(&[6, 0, 3]), None);
     }
 }

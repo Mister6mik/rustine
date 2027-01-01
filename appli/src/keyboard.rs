@@ -1,4 +1,4 @@
-//! Clavier AZERTY tactile, pour le terminal ou pour du texte.
+//! Clavier AZERTY tactile, pour le terminal, pour du texte ou pour un mot de passe.
 
 use std::time::{Duration, Instant};
 
@@ -6,7 +6,7 @@ use crate::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     icons::{self, Icon},
     text,
-    theme::{self, Rgb},
+    theme::{self, Color},
     widgets::{Phase, Touch},
 };
 
@@ -43,6 +43,20 @@ enum Layout {
     Letters,
     Digits,
     Accents,
+    /// Les signes qui manquent au clavier d'un mot de passe.
+    Symbols,
+}
+
+/// À quoi sert le clavier : sa première rangée en dépend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Purpose {
+    /// Touches spéciales et flèches.
+    #[default]
+    Terminal,
+    /// Lettres accentuées.
+    Prose,
+    /// Chiffres.
+    Password,
 }
 
 /// État de Maj et de Ctrl.
@@ -74,8 +88,7 @@ impl Modifier {
 /// Le clavier et les touches enfoncées.
 #[derive(Debug, Default)]
 pub struct Keyboard {
-    /// Vrai si la première rangée porte les accents, au lieu des touches du terminal.
-    prose: bool,
+    purpose: Purpose,
     layout: Layout,
     shift: Modifier,
     control: Modifier,
@@ -90,7 +103,17 @@ impl Keyboard {
     #[must_use]
     pub fn prose() -> Self {
         Self {
-            prose: true,
+            purpose: Purpose::Prose,
+            ..Self::default()
+        }
+    }
+
+    /// Clavier pour un mot de passe : les chiffres sont sur la première rangée, et aucune
+    /// touche n'est en couleur, car l'action principale est un bouton de l'écran.
+    #[must_use]
+    pub fn password() -> Self {
+        Self {
+            purpose: Purpose::Password,
             ..Self::default()
         }
     }
@@ -204,24 +227,33 @@ impl Keyboard {
     /// Toutes les touches affichées et leur place.
     fn keys(&self, top: f32) -> Vec<(Rect, Key)> {
         let characters = |row: &str| row.chars().map(|c| (1.0, Key::Char(c))).collect();
-        let first = if self.prose {
-            characters("éèêàâçùîô?")
-        } else {
-            let mut first = vec![(1.0, Key::Escape), (1.0, Key::Tab), (1.0, Key::Control)];
-            first.extend("/-|".chars().map(|c| (1.0, Key::Char(c))));
-            first.extend([Key::Left, Key::Up, Key::Down, Key::Right].map(|key| (1.0, key)));
-            first
+        let first = match self.purpose {
+            Purpose::Prose => characters("éèêàâçùîô?"),
+            Purpose::Password => characters("1234567890"),
+            Purpose::Terminal => {
+                let mut first = vec![(1.0, Key::Escape), (1.0, Key::Tab), (1.0, Key::Control)];
+                first.extend("/-|".chars().map(|c| (1.0, Key::Char(c))));
+                first.extend([Key::Left, Key::Up, Key::Down, Key::Right].map(|key| (1.0, key)));
+                first
+            }
         };
+        let password = self.purpose == Purpose::Password;
 
         let (second, third, fourth, comma) = match self.layout {
-            Layout::Letters => ("azertyuiop", "qsdfghjklm", "wxcvbn'", ','),
+            Layout::Letters => {
+                let side = if password { '-' } else { ',' };
+                ("azertyuiop", "qsdfghjklm", "wxcvbn'", side)
+            }
             Layout::Digits => ("1234567890", "@#$%&*()=+", "!\":;<>?", '_'),
             Layout::Accents => ("[]{}\\^~`§°", "éèêëàâçùûî", "ôïœ€«»_", ','),
+            Layout::Symbols => ("@#$%&*()+=", "!?:;\"/\\|_~", "<>[]{}`", ','),
         };
         let (left, switch) = match self.layout {
+            Layout::Letters if password => (Key::Shift, Layout::Symbols),
             Layout::Letters => (Key::Shift, Layout::Digits),
             Layout::Digits => (Key::Switch(Layout::Accents), Layout::Letters),
             Layout::Accents => (Key::Switch(Layout::Digits), Layout::Letters),
+            Layout::Symbols => (Key::Char('^'), Layout::Letters),
         };
         let mut fourth_row: Vec<(f32, Key)> = vec![(1.5, left)];
         fourth_row.extend(fourth.chars().map(|c| (1.0, Key::Char(c))));
@@ -272,12 +304,12 @@ impl Keyboard {
             _ => Modifier::Off,
         };
         let held = self.held.iter().any(|(_, held)| *held == key);
-        let (paper, ink): (Rgb, Rgb) = if held || modifier == Modifier::Locked {
+        let (paper, ink): (Color, Color) = if held || modifier == Modifier::Locked {
             (theme::TEXT, theme::BACKGROUND)
         } else {
             match key {
                 Key::Char(_) => (theme::BACKGROUND, theme::TEXT),
-                Key::Enter => (theme::PATCH, theme::ON_PATCH),
+                Key::Enter if self.purpose != Purpose::Password => (theme::PATCH, theme::ON_PATCH),
                 _ => (theme::SURFACE_HIGH, theme::TEXT),
             }
         };
@@ -311,6 +343,7 @@ impl Keyboard {
             Key::Switch(Layout::Letters) => name(canvas, "abc"),
             Key::Switch(Layout::Digits) => name(canvas, "123"),
             Key::Switch(Layout::Accents) => name(canvas, "é[ ]"),
+            Key::Switch(Layout::Symbols) => name(canvas, "#+="),
             Key::Space => name(canvas, "Espace"),
             Key::Enter => name(canvas, "Entrée"),
             Key::Left => sign(canvas, icons::LEFT),
@@ -361,6 +394,27 @@ mod tests {
                 };
                 let keys: Vec<_> = keyboard.keys(500.0).into_iter().map(|(_, k)| k).collect();
                 for key in keys {
+                    if matches!(key, Key::Char(_) | Key::Space) {
+                        typed.extend(tap(&mut keyboard, &[key]));
+                    }
+                }
+            }
+        }
+        let missing: Vec<_> = (b' '..=b'~').filter(|c| !typed.contains(c)).collect();
+        assert_eq!(String::from_utf8_lossy(&missing), "");
+    }
+
+    #[test]
+    fn a_password_can_use_every_ascii_character() {
+        let mut typed = Vec::new();
+        for layout in [Layout::Letters, Layout::Symbols] {
+            for shift in [Modifier::Off, Modifier::Locked] {
+                let mut keyboard = Keyboard {
+                    layout,
+                    shift,
+                    ..Keyboard::password()
+                };
+                for (_, key) in keyboard.keys(500.0) {
                     if matches!(key, Key::Char(_) | Key::Space) {
                         typed.extend(tap(&mut keyboard, &[key]));
                     }

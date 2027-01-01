@@ -92,6 +92,12 @@ impl Clock {
         }
     }
 
+    /// Vrai de 7 h à 20 h : les couleurs de jour se lisent alors mieux.
+    #[must_use]
+    pub fn is_day(&self) -> bool {
+        (7..20).contains(&self.hour)
+    }
+
     /// Minute, de 0 à 59.
     #[must_use]
     pub fn minute(&self) -> usize {

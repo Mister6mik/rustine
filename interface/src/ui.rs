@@ -7,19 +7,19 @@ use std::{
 
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
-    dialog::Dialog,
+    dialog::{Answer, Dialog},
     icons,
     protocol::{Header, Sign},
     text,
     theme::{self, MARGIN},
-    widgets::{Kind, Phase, Press, TOUCH, Touch},
+    widgets::{Phase, Press, TOUCH, Touch},
 };
 
 use crate::{
     app::{App, BAR, Request, TOP},
     display::Display,
     external::External,
-    home::{Choice, Home},
+    home::Home,
     input::{Button, Event, FINGERS},
     log::log,
     packages::{self, Package},
@@ -36,6 +36,11 @@ const FORCED_STOP: Duration = Duration::from_secs(4);
 const LOGO: Duration = Duration::from_millis(1500);
 /// Taille de la toile tant que l'écran n'est pas ouvert : celle du Wiko.
 const DEFAULT_SIZE: (usize, usize) = (720, 1560);
+
+const CLOSING: &str = "Les applis ouvertes seront fermées.";
+const CANCEL: &str = "Annuler";
+const RESTART: &str = "Redémarrer";
+const TURN_OFF: &str = "Éteindre";
 
 /// Temps entre deux recherches d'applis ajoutées ou retirées.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -61,8 +66,8 @@ pub struct Ui {
     home: Home,
     /// Appli affichée, ou l'accueil.
     current: Option<usize>,
-    /// Question posée, et ce qui suit un accord.
-    dialog: Option<(Dialog, Stop)>,
+    /// Question posée, et ce que fait chaque réponse. Rien, pour un refus.
+    dialog: Option<(Dialog, Vec<Option<Stop>>)>,
     /// Élément pressé dans l'en-tête : 0 pour la flèche, 1 pour l'action.
     press: Press,
     /// En-tête affiché, et place de son action.
@@ -140,7 +145,8 @@ impl Ui {
 
     fn externals(&self, packages: Vec<Package>) -> Vec<Box<dyn App>> {
         let size = self.canvas.size();
-        let external = |package| Box::new(External::new(package, size)) as Box<dyn App>;
+        let look = self.canvas.look();
+        let external = |package| Box::new(External::new(package, size, look)) as Box<dyn App>;
         packages.into_iter().map(external).collect()
     }
 
@@ -198,7 +204,7 @@ impl Ui {
             let requests = self.apps.get_mut(index).map(|app| app.take_requests());
             for request in requests.unwrap_or_default() {
                 match request {
-                    Request::Vibrate(time) => phone::vibrate(time),
+                    Request::Vibrate(time) => self.phone.vibrate(time),
                     Request::Home if self.current == Some(index) => self.show_screen(None),
                     Request::Home => {}
                     Request::Forward => self.bring_forward(index),
@@ -224,6 +230,7 @@ impl Ui {
             self.draw();
             self.phone.wake();
         }
+        self.phone.flash();
     }
 
     /// Temps restant avant la prochaine action prévue, au plus `idle`.
@@ -262,7 +269,7 @@ impl Ui {
             *long = true;
             log("appui long sur Power");
             self.phone.wake();
-            self.ask(Stop::PowerOff);
+            self.ask_how_to_stop();
         }
     }
 
@@ -270,6 +277,7 @@ impl Ui {
         if self.stopping {
             return;
         }
+        self.phone.stop_flash();
         match event {
             Event::Touch { finger, x, y } => {
                 let height = self.canvas.height();
@@ -329,13 +337,13 @@ impl Ui {
     fn dispatch(&mut self, target: Target, touch: Touch) {
         match target {
             Target::Dialog => {
-                let answer = self.dialog.as_mut().and_then(|(dialog, stop)| {
-                    let confirmed = dialog.touch(touch)?;
-                    Some((confirmed, *stop))
+                let answer = self.dialog.as_mut().and_then(|(dialog, answers)| {
+                    let chosen = dialog.touch(touch)?;
+                    Some(answers.get(chosen).copied().flatten())
                 });
                 match answer {
-                    Some((true, stop)) => self.stop(stop),
-                    Some((false, _)) => {
+                    Some(Some(stop)) => self.stop(stop),
+                    Some(None) => {
                         self.dialog = None;
                         self.redraw = true;
                         if let Some(app) = self.shown_app() {
@@ -361,11 +369,11 @@ impl Ui {
                 }
             }
             Target::Screen(screen) if screen == self.current => match screen {
-                None => match self.home.touch(touch) {
-                    Some(Choice::Open(app)) => self.show_screen(Some(app)),
-                    Some(Choice::Stop(stop)) => self.ask(stop),
-                    None => {}
-                },
+                None => {
+                    if let Some(app) = self.home.touch(touch) {
+                        self.show_screen(Some(app));
+                    }
+                }
                 Some(index) => {
                     if let Some(app) = self.apps.get_mut(index) {
                         app.touch(touch, &mut self.phone);
@@ -399,19 +407,37 @@ impl Ui {
         self.redraw = true;
     }
 
+    /// Demande confirmation avant un arrêt choisi dans une appli.
     fn ask(&mut self, stop: Stop) {
-        let closing = "Les programmes ouverts seront fermés.";
         let (question, detail, verb) = match stop {
-            Stop::PowerOff => ("Éteindre le téléphone ?", closing, "Éteindre"),
-            Stop::Reboot => ("Redémarrer ?", closing, "Redémarrer"),
+            Stop::PowerOff => ("Éteindre le téléphone ?", CLOSING, TURN_OFF),
+            Stop::Reboot => ("Redémarrer le téléphone ?", CLOSING, RESTART),
             Stop::Fastboot => (
-                "Passer en fastboot ?",
-                "L'ordinateur pourra installer une version.",
-                "Passer",
+                "Installer une version ?",
+                "Le téléphone redémarre et attend l'ordinateur, branché en USB.",
+                RESTART,
             ),
         };
-        let dialog = Dialog::new(question, detail, ["Annuler", verb], Kind::Main);
-        self.dialog = Some((dialog, stop));
+        let answers = [CANCEL, verb].map(Answer::new);
+        self.pose(
+            Dialog::new(question, detail, answers),
+            vec![None, Some(stop)],
+        );
+    }
+
+    /// Après un appui long sur Power. Annuler est en bas, le plus près du pouce.
+    fn ask_how_to_stop(&mut self) {
+        let answers = [
+            Answer::new(RESTART).icon(icons::REBOOT),
+            Answer::new(TURN_OFF).icon(icons::POWER_OFF),
+            Answer::new(CANCEL),
+        ];
+        let dialog = Dialog::new("Arrêter le téléphone ?", CLOSING, answers);
+        self.pose(dialog, vec![Some(Stop::Reboot), Some(Stop::PowerOff), None]);
+    }
+
+    fn pose(&mut self, dialog: Dialog, answers: Vec<Option<Stop>>) {
+        self.dialog = Some((dialog, answers));
         self.redraw = true;
         // L'appli enregistre son travail avant un arrêt possible.
         if let Some(app) = self.shown_app() {
@@ -445,9 +471,24 @@ impl Ui {
         }
     }
 
+    /// Applique les couleurs et la taille du texte, si elles ont changé.
+    fn follow_look(&mut self) {
+        let look = self.phone.look();
+        if look == self.canvas.look() {
+            return;
+        }
+        self.canvas.set_look(look);
+        let height = self.canvas.height();
+        for app in &mut self.apps {
+            app.set_look(look, height);
+        }
+        self.redraw = true;
+    }
+
     /// Dessine ce qui a changé et l'envoie à l'écran.
     pub fn draw(&mut self) {
         self.open_display();
+        self.follow_look();
         // Écran éteint : seul un dessin complet, juste avant le réveil, est utile.
         let hidden = self.phone.is_asleep() && !self.redraw;
         if self.stopping || self.logo_until.is_some() || hidden {
@@ -502,28 +543,32 @@ impl Ui {
         let zone = Rect::new(4.0, BAR + 4.0, TOUCH, TOUCH);
         let color = ink(canvas, 0, zone, theme::TEXT);
         icons::draw(canvas, &icons::BACK, at(16.0, BAR + 16.0), 24.0, color);
-        let title = at(52.0, BAR + 12.0);
-        canvas.text(title, text::TITLE, theme::TEXT, &self.header.title);
+        let middle = BAR + 28.0;
+        let mut room = WIDTH - MARGIN - 52.0;
 
         self.action = Rect::default();
         if let Some(action) = &self.header.action {
             let width = canvas.measure(text::LABEL, &action.label);
-            let left = WIDTH - MARGIN - width - 24.0;
+            let icon = action.sign.icon();
+            let space = if icon.is_some() { 24.0 } else { 0.0 };
+            let left = WIDTH - MARGIN - width - space;
             self.action = Rect::new(left - 12.0, BAR + 4.0, WIDTH - left + 8.0, TOUCH);
             let normal = match action.sign {
                 Sign::Trash => theme::DANGER,
-                Sign::Pause => theme::TEXT,
+                Sign::Pause | Sign::Word => theme::TEXT,
             };
             let color = ink(canvas, 1, self.action, normal);
-            let icon = action.sign.icon();
-            icons::draw(canvas, &icon, at(left, BAR + 18.0), 20.0, color);
-            canvas.text(
-                at(left + 24.0, BAR + 16.0),
-                text::LABEL,
-                color,
-                &action.label,
-            );
+            if let Some(icon) = icon {
+                icons::draw(canvas, &icon, at(left, middle - 10.0), 20.0, color);
+            }
+            let top = middle - canvas.line(text::LABEL) / 2.0;
+            let place = at(left + space, top);
+            canvas.text(place, text::LABEL, color, &action.label);
+            room = self.action.x - 8.0 - 52.0;
         }
+        let style = canvas.fitted(text::TITLE, &self.header.title, room);
+        let title = at(52.0, middle - style.line / 2.0);
+        canvas.text(title, style, theme::TEXT, &self.header.title);
     }
 
     /// L'heure à gauche (ou le nom du système sur l'accueil), l'état à droite.
@@ -536,9 +581,9 @@ impl Ui {
         } else {
             "Rustine".to_owned()
         };
-        canvas.text(at(MARGIN, 6.0), text::DETAIL, theme::TEXT, &left);
+        canvas.text(at(MARGIN, 6.0), text::STATUS, theme::TEXT, &left);
         if status.wifi {
-            let right = MARGIN + canvas.measure(text::DETAIL, &left);
+            let right = MARGIN + canvas.measure(text::STATUS, &left);
             icons::draw(
                 canvas,
                 &icons::WIFI,
@@ -554,8 +599,8 @@ impl Ui {
         if let Some(battery) = &status.battery {
             let color = phone::battery_state(battery).map_or(theme::TEXT, |(_, color)| color);
             let label = battery.label();
-            right -= canvas.measure(text::DETAIL, &label);
-            canvas.text(at(right, 6.0), text::DETAIL, color, &label);
+            right -= canvas.measure(text::STATUS, &label);
+            canvas.text(at(right, 6.0), text::STATUS, color, &label);
             right -= 24.0;
             icons::draw(canvas, &icons::BATTERY, at(right, 6.0), 20.0, color);
             right -= 28.0;
@@ -597,7 +642,9 @@ impl Ui {
         match opened {
             Ok((display, canvas)) => {
                 self.display = Some(display);
+                let look = self.canvas.look();
                 self.canvas = canvas;
+                self.canvas.set_look(look);
                 self.redraw = true;
             }
             Err(e) => self.report(&e),
@@ -636,11 +683,21 @@ mod tests {
     use commun::Reading;
 
     use super::*;
-    use crate::{drawing::Drawing, settings::Settings, terminal::Terminal};
+    use crate::{
+        drawing::Drawing,
+        preferences::{Colors, Preferences},
+        settings::Settings,
+        terminal::Terminal,
+    };
     use appli::theme::Rgb;
 
     fn ui() -> Result<Ui, &'static str> {
         let mut phone = Phone::default();
+        // Sinon, les couleurs dépendraient de l'heure de l'essai.
+        phone.set_preferences(Preferences {
+            colors: Colors::Night,
+            ..phone.preferences()
+        });
         phone.status.usb = true;
         phone.status.wifi = true;
         phone.status.battery = Some(Reading {
@@ -656,7 +713,7 @@ mod tests {
             Box::new(Drawing::default()),
             Box::new(terminal),
             Box::new(Terminal::journal()),
-            Box::new(Settings::default()),
+            Box::new(Settings::with_storage()),
         ];
         Ui::new(apps, phone)
     }
@@ -692,35 +749,70 @@ mod tests {
         let mut hidden = (0..=u8::MAX)
             .map(f32::from)
             .filter(|x| (x - 180.0).abs() < half);
-        assert!(hidden.all(|x| pixel(&ui, x, 16.0) == Some(theme::BACKGROUND)));
+        assert!(hidden.all(|x| pixel(&ui, x, 16.0) == Some(theme::BACKGROUND.rgb(false))));
         // Quatre tuiles : Dessin en haut à gauche, Réglages en bas à droite.
-        tap(&mut ui, 90.0, 500.0);
+        tap(&mut ui, 90.0, 600.0);
         assert_eq!(ui.current, Some(0));
         capture(&mut ui, "dessin-vide");
         ui.finger(0, Some(at(60.0, 200.0)));
-        ui.finger(1, Some(at(60.0, 400.0)));
         ui.finger(0, Some(at(300.0, 200.0)));
-        ui.finger(1, Some(at(300.0, 820.0)));
+        ui.finger(0, None);
+        tap(&mut ui, 118.0, 680.0);
+        ui.finger(0, Some(at(60.0, 300.0)));
+        ui.finger(1, Some(at(60.0, 400.0)));
+        ui.finger(0, Some(at(300.0, 300.0)));
+        ui.finger(1, Some(at(300.0, 760.0)));
         ui.finger(0, None);
         ui.finger(1, None);
         capture(&mut ui, "dessin");
-        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::PATCH));
-        assert_eq!(pixel(&ui, 120.0, 505.0), Some(theme::VALVE));
-        assert_eq!(pixel(&ui, 292.0, 790.0 - 20.0), Some(theme::BACKGROUND));
+        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::PATCH.rgb(false)));
+        assert_eq!(pixel(&ui, 180.0, 580.0), Some(theme::VALVE.rgb(false)));
         // Le dessin revient après l'accueil, mais pas après « Effacer ».
         tap(&mut ui, 24.0, 60.0);
         assert_eq!(ui.current, None);
-        tap(&mut ui, 90.0, 500.0);
-        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::PATCH));
-        tap(&mut ui, 180.0, 740.0);
-        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::BACKGROUND));
-        tap(&mut ui, 24.0, 60.0);
-        tap(&mut ui, 265.0, 600.0);
+        tap(&mut ui, 90.0, 600.0);
+        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::PATCH.rgb(false)));
+        tap(&mut ui, 270.0, 740.0);
+        capture(&mut ui, "dessin-efface");
+        assert_eq!(pixel(&ui, 180.0, 200.0), Some(theme::BACKGROUND.rgb(false)));
+        Ok(())
+    }
+
+    #[test]
+    fn settings_change_the_whole_phone() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        tap(&mut ui, 265.0, 700.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
-        tap(&mut ui, 180.0, 610.0);
-        assert!(ui.dialog.is_some());
-        capture(&mut ui, "fastboot");
+        tap(&mut ui, 180.0, 450.0);
+        assert!(ui.dialog.is_some(), "installer une version");
+        capture(&mut ui, "installer");
+        tap(&mut ui, 90.0, 740.0);
+        assert!(ui.dialog.is_none());
+        tap(&mut ui, 180.0, 385.0);
+        assert!(!ui.phone.preferences().vibration);
+        tap(&mut ui, 180.0, 320.0);
+        capture(&mut ui, "affichage");
+        assert_eq!(ui.header.title, "Affichage");
+        // « Jour », puis « Très grand ».
+        tap(&mut ui, 180.0, 280.0);
+        assert_eq!(pixel(&ui, 4.0, 4.0), Some(theme::BACKGROUND.rgb(true)));
+        capture(&mut ui, "affichage-jour");
+        tap(&mut ui, 180.0, 520.0);
+        assert!((ui.canvas.line(text::LABEL) - 36.0).abs() < 0.01);
+        capture(&mut ui, "affichage-grand");
+        tap(&mut ui, 24.0, 60.0);
+        capture(&mut ui, "reglages-grand");
+        ui.ask(Stop::Fastboot);
+        capture(&mut ui, "installer-grand");
+        tap(&mut ui, 90.0, 740.0);
+        tap(&mut ui, 24.0, 60.0);
+        capture(&mut ui, "accueil-grand");
+        ui.show_screen(Some(0));
+        capture(&mut ui, "dessin-grand");
+        ui.current = Some(1);
+        ui.redraw = true;
+        capture(&mut ui, "terminal-grand");
         Ok(())
     }
 
@@ -729,14 +821,14 @@ mod tests {
         let mut ui = ui()?;
         ui.draw();
         ui.finger(1, Some(at(270.0, 740.0)));
-        ui.ask(Stop::PowerOff);
+        ui.ask_how_to_stop();
         ui.draw();
         ui.finger(1, None);
         assert!(ui.dialog.is_some() && !ui.stopping);
         capture(&mut ui, "eteindre");
         // « Annuler ».
-        tap(&mut ui, 90.0, 740.0);
-        assert!(ui.dialog.is_none());
+        tap(&mut ui, 180.0, 740.0);
+        assert!(ui.dialog.is_none() && !ui.stopping);
         Ok(())
     }
 
@@ -757,25 +849,48 @@ mod tests {
 
     #[test]
     fn wifi_screens_fit() -> Result<(), &'static str> {
-        use commun::wifi::Phase;
-        for (phase, name) in [(Phase::Connected, "connecte"), (Phase::Off, "eteint")] {
-            let mut ui = ui()?;
-            let panel = crate::wifi::tests::panel(phase);
-            ui.apps = vec![Box::new(Settings::with_wifi(panel))];
-            ui.current = Some(0);
-            capture(&mut ui, &format!("wifi-{name}"));
-            if phase == Phase::Connected {
-                tap(&mut ui, 100.0, 190.0);
-                capture(&mut ui, "wifi-reseau");
-                tap(&mut ui, 24.0, 60.0);
-                tap(&mut ui, 100.0, 250.0);
-                for x in [30.0, 66.0, 102.0] {
-                    tap(&mut ui, x, 600.0);
-                }
-                capture(&mut ui, "wifi-mot-de-passe");
-                assert_eq!(ui.header.title, "Mot de passe");
+        use crate::wifi::tests::{joining, panel, refusal};
+        use appli::theme::Size;
+        use commun::wifi::{Phase, Step};
+        for (size, suffix) in [(Size::Normal, ""), (Size::Largest, "-grand")] {
+            let shown = |panel| -> Result<Ui, &'static str> {
+                let mut ui = ui()?;
+                ui.phone.set_preferences(Preferences {
+                    size,
+                    ..ui.phone.preferences()
+                });
+                ui.apps = vec![Box::new(Settings::with_wifi(panel))];
+                ui.current = Some(0);
+                Ok(ui)
+            };
+            for (phase, name) in [
+                (Phase::Connected, "connecte"),
+                (Phase::Connecting, "en-cours"),
+                (Phase::Off, "eteint"),
+            ] {
+                capture(&mut shown(panel(phase))?, &format!("wifi-{name}{suffix}"));
             }
+            let mut busy = panel(Phase::On);
+            busy.join_second(joining(Step::Password));
+            capture(&mut shown(busy)?, &format!("wifi-etapes{suffix}"));
+            let mut refused = panel(Phase::On);
+            refused.join_second(joining(Step::Password));
+            refused.join_second(joining(Step::Password));
+            refused.receive(Some(refusal()));
+            let mut ui = shown(refused)?;
+            capture(&mut ui, &format!("wifi-refus{suffix}"));
+            assert_eq!(ui.header.title, "Mot de passe");
+            // « Cacher ».
+            tap(&mut ui, 300.0, 160.0);
+            capture(&mut ui, &format!("wifi-mot-de-passe{suffix}"));
         }
+        let mut ui = ui()?;
+        ui.apps = vec![Box::new(Settings::with_wifi(panel(Phase::Connected)))];
+        ui.current = Some(0);
+        tap(&mut ui, 100.0, 240.0);
+        capture(&mut ui, "wifi-reseau");
+        tap(&mut ui, 180.0, 740.0);
+        capture(&mut ui, "wifi-oublier");
         Ok(())
     }
 }

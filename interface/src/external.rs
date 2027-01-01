@@ -19,7 +19,7 @@ use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
     protocol::{FromApp, Header, SIZE, ToApp, post, receive},
-    theme::{self, Rgb},
+    theme::{self, Look, Rgb},
     widgets::Touch,
 };
 use nix::{
@@ -62,6 +62,7 @@ pub struct External {
     requests: Vec<Request>,
     /// Une réponse est attendue avant ce moment.
     answer_before: Option<Instant>,
+    look: Look,
     /// Copie de la dernière image, et taille d'une ligne.
     image: Vec<Rgb>,
     width: usize,
@@ -71,7 +72,7 @@ pub struct External {
 
 impl External {
     /// Appli pas encore lancée, pour un écran de cette taille en pixels.
-    pub fn new(package: Package, (width, height): (usize, usize)) -> Self {
+    pub fn new(package: Package, (width, height): (usize, usize), look: Look) -> Self {
         // `TOP` est petit, et la largeur est celle d'un écran.
         #[allow(
             clippy::cast_possible_truncation,
@@ -87,7 +88,8 @@ impl External {
             visible: false,
             requests: Vec::new(),
             answer_before: None,
-            image: vec![theme::BACKGROUND; width * height.saturating_sub(top)],
+            look,
+            image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
             width,
             changed: 0..0,
         }
@@ -230,12 +232,20 @@ impl App for External {
         self.busy
     }
 
+    fn set_look(&mut self, look: Look, _height: f32) {
+        self.look = look;
+        self.post(ToApp::Look(look));
+    }
+
     fn open(&mut self) {
         self.visible = true;
         if self.link.is_none() {
-            self.image.fill(theme::BACKGROUND);
+            self.image.fill(theme::BACKGROUND.rgb(self.look.day));
             match self.start() {
-                Ok(link) => self.link = Some(link),
+                Ok(link) => {
+                    self.link = Some(link);
+                    self.post(ToApp::Look(self.look));
+                }
                 Err(e) => {
                     log(&format!("{} : {e}", self.package.id));
                     self.requests.push(Request::Home);
