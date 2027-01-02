@@ -1,16 +1,17 @@
 //! L'écoute : la pochette, le disque qui en sort, et les boutons.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     icons, text,
-    theme::{self, MARGIN},
+    theme::{self, MARGIN, Rgb},
     widgets::{self, Kind, Phase, TOUCH, Touch},
 };
 
 use crate::{
     library::{Cover, Disc},
+    motion::Motion,
     sleeve::{self, LARGE},
 };
 
@@ -19,6 +20,10 @@ const ROOM: f32 = WIDTH - 2.0 * MARGIN;
 const SLEEVE: f32 = 28.0;
 const CENTER: (f32, f32) = (238.0, 148.0);
 const RADIUS: f32 = 104.0;
+/// De combien le disque rentre dans sa pochette quand il ne joue pas.
+const INSIDE: f32 = 40.0;
+/// La bande de l'écran où le disque tourne.
+const BAND: (f32, f32) = (SLEEVE - 4.0, 272.0);
 const WORDS: f32 = 288.0;
 
 /// Tout le reste est compté depuis le bas.
@@ -90,6 +95,9 @@ pub struct Player {
     places: Vec<(Rect, Wish)>,
     track: Option<Rect>,
     shown: Option<Shown>,
+    motion: Motion,
+    /// Le disque sorti de sa pochette, sans ce qui tourne : il n'est dessiné qu'une fois.
+    still: Option<Vec<Rgb>>,
     told: Option<(Obstacle, bool)>,
 }
 
@@ -150,6 +158,11 @@ impl Player {
         wish
     }
 
+    /// Vrai si l'image bouge.
+    pub fn is_moving(&self, playing: bool) -> bool {
+        self.motion.is_moving(playing)
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas, view: &View, full: bool) {
         let shown = Shown {
             top: (
@@ -167,7 +180,8 @@ impl Player {
             let bottom = canvas.height();
             if !same_top {
                 canvas.clear(theme::BACKGROUND);
-                draw_record(canvas, view, bottom - TRACK - 24.0);
+                draw_words(canvas, view, bottom - TRACK - 24.0);
+                self.still = None;
             }
             canvas.fill(
                 Rect::new(0.0, bottom - TRACK - 20.0, WIDTH, TRACK + 20.0),
@@ -176,7 +190,37 @@ impl Player {
             self.draw_progress(canvas, view);
             self.draw_buttons(canvas, view);
         }
+        // Un nouveau disque sort de sa pochette depuis le fond.
+        let same_disc = old.is_none_or(|old| Arc::ptr_eq(&old.top.0, &view.disc));
+        if !same_disc {
+            self.motion = Motion::default();
+        }
+        if self.motion.advance(Instant::now(), view.playing) || !same_top || !same_disc {
+            self.draw_record(canvas, view);
+        }
         self.shown = Some(shown);
+    }
+
+    /// La pochette et le disque, là où il en est.
+    fn draw_record(&mut self, canvas: &mut Canvas, view: &View) {
+        let (title, cover) = (&*view.disc.title, view.cover.as_deref());
+        let center = at(CENTER.0 - INSIDE * (1.0 - self.motion.out()), CENTER.1);
+        if let Some(still) = self.still.as_ref().filter(|_| self.motion.is_out()) {
+            let rows = row(canvas, BAND.0)..row(canvas, BAND.1);
+            canvas.paste(0.0, still, rows);
+        } else {
+            let band = Rect::new(0.0, BAND.0, WIDTH, BAND.1 - BAND.0);
+            canvas.fill(band, theme::BACKGROUND);
+            sleeve::draw_record(canvas, center, RADIUS);
+            sleeve::draw_sleeve(canvas, at(MARGIN, SLEEVE), LARGE, title, cover);
+            if self.motion.is_out() {
+                self.still = Some(canvas.snapshot());
+            }
+        }
+        let angle = self.motion.angle();
+        sleeve::draw_glints(canvas, center, angle, MARGIN + LARGE);
+        sleeve::draw_label(canvas, center, title, cover.is_some(), view.playing);
+        sleeve::draw_mark(canvas, center, angle);
     }
 
     fn draw_progress(&mut self, canvas: &mut Canvas, view: &View) {
@@ -299,14 +343,20 @@ impl Player {
     }
 }
 
-/// La pochette, le disque, et ce qui joue.
-fn draw_record(canvas: &mut Canvas, view: &View, bottom: f32) {
-    let center = at(CENTER.0, CENTER.1);
-    let (title, cover) = (&*view.disc.title, view.cover.as_deref());
-    sleeve::draw_record(canvas, center, RADIUS);
-    sleeve::draw_sleeve(canvas, at(MARGIN, SLEEVE), LARGE, title, cover);
-    sleeve::draw_label(canvas, center, title, cover.is_some(), view.playing);
+/// La ligne de l'image à `y` unités du haut.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "une image a quelques milliers de lignes"
+)]
+fn row(canvas: &Canvas, y: f32) -> usize {
+    (y * canvas.size().1 as f32 / canvas.height()).round() as usize
+}
 
+/// Ce qui joue.
+fn draw_words(canvas: &mut Canvas, view: &View, bottom: f32) {
+    let title = &*view.disc.title;
     let Some(track) = view.disc.tracks.get(view.index) else {
         return;
     };

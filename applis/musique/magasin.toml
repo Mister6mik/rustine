@@ -1,4 +1,4 @@
 phrase = "Ta musique, sortie de sa pochette."
 description = "Les disques de ton ordinateur, envoyés avec Dépôt. Elle lit le MP3, le FLAC, l'AAC, l'Ogg Vorbis et le WAV, montre les pochettes, et continue écran éteint. Il faut Rustine 24."
 couleur = "rose"
-nouveau = "Un titre remplacé par un autre du même nom est toujours relu."
+nouveau = "Le disque sort de sa pochette et tourne quand la musique joue."
