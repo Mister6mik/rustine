@@ -1,7 +1,7 @@
-version 27
-taille 6881226
-sha256 9054a4f172b7e7837419e5c73f18765115cf9ef8c04d562b084d27035e8437ef
-nouveau Premier essai du réseau mobile : Rustine tente de réveiller la puce du téléphone.
-nouveau Réglages, « Réseau mobile » : la puce dit sa version et si elle voit une carte SIM.
-nouveau L'antenne reste éteinte : pas encore de SMS, d'appels ni d'internet mobile.
-nouveau Si le réveil rate, « Copier le compte rendu » le range dans Dépôt, sans numéro d'identité.
+version 28
+taille 7416171
+sha256 29d4bfa19b954840c30cac63ddc0c001ede7ad14ef6976a008559db8ba1f20b8
+nouveau Messages : écris et reçois des SMS, avec ton carnet de contacts
+nouveau Le code de la carte SIM se tape dans les Réglages, Réseau mobile
+nouveau La force du signal mobile s'affiche en haut de l'écran
+nouveau Un SMS qui arrive s'annonce en haut de l'écran

@@ -118,6 +118,7 @@ Les boutons de volume règlent celui de la musique, de la sonnerie et des alerte
 | `alerts.rs`, `watch.rs`, `banner.rs` | alertes : la liste, ce qui les déclenche, leur bandeau |
 | `alarms.rs`, `ringing.rs` | les réveils gardés par le système, et l'écran qui sonne |
 | `switcher.rs` | les applis ouvertes |
+| `mail.rs`, `sim_panel.rs` | l'annonce d'un SMS, et le code de la carte SIM |
 | `code.rs`, `keypad.rs`, `code_panel.rs` | code de verrouillage : vérification, clavier, réglage |
 | `access.rs` | accès à internet de chaque appli : réponses gardées, et filtre qui coupe le réseau |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
@@ -152,6 +153,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Lecture** (dans le magasin) : les livres reçus par Dépôt, en EPUB sans verrou ou en texte. Elle retient la page de chacun, et apprend à quelle vitesse on lit.
 - **Dictaphone** (dans le magasin) : un appui, et ça enregistre, même écran éteint. Les enregistrements sont des fichiers WAV dans ses données.
 - **Dépôt** : les fichiers d'un ordinateur arrivent par le Wi-Fi, sans rien y installer. Voir plus bas.
+- **Messages** : les SMS et le carnet de contacts. Le système les envoie et les reçoit, l'appli les montre. Voir « Le réseau mobile ».
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
@@ -270,7 +272,11 @@ Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus 
 
 ## Le réseau mobile
 
-C'est un premier essai : Rustine sait demander à la puce mobile de se réveiller, puis lui demander sa version et l'état de la carte SIM. L'antenne reste éteinte. Dans les réglages, « Réseau mobile » commande la puce. Elle ne se réveille jamais toute seule. Dans un shell, `modem` la réveille et `modem --non` l'endort.
+Rustine réveille la puce mobile, tape le code de la carte SIM, cherche le réseau, et envoie et reçoit des SMS. Ni appels, ni internet mobile. Le réveil marche sur le Wiko ; la suite n'est essayée qu'avec une fausse puce, faute de carte SIM. Dans les Réglages, « Réseau mobile » commande la puce. Allumé, il se rallume avec le téléphone, sauf si le réveil d'avant a fait redémarrer l'appareil. Dans un shell, `modem` la réveille et `modem --non` l'endort. **Ne comptez pas dessus pour les urgences.**
+
+L'antenne ne s'allume qu'avec une carte SIM prête. Un code n'est donné qu'une fois à la carte, qui se bloque après trois erreurs. Il n'est jamais gardé.
+
+Le service garde les SMS dans `/data/messages/messages.txt`. Il n'efface un message de la puce qu'une fois écrit. L'appli Messages lit ce fichier sans pouvoir le changer, et envoie ses demandes par une prise que les autres applis ne peuvent pas ouvrir. Le carnet est à part, dans `/data/carnet/contacts.txt`. Un message qui attend depuis plus d'un jour ne part plus tout seul. Ni code, ni numéro, ni texte ne vont dans les journaux.
 
 Sous Android, trois programmes du fabricant servent la puce : elle n'a pas de mémoire à elle, et leur demande ses fichiers un par un. Ici, un seul les remplace. La puce lit et écrit dans une **copie** de ses réglages d'usine, dans `/data/modem`, lisible par root seulement. Les partitions d'usine sont montées en lecture seule.
 
@@ -281,7 +287,10 @@ Sous Android, trois programmes du fabricant servent la puce : elle n'a pas de m�
 | `monitor.rs` | démarre et surveille la puce par `/dev/ccci_monitor` |
 | `wire.rs`, `files.rs`, `drives.rs`, `failure.rs` | servent ses fichiers par `/dev/ccci_fs` |
 | `properties.rs` | répond à ses questions sur le téléphone par `/dev/ccci_rpc` |
-| `at.rs` | lui parle par `/dev/ttyC0` |
+| `at.rs`, `talk.rs` | lui parlent par `/dev/ttyC0` : code, réseau, SMS |
+| `pdu.rs` | écrit et lit les SMS tels qu'ils voyagent, en morceaux s'ils sont longs |
+| `operators.rs` | le point d'accès de chaque opérateur, qu'un réseau 4G veut connaître |
+| `store.rs`, `link.rs` | gardent les messages, et relient le service au programme qui parle à la puce |
 | `report.rs` | écrit le déroulement dans `/data/modem.txt`, en cachant les longs nombres |
 
 Le code est propre à Rustine. Le protocole n'est pas documenté par MediaTek : il a été compris grâce au noyau publié et à des projets libres, surtout [cheip-os](https://github.com/cheipstudio-cmyk/cheip-os), [bf7-linux](https://github.com/annel0/bf7-linux) et [mtk-oss](https://github.com/nomorecoolnicknames/mtk-oss).
@@ -306,7 +315,7 @@ Le micro suit le chemin décrit par le fabricant, lu dans `/vendor` quand il est
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès, même avec un code de verrouillage.
 - Le magasin est essayé dans QEMU avec la vraie liste, lue sur le disque : le téléchargement depuis GitHub ne se vérifie que sur un téléphone.
 - La mise à jour est essayée de bout en bout dans QEMU, avec ses pannes, mais ses fichiers sont lus sur le disque au lieu de GitHub.
-- Le noyau de test n'a pas de puce mobile. Les essais automatiques jouent son rôle pour ses fichiers, ses questions et ses réponses, mais seul un téléphone peut la démarrer.
+- Le noyau de test n'a pas de puce mobile. `qemu/puce.py` joue la sienne, avec sa carte SIM et son réseau : elle dit ce qu'on attend d'elle, pas ce qu'un vrai opérateur répondrait.
 - La météo n'a pas d'essai automatique avec le vrai serveur : ses essais utilisent des réponses inventées, au format de la documentation.
 
 ## Licence

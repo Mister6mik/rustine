@@ -525,6 +525,8 @@ def apps():
         pause(1)
         seen = status_of(m, "/data/applis/meteo/appli")
         check("sans accord, le noyau coupe internet à l'appli", seen == ("", "2"), seen)
+        check("et la question arrive", shows(m, (300, 1097), "87929a", 20))
+        pause(1)
         tap(m, 90, 740)  # « Refuser »
         m.expect(b"interface: internet pour meteo : non")
         pause(1)
@@ -646,7 +648,7 @@ def apps():
             tap(m, *SEARCH)
             m.expect(b"interface: ouvre Applis")
             pause(1)
-            color = m.screenshot()(*unit(203, 268))
+            color = m.screenshot()(*unit(203, 358))
             tap(m, *BACK)
             m.expect(b"interface: accueil")
             pause(1)
@@ -1984,7 +1986,24 @@ def sms():
         check("sans réseau, un message attend", settled(lambda: "attend" in kept("Plus tard")) and len(chip.sent) == 1, chip.sent)
         chip.covered = True
         check("et il part au retour du réseau", settled(lambda: len(chip.sent) == 2, 60) and chip.sent[1][1] == "Plus tard", chip.sent)
-        out = m.sh("ls -ld /data/messages /data/carnet; ls -l /data/messages /run/messages; ls -l /run/modem | grep etat; ps -o user,group,args")
+        for _ in range(2):  # ferme le clavier, puis la conversation
+            tap(m, *BACK)
+            pause(1)
+        tap(m, 270, 748)  # « Contacts »
+        pause(1)
+        tap(m, 180, 692)  # « Ajouter quelqu'un »
+        pause(1)
+        type_text(m, "zoe\n")
+        pause(1)
+        for digit in "0639980110":
+            tap(m, 19.8 + 35.6 * "1234567890".index(digit), 540)
+            pause(0.1)
+        pause(1)
+        tap(m, *BACK)
+        pause(1)
+        tap(m, 180, 740)  # « Enregistrer »
+        check("le carnet se garde", settled(lambda: "Zoe\r\n0639980110" in said(m, "cat /data/carnet/contacts.txt")), m.sh("ls -la /data/carnet"))
+        out = m.sh("ls -l /data/carnet; ls -ld /data/messages /data/carnet; ls -l /data/messages /run/messages; ls -l /run/modem | grep etat; ps -o user,group,args")
         check("les messages ne se lisent que par l'appli et le système", "drwxr-s---" in out and "drwxrws---" in out and out.count("-rw-r-----") == 2, out)
         journal = m.sh("dmesg; cat /data/modem.txt /data/*journal* 2>/dev/null")
         secrets = [word for word in ("1234\"", "retrouve", "Oui merci", "639980110") if word in journal]

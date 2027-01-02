@@ -144,6 +144,8 @@ impl Book {
 
     /// Remplace le carnet.
     pub fn keep_contacts(&mut self, mut wanted: Vec<Contact>) -> io::Result<()> {
+        // Un carnet illisible paraît vide : le remplacer le perdrait.
+        contacts::read(&self.contacts_path)?;
         wanted.sort_by_key(|contact| contacts::sorted(&contact.name));
         file::replace(&self.contacts_path, contacts::to_text(&wanted).as_bytes())?;
         self.contacts = wanted;

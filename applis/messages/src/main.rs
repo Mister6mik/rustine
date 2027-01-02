@@ -928,7 +928,7 @@ mod tests {
         bench.press(&Action::Focus(Focus::Message));
         bench.looks("ecrire-vide")?;
         bench.press(&Action::Send); // rien à envoyer
-        assert!(bench.orders.take().is_empty());
+        assert_eq!(bench.orders.take(), []);
         bench.write("je suis là, à côté de l'horloge !");
         bench.looks("ecrire")?;
         bench.press(&Action::Send);

@@ -34,11 +34,15 @@ Les réglages répondent à quatre questions : se connecter, voir et entendre, p
 | :---: | :---: | :---: | :---: |
 | <img src="images/wifi-connecte.png" width="200" alt="Le réseau connecté et ceux à portée"> | <img src="images/wifi-etapes.png" width="200" alt="Les trois étapes de la connexion"> | <img src="images/wifi-refus.png" width="200" alt="La saisie est gardée après un refus"> | <img src="images/eteindre.png" width="200" alt="Redémarrer, Éteindre ou Annuler"> |
 
-| Réseau mobile | Le réveil a raté |
-| :---: | :---: |
-| <img src="images/mobile-reveille.png" width="200" alt="La puce répond : pas de carte SIM, et sa version"> | <img src="images/mobile-echec.png" width="200" alt="Le problème, et un bouton pour copier le compte rendu"> |
+| Réseau mobile | Sans carte | Le code de la carte | Un mauvais code |
+| :---: | :---: | :---: | :---: |
+| <img src="images/mobile-connecte.png" width="200" alt="Le nom du réseau et la force du signal"> | <img src="images/mobile-reveille.png" width="200" alt="La puce répond : pas de carte SIM"> | <img src="images/sim-code.png" width="200" alt="Trois pastilles pour trois essais, et un clavier à chiffres"> | <img src="images/sim-erreur.png" width="200" alt="Il reste un essai"> |
 
-Le réseau mobile en est à son [premier essai](Reseau-mobile.md) : l'écran réveille la puce du téléphone et dit si elle voit une carte SIM, rien de plus.
+| Carte bloquée | Le réveil a raté |
+| :---: | :---: |
+| <img src="images/sim-bloquee.png" width="200" alt="Le code PUK est à demander à l'opérateur"> | <img src="images/mobile-echec.png" width="200" alt="Le problème, et un bouton pour copier le compte rendu"> |
+
+Le réseau mobile sert aux SMS, et à eux seuls : ni appels, ni internet. La puce se réveille bien sur le Wiko. Le reste n'a encore vu qu'une fausse carte SIM, [dans un simulateur](Reseau-mobile.md).
 
 ## La mise à jour de Rustine
 
@@ -103,6 +107,18 @@ Les fichiers de l'ordinateur arrivent par le Wi-Fi, sans câble et sans rien ins
 Et la page que l'ordinateur ouvre :
 
 <img src="images/depot-page.png" width="600" alt="Une grande zone où déposer ses fichiers, et la liste de ceux du téléphone">
+
+### Messages
+
+Des SMS, et le carnet de contacts dans le second onglet. Une pastille orange marque ce qui n'est pas lu. Un message qui n'est pas parti n'a qu'un contour. Le compteur dit combien de SMS fera le texte : un « ê » suffit à réduire la place, car le réseau change alors d'alphabet. Les petits dessins reçus deviennent des lettres.
+
+| Les conversations | Une conversation | Écrire | Nouveau |
+| :---: | :---: | :---: | :---: |
+| <img src="images/messages-liste.png" width="200" alt="Quatre conversations, dont une pas lue"> | <img src="images/messages-conversation.png" width="200" alt="Des bulles, et un message qui va partir"> | <img src="images/messages-ecrire.png" width="200" alt="Le texte, le nombre de SMS et la place qui reste"> | <img src="images/messages-nouveau.png" width="200" alt="Un nom ou un numéro, et les contacts dessous"> |
+
+| Le carnet | Une personne | Modifier | Personne encore |
+| :---: | :---: | :---: | :---: |
+| <img src="images/contacts-liste.png" width="200" alt="Les contacts par ordre alphabétique"> | <img src="images/contacts-fiche.png" width="200" alt="Une affiche jaune avec une grande lettre, et son numéro"> | <img src="images/contacts-modifier.png" width="200" alt="Le nom, les numéros et quatre couleurs"> | <img src="images/contacts-vide.png" width="200" alt="Un carnet vide"> |
 
 ### Musique
 
