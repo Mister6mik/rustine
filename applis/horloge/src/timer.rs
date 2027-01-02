@@ -133,7 +133,9 @@ impl Timer {
                 format!("fin {}", (since_epoch() + self.left()).as_millis())
             }
             Progress::Paused { left } => format!("reste {}", left.as_millis()),
-            Progress::Idle | Progress::Done => "repos 0".to_owned(),
+            // Déjà passée : relu, il sonne de nouveau tant que personne ne l'a arrêté.
+            Progress::Done => "fin 0".to_owned(),
+            Progress::Idle => "repos 0".to_owned(),
         };
         format!("{} {progress}", self.minutes)
     }
@@ -240,6 +242,11 @@ mod tests {
         );
         let mut late = Timer::parse("10 fin 5").unwrap_or_default();
         assert!(late.finish());
+        // Arrêtée pendant qu'elle sonnait, l'appli sonne encore à son retour.
+        let mut ringing = parsed(&late).unwrap_or_default();
+        assert!(ringing.finish());
+        ringing.cancel();
+        assert_eq!(parsed(&ringing).unwrap_or_default().state(), State::Idle);
         for damaged in ["", "10", "10 fin", "x fin 5", "10 fin -1"] {
             assert!(Timer::parse(damaged).is_none(), "{damaged}");
         }
