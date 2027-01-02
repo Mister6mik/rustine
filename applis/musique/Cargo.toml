@@ -1,0 +1,22 @@
+[package]
+name = "musique"
+description = "Appli Musique de Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+appli = { path = "../../appli" }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zune-jpeg = "0.5"
+
+[dependencies.symphonia]
+version = "0.6"
+default-features = false
+features = ["aac", "alac", "flac", "id3v1", "id3v2", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"]

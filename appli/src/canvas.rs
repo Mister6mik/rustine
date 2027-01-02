@@ -104,6 +104,42 @@ pub struct Picture {
     pixels: Vec<Rgb>,
 }
 
+impl Picture {
+    /// Le milieu d'une image large de `width` pixels, ramené à un carré de `side` pixels. `None`
+    /// si l'image est vide, ou n'a pas des lignes entières.
+    #[must_use]
+    pub fn square(pixels: &[Rgb], width: usize, side: usize) -> Option<Self> {
+        let height = pixels.len().checked_div(width)?;
+        if height == 0 || side == 0 || height * width != pixels.len() {
+            return None;
+        }
+        let edge = width.min(height);
+        let (left, top) = ((width - edge) / 2, (height - edge) / 2);
+        let cell = |n: usize| n * edge / side..((n + 1) * edge / side).max(n * edge / side + 1);
+        let mut small = Vec::with_capacity(side * side);
+        for rows in (0..side).map(cell) {
+            for columns in (0..side).map(cell) {
+                let (mut sum, mut count) = ([0_usize; 3], 0);
+                for row in rows.clone() {
+                    let start = (top + row) * width + left;
+                    let line = pixels.get(start + columns.start..start + columns.end);
+                    for pixel in line.unwrap_or_default() {
+                        for (sum, value) in sum.iter_mut().zip(pixel) {
+                            *sum += usize::from(*value);
+                        }
+                        count += 1;
+                    }
+                }
+                small.push(sum.map(|sum| (sum / count.max(1)) as u8));
+            }
+        }
+        Some(Self {
+            width: side,
+            pixels: small,
+        })
+    }
+}
+
 impl Canvas {
     /// Toile de cette taille, en pixels.
     ///
@@ -157,6 +193,23 @@ impl Canvas {
         } else {
             style
         }
+    }
+
+    /// Le texte, coupé par « … » s'il ne tient pas dans `room` : pour un nom venu d'ailleurs, qui
+    /// peut être très long. Pour nos propres mots, voir [`Self::fitted`].
+    pub fn shortened(&mut self, style: Style, text: &str, room: f32) -> String {
+        if self.measure(style, text) <= room {
+            return text.to_owned();
+        }
+        let mut kept = String::new();
+        for letter in text.chars() {
+            kept.push(letter);
+            if self.measure(style, &format!("{kept}…")) > room {
+                kept.pop();
+                break;
+            }
+        }
+        format!("{}…", kept.trim_end())
     }
 
     /// Vrai si quelque chose a été dessiné depuis le dernier envoi à l'écran.

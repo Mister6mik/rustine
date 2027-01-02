@@ -88,6 +88,14 @@ Et la page que l'ordinateur ouvre :
 
 <img src="images/depot-page.png" width="600" alt="Une grande zone où déposer ses fichiers, et la liste de ceux du téléphone">
 
+### Musique
+
+Le disque sort de sa pochette, et son étiquette devient orange quand il joue. Sans image dans les fichiers, l'appli dessine une pochette, toujours la même pour un même disque. Elle continue écran éteint. L'appli est dans le magasin, et les disques montrés ici sont inventés.
+
+| Il joue | La collection | Les titres | Une vraie pochette |
+| :---: | :---: | :---: | :---: |
+| <img src="images/musique-ecoute.png" width="200" alt="Une pochette jaune, un disque noir et trois boutons ronds"> | <img src="images/musique-disques.png" width="200" alt="Huit pochettes de couleur, une pastille sur celle qui joue"> | <img src="images/musique-titres.png" width="200" alt="Quatre titres et leur durée"> | <img src="images/musique-pochette.png" width="200" alt="Une image sur la pochette, et le disque en pause"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.
