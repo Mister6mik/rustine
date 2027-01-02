@@ -17,7 +17,7 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
-pub use crate::protocol::{Access, Action, Activity, Header, Needs, Sign};
+pub use crate::protocol::{About, Access, Action, Activity, Header, Needs, Outcome, Sign, Wanted};
 use crate::{
     canvas::Canvas,
     protocol::{FromApp, INTERNET, SIZE, ToApp, post, receive},
@@ -41,6 +41,10 @@ pub enum Event {
     /// L'accès à internet est refusé. Accordé, l'appli est relancée, et
     /// [`System::access`] le dit.
     Refused,
+    /// Une installation ou un retrait demandé par le magasin avance, ou est fini.
+    Packages(Outcome),
+    /// Réponse à [`System::about`].
+    About(About),
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -125,6 +129,39 @@ impl System {
         self.requests.push(FromApp::AskNetwork(reason.to_owned()));
     }
 
+    /// Demande à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger. La
+    /// réponse est [`Event::Packages`]. Cette fonction et les suivantes sont réservées au
+    /// magasin livré avec Rustine.
+    pub fn ask_install(&mut self, wanted: Wanted) {
+        self.requests.push(FromApp::Ask(wanted));
+    }
+
+    /// Demande d'installer le paquet [`DOWNLOADED`](crate::protocol::DOWNLOADED) de son dossier,
+    /// qui vient de là. La réponse est [`Event::Packages`].
+    pub fn install(&mut self, origin: &str) {
+        self.requests.push(FromApp::Install(origin.to_owned()));
+    }
+
+    /// Demande de retirer une appli. La réponse est [`Event::Packages`].
+    pub fn remove(&mut self, id: &str) {
+        self.requests.push(FromApp::Remove(id.to_owned()));
+    }
+
+    /// Ouvre une autre appli.
+    pub fn open(&mut self, id: &str) {
+        self.requests.push(FromApp::Open(id.to_owned()));
+    }
+
+    /// Ouvre les réglages du Wi-Fi.
+    pub fn open_wifi(&mut self) {
+        self.requests.push(FromApp::Wifi);
+    }
+
+    /// Demande ce que le téléphone sait d'une appli. La réponse est [`Event::About`].
+    pub fn about(&mut self, id: &str) {
+        self.requests.push(FromApp::About(id.to_owned()));
+    }
+
     /// Ramène à l'accueil.
     pub fn go_home(&mut self) {
         self.requests.push(FromApp::Home);
@@ -204,6 +241,10 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                         program.event(Event::Refused, &mut system);
                     }
                 }
+                ToApp::Packages(outcome) => {
+                    program.event(Event::Packages(outcome), &mut system);
+                }
+                ToApp::About(about) => program.event(Event::About(about), &mut system),
                 ToApp::Touch(touch) => {
                     // Une appli apprend la place de ses boutons en se dessinant : un appui
                     // arrivé avant serait perdu.

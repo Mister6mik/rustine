@@ -35,6 +35,7 @@ pub mod protocol;
 pub mod scroll;
 pub mod text;
 pub mod theme;
+pub mod units;
 pub mod widgets;
 
 pub use program::run;

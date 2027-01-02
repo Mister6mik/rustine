@@ -33,6 +33,48 @@ const LIMIT: usize = 256;
 /// Absente, la question n'a pas encore été posée.
 pub const INTERNET: &str = "RUSTINE_INTERNET";
 
+/// Fichier où le magasin laisse, dans son dossier, le paquet à installer.
+pub const DOWNLOADED: &str = "paquet.rustine";
+/// Origine des applis du magasin. Les autres viennent d'une adresse, qui commence par `https`.
+pub const STORE: &str = "magasin";
+/// Longueur maximale d'une origine, en octets : elle doit tenir dans un message.
+pub const LONGEST_ORIGIN: usize = 200;
+
+/// Une appli de la liste du magasin, que l'utilisateur veut installer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// Son identifiant.
+    pub id: String,
+    /// Son nom.
+    pub name: String,
+    /// Taille du téléchargement, en octets.
+    pub size: u64,
+    /// Vrai si elle demandera internet.
+    pub internet: bool,
+}
+
+/// Ce que le téléphone sait d'une appli installée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct About {
+    /// Place prise par ses fichiers, en octets.
+    pub files: u64,
+    /// Réponse donnée à sa demande d'internet.
+    pub access: Access,
+}
+
+/// Où en est une installation ou un retrait demandé par le magasin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// L'utilisateur est d'accord : le téléchargement peut commencer.
+    Agreed,
+    /// C'est fait.
+    Done,
+    /// L'utilisateur a dit non.
+    Declined,
+    /// Le paquet est refusé, ou l'écriture a échoué. Le journal dit pourquoi.
+    Failed,
+}
+
 /// Ce que l'utilisateur a répondu à une appli qui veut aller sur internet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Access {
@@ -66,6 +108,10 @@ pub enum ToApp {
     Close,
     /// Réponse à [`FromApp::AskNetwork`]. Un accès accordé relance l'appli.
     Network(bool),
+    /// Réponse à [`FromApp::Ask`], à [`FromApp::Install`] ou à [`FromApp::Remove`].
+    Packages(Outcome),
+    /// Réponse à [`FromApp::About`].
+    About(About),
 }
 
 /// Ce qu'une appli dit à l'interface.
@@ -93,6 +139,20 @@ pub enum FromApp {
     Home,
     /// Demander l'accès à internet, avec sa raison en une phrase.
     AskNetwork(String),
+    /// Demander à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger.
+    /// Ce message et les suivants sont réservés au magasin de Rustine.
+    Ask(Wanted),
+    /// Installer le paquet [`DOWNLOADED`], qui vient de là. Une appli de la liste doit être
+    /// celle que l'utilisateur a acceptée.
+    Install(String),
+    /// Retirer l'appli de cet identifiant.
+    Remove(String),
+    /// Ouvrir l'appli de cet identifiant.
+    Open(String),
+    /// Ouvrir les réglages du Wi-Fi.
+    Wifi,
+    /// Ce que le téléphone sait de l'appli de cet identifiant.
+    About(String),
 }
 
 /// Un travail qui continue même si l'appli est cachée. Sa tuile porte alors une pastille.
@@ -197,6 +257,25 @@ impl Message for ToApp {
             Self::Action => vec![4],
             Self::Close => vec![7],
             Self::Network(allowed) => vec![8, (*allowed).into()],
+            Self::Packages(outcome) => {
+                let number = match outcome {
+                    Outcome::Done => 0,
+                    Outcome::Declined => 1,
+                    Outcome::Failed => 2,
+                    Outcome::Agreed => 3,
+                };
+                vec![9, number]
+            }
+            Self::About(about) => {
+                let access = match about.access {
+                    Access::Unknown => 0,
+                    Access::Refused => 1,
+                    Access::Allowed => 2,
+                };
+                let mut bytes = vec![10, access];
+                bytes.extend(about.files.to_le_bytes());
+                bytes
+            }
             Self::Look(look) => {
                 let size = Size::ALL.iter().position(|size| *size == look.size);
                 let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
@@ -226,6 +305,19 @@ impl Message for ToApp {
             [4] => Self::Action,
             [7] => Self::Close,
             [8, allowed] => Self::Network(*allowed != 0),
+            [9, 0] => Self::Packages(Outcome::Done),
+            [9, 1] => Self::Packages(Outcome::Declined),
+            [9, 2] => Self::Packages(Outcome::Failed),
+            [9, 3] => Self::Packages(Outcome::Agreed),
+            [10, access, files @ ..] => Self::About(About {
+                files: u64::from_le_bytes(files.try_into().ok()?),
+                access: match access {
+                    0 => Access::Unknown,
+                    1 => Access::Refused,
+                    2 => Access::Allowed,
+                    _ => return None,
+                },
+            }),
             [6, day, size] => Self::Look(Look {
                 day: *day != 0,
                 size: *Size::ALL.get(usize::from(*size))?,
@@ -296,11 +388,7 @@ impl Message for FromApp {
                 bytes.extend(all.map(u8::from));
                 bytes
             }
-            Self::Kept(text) => {
-                let mut bytes = vec![8];
-                bytes.extend(text.bytes());
-                bytes
-            }
+            Self::Kept(text) => tagged(8, text),
             Self::Vibrate(time) => {
                 let [low, high] = time.to_le_bytes();
                 vec![4, low, high]
@@ -308,11 +396,20 @@ impl Message for FromApp {
             Self::Forward => vec![5],
             Self::Home => vec![6],
             Self::Ring => vec![10],
-            Self::AskNetwork(reason) => {
-                let mut bytes = vec![9];
-                bytes.extend(reason.bytes());
+            Self::AskNetwork(text) => tagged(9, text),
+            Self::Install(text) => tagged(11, text),
+            Self::Remove(text) => tagged(12, text),
+            Self::Ask(wanted) => {
+                let mut bytes = vec![13, wanted.internet.into()];
+                bytes.extend(wanted.size.to_le_bytes());
+                bytes.extend(wanted.id.bytes().filter(|byte| *byte != 0));
+                bytes.push(0);
+                bytes.extend(wanted.name.bytes());
                 bytes
             }
+            Self::Open(text) => tagged(14, text),
+            Self::Wifi => vec![15],
+            Self::About(text) => tagged(16, text),
         }
     }
 
@@ -370,9 +467,31 @@ impl Message for FromApp {
             [5] => Self::Forward,
             [6] => Self::Home,
             [9, reason @ ..] => Self::AskNetwork(str::from_utf8(reason).ok()?.to_owned()),
+            [11, origin @ ..] => Self::Install(str::from_utf8(origin).ok()?.to_owned()),
+            [12, id @ ..] => Self::Remove(str::from_utf8(id).ok()?.to_owned()),
+            [13, internet, rest @ ..] => {
+                let (size, texts) = rest.split_first_chunk()?;
+                let (id, name) = str::from_utf8(texts).ok()?.split_once('\0')?;
+                Self::Ask(Wanted {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    size: u64::from_le_bytes(*size),
+                    internet: *internet != 0,
+                })
+            }
+            [14, id @ ..] => Self::Open(str::from_utf8(id).ok()?.to_owned()),
+            [15] => Self::Wifi,
+            [16, id @ ..] => Self::About(str::from_utf8(id).ok()?.to_owned()),
             _ => return None,
         })
     }
+}
+
+/// Un message qui n'est qu'un texte, après son numéro.
+fn tagged(number: u8, text: &str) -> Vec<u8> {
+    let mut bytes = vec![number];
+    bytes.extend(text.bytes());
+    bytes
 }
 
 /// Envoie un message sans jamais attendre.
@@ -436,6 +555,14 @@ mod tests {
             ToApp::Action,
             ToApp::Close,
             ToApp::Network(true),
+            ToApp::Packages(Outcome::Done),
+            ToApp::Packages(Outcome::Declined),
+            ToApp::Packages(Outcome::Failed),
+            ToApp::Packages(Outcome::Agreed),
+            ToApp::About(About {
+                files: 1 << 40,
+                access: Access::Refused,
+            }),
             ToApp::Look(Look {
                 day: true,
                 size: Size::Largest,
@@ -472,6 +599,17 @@ mod tests {
             FromApp::Ring,
             FromApp::Forward,
             FromApp::Home,
+            FromApp::Install("https://exemple.org/jeu.rustine".into()),
+            FromApp::Remove("jeu".into()),
+            FromApp::Ask(Wanted {
+                id: "jeu".into(),
+                name: "Jeu à deux".into(),
+                size: 1 << 40,
+                internet: true,
+            }),
+            FromApp::Open("jeu".into()),
+            FromApp::Wifi,
+            FromApp::About("jeu".into()),
             FromApp::AskNetwork("Pour recevoir la météo.".into()),
         ] {
             assert_eq!(FromApp::decode(&message.encode()), Some(message));
@@ -482,7 +620,9 @@ mod tests {
     fn malformed_messages_are_rejected() {
         for bytes in [
             &[][..],
-            &[11],
+            &[17],
+            &[13, 0, 1, 2],
+            &[11, 0xff],
             &[9, 0xff],
             &[0],
             &[0, 1, 0, b'a'],
@@ -502,5 +642,7 @@ mod tests {
         assert_eq!(ToApp::decode(&[5, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(ToApp::decode(&[5, 0, 0, 0, 0]), None);
         assert_eq!(ToApp::decode(&[6, 0, 3]), None);
+        assert_eq!(ToApp::decode(&[9, 4]), None);
+        assert_eq!(ToApp::decode(&[10, 0, 1]), None);
     }
 }

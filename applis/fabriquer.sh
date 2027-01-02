@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 id=$(basename "${1:?usage : applis/fabriquer.sh <dossier> [sortie.rustine]}")
 target=armv7-unknown-linux-musleabihf
 out=${2:-$here/../qemu/out/applis/$id.rustine}
-(cd "$here/.." && cargo build --quiet --release --target "$target" -p "$id")
+(cd "$here/.." && cargo build --quiet --release --target "$target" -p "$id" ${RUSTINE_FONCTIONS:+--features "$RUSTINE_FONCTIONS"})
 box=$(mktemp -d)
 trap 'rm -rf "$box"' EXIT
 install -m 644 "$here/$id/appli.toml" "$here/$id/icone.svg" "$box"

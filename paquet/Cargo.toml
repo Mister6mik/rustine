@@ -1,0 +1,17 @@
+[package]
+name = "paquet"
+description = "Lire et vérifier un paquet .rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+appli = { path = "../appli" }
+
+[features]
+# Ouvre `samples` aux essais des autres crates.
+essais = []

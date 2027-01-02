@@ -18,7 +18,10 @@ use std::{
 use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
-    protocol::{Access, Activity, FromApp, Header, INTERNET, Needs, SIZE, ToApp, post, receive},
+    protocol::{
+        About, Access, Activity, FromApp, Header, INTERNET, Needs, Outcome, SIZE, ToApp, post,
+        receive,
+    },
     theme::{self, Look, Rgb},
     widgets::Touch,
 };
@@ -34,7 +37,7 @@ use nix::{
 
 use crate::{
     access::{INTERNET_GROUP, cut_network, is_enforced},
-    app::{App, Request, TOP},
+    app::{App, Order, Request, TOP},
     log::log,
     packages::{Package, data_folder},
     phone::Phone,
@@ -253,6 +256,12 @@ impl External {
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),
             FromApp::AskNetwork(reason) => self.requests.push(Request::Network(reason)),
+            FromApp::Ask(wanted) => self.requests.push(Request::Store(Order::Ask(wanted))),
+            FromApp::Install(from) => self.requests.push(Request::Store(Order::Install(from))),
+            FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
+            FromApp::Open(id) => self.requests.push(Request::Store(Order::Open(id))),
+            FromApp::About(id) => self.requests.push(Request::Store(Order::About(id))),
+            FromApp::Wifi => self.requests.push(Request::Store(Order::Wifi)),
         }
         Ok(())
     }
@@ -333,6 +342,14 @@ impl App for External {
 
     fn refuse_network(&mut self) {
         self.post(ToApp::Network(false));
+    }
+
+    fn packages_changed(&mut self, outcome: Outcome) {
+        self.post(ToApp::Packages(outcome));
+    }
+
+    fn describe(&mut self, about: About) {
+        self.post(ToApp::About(about));
     }
 
     fn open(&mut self) {

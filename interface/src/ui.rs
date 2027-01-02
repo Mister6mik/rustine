@@ -9,7 +9,7 @@ use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     dialog::{Answer, Dialog},
     icons,
-    protocol::{Access, Header, Needs},
+    protocol::{About, Access, Header, Needs, Outcome, STORE, Wanted},
     theme,
     widgets::{Kind, Phase, Press, Touch},
 };
@@ -17,7 +17,7 @@ use son::Sound;
 
 use crate::{
     alerts::{Alerts, Remedy},
-    app::{App, BAR, Place, Request, TOP},
+    app::{App, BAR, Order, Place, Request, TOP},
     banner::{Anchor, Banner, Content, Picture, Reply},
     bars,
     display::Display,
@@ -33,6 +33,7 @@ use crate::{
     phone::{self, Phone, Stop},
     preferences::Preferences,
     shade::{Shade, Wish, volume_percent},
+    store::{self, Change},
     switcher::{self, Recents, Switcher},
     watch::{THRIFTY, Watch, alert},
     welcome::{self, Welcome},
@@ -138,6 +139,16 @@ enum Deed {
     Close(usize),
     /// Donner internet à cette appli, ou le lui refuser.
     Network(usize, bool),
+    /// Réponse de ce rang à une question du magasin.
+    Store(usize),
+}
+
+/// Ce que fait une réponse à une question du magasin.
+enum Plan {
+    Nothing,
+    /// L'appli de la liste est acceptée : elle peut être téléchargée.
+    Agree(Wanted),
+    Change(Change),
 }
 
 /// Ce qui recouvre l'accueil et les applis.
@@ -187,6 +198,11 @@ pub struct Ui {
     /// En-tête affiché, et place de son action.
     header: Header,
     action: Rect,
+    /// Ce que fait chaque réponse à la question du magasin, pendant qu'elle est posée.
+    plans: Vec<Plan>,
+    /// Appli de la liste que l'utilisateur a acceptée, et changement à faire dès que possible.
+    agreed: Option<Wanted>,
+    due: Option<Change>,
     /// Applis installées lors de la dernière recherche, et prochaine recherche.
     installed: Option<Vec<(PathBuf, Option<SystemTime>)>>,
     refresh_at: Instant,
@@ -231,6 +247,9 @@ impl Ui {
             press: Press::default(),
             header: Header::default(),
             action: Rect::default(),
+            plans: Vec::new(),
+            agreed: None,
+            due: None,
             installed: None,
             refresh_at: Instant::now(),
             fingers: [None; FINGERS],
@@ -261,7 +280,7 @@ impl Ui {
         let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
         // L'ordre de la maquette, puis les autres.
         let rank = |id: &str| {
-            ["horloge", "bloc-notes", "calculatrice", "meteo", "snake"]
+            ["horloge", "bloc-notes", "snake", STORE]
                 .iter()
                 .position(|x| *x == id)
         };
@@ -297,10 +316,18 @@ impl Ui {
                 "Paquet refusé, détail au journal",
             );
         }
+        self.reload_apps(folder, true);
+    }
+
+    /// Relit les applis installées, si leur dossier a changé. Les numéros des applis changent :
+    /// celle qui est affichée le reste. `tell` ajoute une alerte pour chaque nouvelle.
+    fn reload_apps(&mut self, folder: &Path, tell: bool) {
         let stamp = packages::stamp(folder);
         if self.installed.as_ref() == Some(&stamp) {
             return;
         }
+        let shown = self.current.and_then(|index| self.apps.get(index));
+        let shown = shown.map(|app| app.name().to_owned());
         // Au démarrage, les applis déjà là ne sont pas des nouvelles.
         let first = self.installed.replace(stamp).is_none();
         let mut found = packages::list(folder);
@@ -315,7 +342,7 @@ impl Ui {
                 old.is_system() && !replaced
             })
         });
-        if !first {
+        if !first && tell {
             for package in &found {
                 let key = format!("appli {}", package.id);
                 self.tell(&key, package.icon.clone(), &package.name, "Appli installée");
@@ -331,8 +358,10 @@ impl Ui {
         });
         let mut missing = self.externals(missing.collect());
         self.apps.append(&mut missing);
+        self.share_access();
         self.fingers = [None; FINGERS];
         self.home = Home::default();
+        self.current = shown.and_then(|name| self.apps.iter().position(|app| app.name() == name));
         self.redraw = true;
     }
 
@@ -356,6 +385,7 @@ impl Ui {
                     Request::Forward => self.bring_forward(index),
                     Request::Crashed(busy) => self.crashed(index, busy),
                     Request::Network(reason) => self.ask_network(index, &reason),
+                    Request::Store(order) => self.serve_store(index, order),
                 }
             }
         }
@@ -367,10 +397,11 @@ impl Ui {
         let Some(app) = self.apps.get_mut(index) else {
             return;
         };
-        let Some(id) = app.package().map(|package| package.id.as_str()) else {
+        let Some(package) = app.package() else {
             return;
         };
-        if self.phone.grants().access(id) != Access::Unknown {
+        // Son paquet ne le dit pas : le magasin a pu promettre qu'elle ne le ferait jamais.
+        if !package.internet || self.phone.grants().access(&package.id) != Access::Unknown {
             app.refuse_network();
             return;
         }
@@ -405,10 +436,223 @@ impl Ui {
     fn share_access(&mut self) {
         for app in &mut self.apps {
             if let Some(package) = app.package() {
-                let access = self.phone.grants().access(&package.id);
+                let access = if !package.internet {
+                    Access::Unknown
+                } else if package.is_system() && package.id == STORE {
+                    // Télécharger est son seul travail : la question n'apprendrait rien.
+                    Access::Allowed
+                } else {
+                    self.phone.grants().access(&package.id)
+                };
                 app.set_access(access);
             }
         }
+    }
+
+    /// Fait ce que demande le magasin. Les autres applis n'en ont pas le droit.
+    fn serve_store(&mut self, index: usize, order: Order) {
+        let store = self.apps.get(index).and_then(|app| app.package());
+        if !store.is_some_and(|package| package.is_system() && package.id == STORE) {
+            log("seul le magasin gere les applis");
+            return;
+        }
+        let covered = self.cover.is_some() || self.dialog.is_some() || self.phone.is_asleep();
+        let visible = self.current == Some(index) && !covered && !self.stopping;
+        let data = Path::new(packages::DATA);
+        match order {
+            Order::About(id) => {
+                let about = About {
+                    files: if paquet::is_valid_id(&id) {
+                        packages::weight(&id, data)
+                    } else {
+                        0
+                    },
+                    access: self.phone.grants().access(&id),
+                };
+                if let Some(app) = self.apps.get_mut(index) {
+                    app.describe(about);
+                }
+            }
+            Order::Open(id) if visible => {
+                if let Some(found) = self.place_of(&id) {
+                    self.show_screen(Some(found));
+                }
+            }
+            Order::Wifi if visible => self.open_settings(Some(Place::Wifi)),
+            Order::Open(_) | Order::Wifi => {}
+            Order::Ask(_) | Order::Remove(_) if !visible => self.answer_store(Outcome::Declined),
+            Order::Ask(wanted) if self.is_built_in(&wanted.name) => {
+                self.refuse_store("ce nom est celui d'un ecran de Rustine");
+            }
+            Order::Ask(wanted) => {
+                let known = self.apps.iter().filter_map(|app| app.package());
+                match store::ask(&wanted, known) {
+                    Ok(Some(dialog)) => {
+                        self.pose_plans(dialog, vec![Plan::Nothing, Plan::Agree(wanted)]);
+                    }
+                    Ok(None) => self.carry_out(Plan::Agree(wanted)),
+                    Err(reason) => self.refuse_store(reason),
+                }
+            }
+            Order::Remove(id) => {
+                let known = self.apps.iter().filter_map(|app| app.package());
+                match store::remove(&id, packages::weight(&id, data), known) {
+                    Ok((dialog, changes)) => {
+                        let plan =
+                            |change: Option<Change>| change.map_or(Plan::Nothing, Plan::Change);
+                        self.pose_plans(dialog, changes.into_iter().map(plan).collect());
+                    }
+                    Err(reason) => self.refuse_store(reason),
+                }
+            }
+            Order::Install(origin) => self.receive_package(origin, visible),
+        }
+    }
+
+    /// Le magasin a téléchargé un paquet.
+    fn receive_package(&mut self, origin: String, visible: bool) {
+        let agreed = self.agreed.take();
+        if !packages::data_is_mounted() {
+            self.refuse_store("pas de stockage");
+            return;
+        }
+        let found = packages::data_folder(STORE)
+            .and_then(|(folder, _)| packages::downloaded(&folder))
+            .map_err(|e| e.to_string());
+        let known = self.apps.iter().filter_map(|app| app.package());
+        let prepared = found.and_then(|found| {
+            if self.is_built_in(&found.manifest.name) {
+                return Err("ce nom est celui d'un ecran de Rustine".to_owned());
+            }
+            store::install(found, origin, agreed.as_ref(), known).map_err(str::to_owned)
+        });
+        match prepared {
+            Ok((change, None)) => self.carry_out(Plan::Change(change)),
+            Ok((change, Some(dialog))) if visible => {
+                self.pose_plans(dialog, vec![Plan::Nothing, Plan::Change(change)]);
+            }
+            Ok(_) => self.answer_store(Outcome::Declined),
+            Err(reason) => self.refuse_store(&reason),
+        }
+    }
+
+    fn pose_plans(&mut self, dialog: Dialog, plans: Vec<Plan>) {
+        let deeds = (0..plans.len()).map(Deed::Store).collect();
+        self.plans = plans;
+        self.pose(dialog, deeds);
+    }
+
+    fn carry_out(&mut self, plan: Plan) {
+        match plan {
+            Plan::Nothing => self.answer_store(Outcome::Declined),
+            Plan::Agree(wanted) => {
+                self.agreed = Some(wanted);
+                self.answer_store(Outcome::Agreed);
+            }
+            Plan::Change(change) => self.due = Some(change),
+        }
+    }
+
+    fn refuse_store(&mut self, reason: &str) {
+        log(&format!("magasin : {reason}"));
+        self.answer_store(Outcome::Failed);
+    }
+
+    fn answer_store(&mut self, outcome: Outcome) {
+        if let Some(index) = self.store_index()
+            && let Some(app) = self.apps.get_mut(index)
+        {
+            app.packages_changed(outcome);
+        }
+    }
+
+    /// Numéro de l'appli qui a cet identifiant.
+    fn place_of(&self, id: &str) -> Option<usize> {
+        let named = |package: &Package| package.id == id;
+        (self.apps.iter()).position(|app| app.package().is_some_and(named))
+    }
+
+    /// Vrai pour les Réglages, le Terminal et les autres, qui n'ont pas de paquet.
+    fn is_built_in(&self, name: &str) -> bool {
+        let same = |app: &dyn App| app.package().is_none() && app.name() == name;
+        self.apps.iter().any(|app| same(app.as_ref()))
+    }
+
+    fn store_index(&self) -> Option<usize> {
+        let is_store = |p: &Package| p.is_system() && p.id == STORE;
+        (self.apps.iter()).position(|app| app.package().is_some_and(is_store))
+    }
+
+    /// Installe ou retire l'appli prévue. Les numéros des applis changent : on attend qu'aucun
+    /// geste, aucune question et aucune liste d'applis ne s'en serve.
+    fn change_apps(&mut self) {
+        // L'écran verrouillé ou une alarme a pu chasser la question : c'est un non.
+        let posed = |(_, deeds): &(Dialog, Vec<Deed>)| {
+            deeds.iter().any(|deed| matches!(deed, Deed::Store(_)))
+        };
+        if !self.plans.is_empty() && !self.dialog.as_ref().is_some_and(posed) {
+            self.plans.clear();
+            self.answer_store(Outcome::Declined);
+        }
+        let calm = self.dialog.is_none()
+            && self.motion.is_none()
+            && !matches!(self.cover, Some(Cover::Switcher(_)))
+            && self.fingers.iter().all(Option::is_none);
+        let Some(change) = self.due.take_if(|_| calm) else {
+            return;
+        };
+        let (id, name) = change.target();
+        let store = self.store_index();
+        let watched = self.current.is_some() && self.current == store && !self.phone.is_asleep();
+        let old = self.place_of(id);
+        let shown = old.is_some() && old == self.current;
+        if let Some(index) = old {
+            // Elle a enregistré son travail en se cachant. La lâcher arrête son programme.
+            if shown {
+                self.show_screen(None);
+            }
+            let app = self.apps.remove(index);
+            self.recents.forget(app.name());
+            self.current = self
+                .current
+                .map(|current| current - usize::from(current > index));
+        }
+        let folder = Path::new(packages::INSTALLED);
+        let done = change.apply(folder, Path::new(packages::DATA));
+        let outcome = match &done {
+            Ok(forgets) => {
+                log(&format!("magasin : {id} change"));
+                if *forgets {
+                    self.phone.forget_grant(id);
+                }
+                Outcome::Done
+            }
+            Err(e) => {
+                log(&format!("magasin : {id} : {e}"));
+                Outcome::Failed
+            }
+        };
+        self.installed.get_or_insert_default().clear();
+        self.reload_apps(folder, false);
+        let new = self.place_of(id);
+        if shown && new.is_some() {
+            self.show_screen(new);
+        }
+        // Le magasin montre la fin lui-même, s'il est encore à l'écran.
+        if let Some(app) = new
+            .and_then(|index| self.apps.get(index))
+            .filter(|_| !watched)
+        {
+            let (icon, detail) = (
+                app.icon(),
+                match outcome {
+                    Outcome::Done => "Appli installée",
+                    _ => "Installation impossible",
+                },
+            );
+            self.tell(&format!("appli {id}"), icon, name, detail);
+        }
+        self.answer_store(outcome);
     }
 
     fn bring_forward(&mut self, index: usize) {
@@ -552,6 +796,7 @@ impl Ui {
             .chain(edges)
             .chain(held)
             .chain(self.pause())
+            .chain(self.due.as_ref().map(|_| now + motion::FRAME))
             .map(|when| when.saturating_duration_since(now))
             .fold(idle, Duration::min)
     }
@@ -572,6 +817,7 @@ impl Ui {
             app.tick();
         }
         self.serve_requests();
+        self.change_apps();
         self.refresh_apps(Path::new(packages::INSTALLED));
         self.share_access();
         if self.logo_until.is_some_and(|until| until <= Instant::now()) {
@@ -1318,6 +1564,11 @@ impl Ui {
                         self.grant_network(index, allowed);
                         self.resume();
                     }
+                    Deed::Store(answer) => {
+                        self.resume();
+                        let mut plans = std::mem::take(&mut self.plans).into_iter();
+                        self.carry_out(plans.nth(answer).unwrap_or(Plan::Nothing));
+                    }
                     Deed::Nothing | Deed::Stop(_) => self.resume(),
                 }
             }
@@ -1971,6 +2222,7 @@ mod tests {
         requests: Vec<Request>,
         package: Option<Package>,
         access: std::rc::Rc<std::cell::Cell<Access>>,
+        outcome: std::rc::Rc<std::cell::Cell<Option<Outcome>>>,
     }
 
     impl App for Busy {
@@ -1982,6 +2234,9 @@ mod tests {
         }
         fn set_access(&mut self, access: Access) {
             self.access.set(access);
+        }
+        fn packages_changed(&mut self, outcome: Outcome) {
+            self.outcome.set(Some(outcome));
         }
         fn icon(&self) -> icons::Icon {
             icons::BATTERY
@@ -2555,6 +2810,72 @@ mod tests {
         ui.cover = ui.under_lock();
         ui.redraw = true;
         capture(&mut ui, "code-attente");
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_store_can_change_apps() -> Result<(), &'static str> {
+        use crate::store::tests::{archive, wanted};
+        let mut ui = ui()?;
+        let outcome = std::rc::Rc::default();
+        let busy = |id| Busy {
+            package: Some(Package::invented(id, "Horloge")),
+            outcome: std::rc::Rc::clone(&outcome),
+            ..Busy::default()
+        };
+        ui.apps.push(Box::new(busy("curieuse")));
+        ui.apps.push(Box::new(busy(STORE)));
+        let ask = |ui: &mut Ui, index, order| {
+            ui.show_screen(Some(index));
+            ui.serve_store(index, order);
+        };
+        ask(&mut ui, 4, Order::Ask(wanted(false)));
+        assert_eq!((outcome.get(), ui.dialog.is_some()), (None, false));
+        // Une appli livrée avec Rustine ne se retire pas.
+        ask(&mut ui, 5, Order::Remove("curieuse".to_owned()));
+        assert_eq!(outcome.take(), Some(Outcome::Failed));
+        // Caché, il n'obtient pas la question.
+        ui.show_screen(None);
+        ui.serve_store(5, Order::Ask(wanted(false)));
+        assert_eq!(outcome.take(), Some(Outcome::Declined));
+
+        ask(&mut ui, 5, Order::Ask(wanted(false)));
+        sizes(&mut ui, "installer-magasin");
+        // « Annuler », puis « Installer ».
+        tap(&mut ui, 90.0, 740.0);
+        assert_eq!(outcome.take(), Some(Outcome::Declined));
+        ask(&mut ui, 5, Order::Ask(wanted(false)));
+        tap(&mut ui, 270.0, 740.0);
+        assert_eq!(outcome.take(), Some(Outcome::Agreed));
+        assert_eq!(ui.agreed, Some(wanted(false)));
+        // Personne ne prend le nom des Réglages.
+        let impostor = Wanted {
+            name: "Réglages".to_owned(),
+            ..wanted(false)
+        };
+        ask(&mut ui, 5, Order::Ask(impostor));
+        assert_eq!(outcome.take(), Some(Outcome::Failed));
+        // Une question chassée est un non.
+        ask(&mut ui, 5, Order::Ask(wanted(false)));
+        ui.dialog = None;
+        ui.change_apps();
+        assert_eq!(outcome.take(), Some(Outcome::Declined));
+
+        let web = "https://example.org/applis/essai.rustine";
+        let old = [Package::installed("essai", "Essai d'appli", web)];
+        for (name, known) in [("installer-adresse", &[][..]), ("mettre-a-jour", &old)] {
+            let found = archive("2", "").map_err(|_| "paquet")?;
+            let (change, dialog) = store::install(found, web.to_owned(), None, known.iter())?;
+            let dialog = dialog.ok_or("pas de question")?;
+            ui.pose_plans(dialog, vec![Plan::Nothing, Plan::Change(change)]);
+            sizes(&mut ui, name);
+        }
+        for (name, files) in [("retirer", 0), ("retirer-fichiers", 12)] {
+            let (dialog, changes) = store::remove("essai", files, old.iter())?;
+            let plans = changes.into_iter().map(|_| Plan::Nothing).collect();
+            ui.pose_plans(dialog, plans);
+            sizes(&mut ui, name);
+        }
         Ok(())
     }
 

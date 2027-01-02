@@ -4,12 +4,11 @@
 
 use std::{
     borrow::Cow,
-    cell::LazyCell,
     f32::consts::{PI, TAU},
 };
 
 use crate::{
-    canvas::{Canvas, Point, at, distance, length},
+    canvas::{Canvas, Point, at},
     theme::Color,
 };
 
@@ -188,6 +187,11 @@ pub const WINDOWS: Icon = icon(
 );
 /// Chercher.
 pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15.5 15.5L20 20");
+/// Ajouter par adresse.
+pub const LINK: Icon =
+    sign("M10 14l4-4M9 9l-3 3a4.2 4.2 0 0 0 6 6l3-3M15 15l3-3a4.2 4.2 0 0 0-6-6L9 9");
+/// C'est fait.
+pub const DONE: Icon = sign("M4 13l5 5L20 7");
 
 impl Icon {
     /// Lit l'icône d'une appli : un fichier SVG avec un `<path>` et au plus un `<circle>`.
@@ -225,19 +229,46 @@ impl Icon {
 /// Dessine une icône de `side` unités de côté.
 pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Color) {
     let unit = side / 24.0;
-    let lines = LazyCell::new(|| parse(&icon.path));
     let name = format!("{}{:?}", icon.path, icon.dot);
-    canvas.stamp(&name, corner, side, color, |p| {
-        let p = at(p.x / unit, p.y / unit);
+    canvas.stamp(&name, corner, side, color, || {
+        let place = |p: Point| at(p.x * unit, p.y * unit);
+        let lines = parse(&icon.path);
         let strokes = lines
             .iter()
             .flat_map(|line| line.iter().zip(line.iter().skip(1)))
-            .map(|(a, b)| distance(p, *a, *b) - 1.0);
-        let dot = icon
-            .dot
-            .map(|(x, y, radius)| length(p.x - x, p.y - y) - radius);
-        strokes.chain(dot).fold(f32::MAX, f32::min) * unit
+            .map(|(a, b)| (place(*a), place(*b), unit));
+        let dot = icon.dot.map(|(x, y, radius)| {
+            let center = place(at(x, y));
+            (center, center, radius * unit)
+        });
+        strokes.chain(dot).collect()
     });
+}
+
+/// Comme [`draw`], avec la pastille dans sa propre couleur, et cernée par `ring` si son fond s'en
+/// distingue mal.
+pub fn draw_marked(
+    canvas: &mut Canvas,
+    icon: &Icon,
+    corner: Point,
+    side: f32,
+    (color, dot, ring): (Color, Color, Option<Color>),
+) {
+    let plain = Icon {
+        path: icon.path.clone(),
+        dot: None,
+    };
+    draw(canvas, &plain, corner, side, color);
+    let unit = side / 24.0;
+    if let Some((x, y, radius)) = icon.dot {
+        let center = at(corner.x + x * unit, corner.y + y * unit);
+        let mut radius = radius;
+        if let Some(ring) = ring {
+            canvas.disc(center, (radius + 0.35) * unit, ring);
+            radius -= 0.35;
+        }
+        canvas.disc(center, radius * unit, dot);
+    }
 }
 
 /// Découpe un tracé SVG en lignes brisées. S'arrête au premier élément inconnu.

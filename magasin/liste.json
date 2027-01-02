@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "applis": [
+    {
+      "id": "calculatrice",
+      "nom": "Calculatrice",
+      "version": "1.0.0",
+      "internet": false,
+      "phrase": "De grosses touches et un ruban.",
+      "description": "Le résultat se voit pendant que tu tapes. Chaque calcul reste sur un ruban, et se reprend d'un appui.",
+      "couleur": "jaune",
+      "nouveau": "",
+      "taille": 798720,
+      "sha256": "742eaa40d234039d2b5a5408068b609ebd4d2375dc45e137892e202dcda931f6",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8.5 7.5h7M8.5 12.5h3M8.5 16.5h3\"/>\n  <circle cx=\"15.5\" cy=\"16.5\" r=\"2\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
+      "id": "meteo",
+      "nom": "Météo",
+      "version": "1.0.0",
+      "internet": true,
+      "phrase": "Le ciel de tes villes, en affiche.",
+      "description": "Le temps qu'il fait dans tes villes : une affiche qui change avec le ciel, 24 heures et 7 jours. Prévisions d'Open-Meteo.",
+      "couleur": "bleu",
+      "nouveau": "",
+      "taille": 1710080,
+      "sha256": "789da5cecb6aa75b28b6b3cdb6498252bb3f1d71109e4474da7d464ddaa53c3c",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M7 20a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z\"/>\n  <circle cx=\"17.5\" cy=\"6\" r=\"3\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    }
+  ]
+}

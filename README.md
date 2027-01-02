@@ -25,7 +25,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage` et `applis` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis` et `magasin` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -89,6 +89,7 @@ Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le
 | `access.rs` | accès à internet de chaque appli : réponses gardées, et filtre qui coupe le réseau |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
+| `store.rs` | les questions du magasin, et ce qu'il a le droit de faire |
 | `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
 | `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
 | `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
@@ -102,8 +103,9 @@ Cinq applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
 
 - **Horloge** : l'heure, un minuteur et un chronomètre avec des tours. Le minuteur continue en arrière-plan, et revient à l'écran quand il sonne.
 - **Bloc-notes** : des notes enregistrées toutes seules.
-- **Calculatrice** : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
-- **Météo** : le temps des villes qu'on ajoute, cinq au plus, avec les données d'[Open-Meteo.com](https://open-meteo.com/). Elle ne localise pas le téléphone. Seuls partent le nom cherché et les coordonnées de la ville affichée.
+- **Magasin** : voir plus bas.
+- **Calculatrice** (dans le magasin) : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
+- **Météo** (dans le magasin) : le temps des villes qu'on ajoute, cinq au plus, avec les données d'[Open-Meteo.com](https://open-meteo.com/). Elle ne localise pas le téléphone. Seuls partent le nom cherché et les coordonnées de la ville affichée.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
@@ -113,6 +115,18 @@ Chaque appli est un programme à part. Elle a son propre utilisateur, jamais roo
 Une appli n'a pas internet tant qu'on ne le lui a pas permis. Elle le demande quand elle en a besoin, avec sa raison, et la question n'est posée qu'une fois. La réponse se change dans Réglages, « Accès à internet », et reste dans `/data/autorisations`.
 
 Sans accord, c'est le noyau qui refuse : un filtre `seccomp`, posé avant le lancement de l'appli et impossible à retirer, interdit d'ouvrir une prise réseau. Si le noyau ne connaît pas ces filtres, les Réglages le disent.
+
+Une appli qui n'a pas `internet = "oui"` dans son `appli.toml` ne peut pas le demander.
+
+### Le magasin
+
+Le magasin lit `magasin/liste.json` sur la branche `main` de ce dépôt, et télécharge les paquets rangés à côté. Il vérifie la taille et l'empreinte SHA-256 de chacun. « Ajouter par adresse » accepte aussi un paquet venu d'ailleurs, en `https` seulement : Rustine prévient alors que personne ne l'a vérifié.
+
+Le magasin est une appli comme les autres, sans droits particuliers. Il télécharge, mais c'est l'interface qui pose la question, relit le paquet et l'installe. Elle refuse une appli de la liste qui n'est pas celle que l'utilisateur a acceptée, et une appli d'ailleurs qui prend l'identifiant ou le nom d'une autre.
+
+Retirer une appli laisse le choix de garder ses fichiers. Ils ne sont rendus qu'à une appli de la même origine.
+
+Une appli est dans le magasin, et non dans l'image, si son dossier contient `magasin.toml` : `phrase` (pour l'affiche), `description`, `couleur` (`jaune`, `bleu`, ou rien) et `nouveau` (ce que la version apporte). Pour publier, changer `version` dans `appli.toml`, lancer `applis/publier.py`, puis fusionner le contenu de `magasin/` dans `main`.
 
 ### Écrire une appli
 
@@ -132,7 +146,7 @@ Pour aller sur internet, elle appelle `System::ask_network` avec une raison cour
 applis/fabriquer.sh <id>     # donne qemu/out/applis/<id>.rustine
 ```
 
-Un paquet `.rustine` est une archive `tar` de trois fichiers : `appli.toml`, `icone.svg` et `appli`, un programme ARM 32 bits statique. Posé dans `/data/applis`, il est installé dès que l'accueil est affiché. Un paquet refusé est renommé en `.refuse`, et le journal dit pourquoi. Pour retirer une appli : `rm -r /data/applis/<id>`.
+Un paquet `.rustine` est une archive `tar` de trois fichiers : `appli.toml`, `icone.svg` et `appli`, un programme ARM 32 bits statique. Posé dans `/data/applis`, il est installé dès que l'accueil est affiché. Un paquet refusé est renommé en `.refuse`, et le journal dit pourquoi. Le magasin sait la retirer.
 
 ## Fichiers et services
 
@@ -191,6 +205,7 @@ La puce du Wiko a trois sorties, et un amplificateur à part pour le haut-parleu
 - Les tests automatiques simulent le port USB (`dummy_hcd`), l'écran (`virtio-gpu`), le tactile et les boutons (`virtio-input`), la batterie (`test_power`) et le disque (`virtio-blk`) : ils ne remplacent pas un essai sur le Wiko.
 - L'affichage demande un écran `fbdev` en 32 bits par pixel.
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès, même avec un code de verrouillage.
+- Le magasin est essayé dans QEMU avec la vraie liste, lue sur le disque : le téléchargement depuis GitHub ne se vérifie que sur un téléphone.
 - La météo n'a pas d'essai automatique avec le vrai serveur : ses essais utilisent des réponses inventées, au format de la documentation.
 
 ## Licence

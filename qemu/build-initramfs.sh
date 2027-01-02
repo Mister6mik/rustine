@@ -17,6 +17,8 @@ install -m 755 "$here/adresse.sh" "$root/etc/adresse.sh"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")
     id=$(basename "$folder")
+    # Celles-là se téléchargent.
+    [ ! -e "$folder/magasin.toml" ] || continue
     mkdir -p "$root/applis/$id"
     install -m 644 "$manifest" "$folder/icone.svg" "$root/applis/$id"
     install -m 755 "$bin/$id" "$root/applis/$id/appli"

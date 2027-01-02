@@ -13,8 +13,12 @@ workspace = true
 appli = { path = "../appli" }
 commun = { path = "../commun" }
 nix = { version = "0.32", default-features = false, features = ["feature", "fs", "ioctl", "poll", "process", "signal", "socket", "term", "user"] }
+paquet = { path = "../paquet" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 son = { path = "../son" }
 sha2 = { version = "0.10", default-features = false }
 subtle = "2"
 vte = "0.15"
+
+[dev-dependencies]
+paquet = { path = "../paquet", features = ["essais"] }

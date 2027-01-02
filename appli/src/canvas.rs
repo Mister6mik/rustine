@@ -623,15 +623,16 @@ impl Canvas {
         self.touch(&rows);
     }
 
-    /// Forme carrée de `side` unités, calculée une seule fois par taille. `distance` compte
-    /// depuis son coin, qui tombe sur un pixel entier.
+    /// Image carrée de `side` unités, calculée une seule fois par taille. Elle est faite de
+    /// traits à bouts ronds : deux points et un rayon, comptés depuis son coin, qui tombe sur un
+    /// pixel entier.
     pub(crate) fn stamp(
         &mut self,
         name: &str,
         corner: Point,
         side: f32,
         color: Color,
-        distance: impl Fn(Point) -> f32,
+        strokes: impl FnOnce() -> Vec<(Point, Point, f32)>,
     ) {
         let scale = self.scale;
         let width = (side * scale).ceil() as usize;
@@ -641,12 +642,27 @@ impl Canvas {
             self.stamps.clear();
         }
         let stamp = self.stamps.entry(key).or_insert_with(|| {
-            let coverage = |index: usize| {
-                let middle = |n: usize| (n as f32 + 0.5) / scale;
-                let point = at(middle(index % width), middle(index / width));
-                ((0.5 - distance(point) * scale).clamp(0.0, 1.0) * 255.0) as u8
-            };
-            (0..width * width).map(coverage).collect()
+            let mut stamp = vec![0; width * width];
+            // Un trait ne change que les pixels qui l'entourent : une grande icône en a cent
+            // mille, et un arc fait vingt-quatre traits.
+            for (a, b, radius) in strokes() {
+                let pixels = |low: f32, high: f32| {
+                    let start = ((low.min(high) - radius) * scale - 1.0).max(0.0) as usize;
+                    let end = ((low.max(high) + radius) * scale + 2.0).max(0.0) as usize;
+                    start..end.min(width)
+                };
+                let (columns, rows) = (pixels(a.x, b.x), pixels(a.y, b.y));
+                let lines = stamp.chunks_exact_mut(width.max(1)).enumerate();
+                for (row, line) in lines.skip(rows.start).take(rows.len()) {
+                    let y = (row as f32 + 0.5) / scale;
+                    for (column, old) in columns.clone().zip(line.iter_mut().skip(columns.start)) {
+                        let point = at((column as f32 + 0.5) / scale, y);
+                        let edge = (distance(point, a, b) - radius) * scale;
+                        *old = (*old).max(((0.5 - edge).clamp(0.0, 1.0) * 255.0) as u8);
+                    }
+                }
+            }
+            stamp
         });
         let pixel = |value: f32| (value * scale).round() as isize;
         let (left, top) = (pixel(corner.x), pixel(corner.y));
