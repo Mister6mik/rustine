@@ -1,3 +1,4 @@
 id = "horloge"
 nom = "Horloge"
 version = "1"
+famille = "quotidien"

@@ -63,7 +63,7 @@ impl Welcome {
         self.page.set(vec![
             Item::Rows(vec![
                 row("Wi-Fi", "Choisir un réseau", Place::Wifi).icon(icons::WIFI),
-                row("Affichage", "Couleurs et taille du texte", Place::Display).icon(icons::SUN),
+                row("Écran", "Couleurs et taille du texte", Place::Display).icon(icons::SUN),
             ]),
             Item::Buttons(vec![Button {
                 label: "Commencer",

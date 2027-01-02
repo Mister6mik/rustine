@@ -2,9 +2,9 @@
 
 use crate::{
     canvas::{Canvas, Rect, WIDTH, at},
-    icons::Icon,
+    icons::{self, Icon},
     text,
-    theme::{self, MARGIN},
+    theme::{self, Color, MARGIN},
     widgets::{self, Kind, Press, TOUCH, Touch},
 };
 
@@ -12,6 +12,10 @@ use crate::{
 const SPACE: f32 = 24.0;
 /// Espace entre deux boutons empilés.
 const GAP: f32 = 12.0;
+
+/// Côté de l'image d'une question, et espace avant le titre.
+const PICTURE: f32 = 52.0;
+const BESIDE: f32 = 14.0;
 
 /// Une réponse possible.
 #[derive(Clone, Debug)]
@@ -47,11 +51,25 @@ impl Answer {
     }
 }
 
+/// L'icône de ce dont parle la question, posée sur sa couleur.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    /// L'icône.
+    pub icon: Icon,
+    /// Son fond.
+    pub paper: Color,
+    /// Sa couleur.
+    pub ink: Color,
+    /// Vrai pour la pastille : c'est ouvert.
+    pub dot: bool,
+}
+
 /// Une question et ses réponses.
 #[derive(Debug)]
 pub struct Dialog {
     question: String,
     detail: String,
+    picture: Option<Picture>,
     answers: Vec<Answer>,
     press: Press,
     /// Bouton affiché pressé.
@@ -68,6 +86,7 @@ impl Dialog {
         Self {
             question: question.to_owned(),
             detail: detail.to_owned(),
+            picture: None,
             answers: answers.into(),
             press: Press::default(),
             shown: None,
@@ -75,9 +94,36 @@ impl Dialog {
         }
     }
 
+    /// La même, avec une image devant la question.
+    #[must_use]
+    pub fn picture(mut self, picture: Picture) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
+    /// Début, largeur et hauteur de la question.
+    fn title(&self, canvas: &mut Canvas) -> (f32, f32, f32) {
+        let (left, least) = match self.picture {
+            Some(_) => (MARGIN + PICTURE + BESIDE, PICTURE),
+            None => (MARGIN, 0.0),
+        };
+        let room = WIDTH - MARGIN - left;
+        let height = lines(canvas, text::TITLE, &self.question, room);
+        (left, room, height.max(least))
+    }
+
     /// Traite un toucher. Renvoie le numéro de la réponse choisie.
     pub fn touch(&mut self, touch: Touch) -> Option<usize> {
         self.press.handle(touch, &self.places)
+    }
+
+    /// Hauteur du détail, avec l'espace qui le sépare de la question. Rien s'il est vide.
+    fn detail(&self, canvas: &mut Canvas) -> f32 {
+        if self.detail.is_empty() {
+            return 0.0;
+        }
+        let room = WIDTH - 2.0 * MARGIN;
+        8.0 + lines(canvas, text::BODY, &self.detail, room)
     }
 
     fn rows(&self) -> usize {
@@ -89,11 +135,9 @@ impl Dialog {
 
     /// Hauteur du dialogue, qui dépend de la taille du texte.
     pub fn height(&self, canvas: &mut Canvas) -> f32 {
-        let room = WIDTH - 2.0 * MARGIN;
-        let question = lines(canvas, text::TITLE, &self.question, room);
-        let detail = lines(canvas, text::BODY, &self.detail, room);
+        let (_, _, question) = self.title(canvas);
         let buttons: f32 = (0..self.rows()).map(|_| TOUCH + GAP).sum();
-        SPACE + question + 8.0 + detail + SPACE + buttons - GAP + MARGIN
+        SPACE + question + self.detail(canvas) + SPACE + buttons - GAP + MARGIN
     }
 
     /// Dessine le dialogue la première fois, s'il a changé, ou si `full`.
@@ -110,10 +154,24 @@ impl Dialog {
         canvas.fill(Rect::new(0.0, top, WIDTH, 2.0), theme::OUTLINE);
         let room = WIDTH - 2.0 * MARGIN;
         let mut y = top + SPACE;
-        let question = at(MARGIN, y);
-        y += 8.0 + canvas.paragraph(question, text::TITLE, theme::TEXT, &self.question, room);
-        let detail = at(MARGIN, y);
-        y += SPACE + canvas.paragraph(detail, text::BODY, theme::TEXT_SOFT, &self.detail, room);
+        let (left, wide, tall) = self.title(canvas);
+        if let Some(picture) = &self.picture {
+            let place = Rect::new(MARGIN, y + (tall - PICTURE) / 2.0, PICTURE, PICTURE);
+            canvas.rounded(place, theme::RADIUS, picture.paper);
+            let corner = at(place.x + 12.0, place.y + 12.0);
+            icons::draw(canvas, &picture.icon, corner, PICTURE - 24.0, picture.ink);
+            if picture.dot {
+                let corner = at(place.x + place.w, place.y);
+                canvas.disc(corner, 9.0, theme::BACKGROUND);
+                canvas.disc(corner, 5.0, theme::PATCH);
+            }
+        }
+        let words = lines(canvas, text::TITLE, &self.question, wide);
+        let question = at(left, y + (tall - words) / 2.0);
+        canvas.paragraph(question, text::TITLE, theme::TEXT, &self.question, wide);
+        let detail = at(MARGIN, y + tall + 8.0);
+        canvas.paragraph(detail, text::BODY, theme::TEXT_SOFT, &self.detail, room);
+        y += tall + self.detail(canvas) + SPACE;
         self.places = if self.answers.len() == 2 {
             widgets::pair(y).to_vec()
         } else {

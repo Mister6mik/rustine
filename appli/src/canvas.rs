@@ -313,34 +313,6 @@ impl Canvas {
         self.touch(&(0..self.height));
     }
 
-    /// Assemble trois images de la taille de la toile : dans la bande `top..bottom`, `left` et
-    /// `right` côte à côte, avancées de `shift` vers la gauche, et `around` ailleurs.
-    pub fn pages(
-        &mut self,
-        around: &[Rgb],
-        (left, right): (&[Rgb], &[Rgb]),
-        (top, bottom): (f32, f32),
-        shift: f32,
-    ) {
-        let (_, band) = self.bounds(Rect::new(0.0, top, WIDTH, bottom - top));
-        let width = self.width;
-        let shift = ((shift.max(0.0) * self.scale).round() as usize).min(width);
-        let images = around
-            .chunks_exact(width)
-            .zip(left.chunks_exact(width).zip(right.chunks_exact(width)));
-        let lines = self.pixels.chunks_exact_mut(width).zip(images);
-        for (number, (line, (around, (left, right)))) in lines.enumerate() {
-            if band.contains(&number) {
-                let (start, end) = line.split_at_mut(width - shift);
-                start.copy_from_slice(left.get(shift..).unwrap_or_default());
-                end.copy_from_slice(right.get(..shift).unwrap_or_default());
-            } else {
-                line.copy_from_slice(around);
-            }
-        }
-        self.touch(&(0..self.height));
-    }
-
     /// Assemble deux images de la taille de la toile : `layer` dans `window`, et `beneath`
     /// autour.
     pub fn reveal(&mut self, beneath: &[Rgb], layer: &[Rgb], window: Rect) {

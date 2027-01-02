@@ -13,7 +13,10 @@ use appli::{
     widgets::{self, Kind, Phase, SWITCH, TOUCH, Touch},
 };
 
-use crate::poster::{self, Poster};
+use crate::{
+    family,
+    poster::{self, Poster},
+};
 
 /// Espace entre deux groupes, et sous le titre d'un groupe.
 const GROUPS: f32 = 24.0;
@@ -46,6 +49,8 @@ pub enum Lead {
     #[default]
     Nothing,
     Icon(Icon),
+    /// Une icône sur sa couleur, et son côté.
+    Tile(Icon, Color, f32),
     /// Un choix parmi plusieurs : la pastille marque celui qui est retenu.
     Choice(bool),
 }
@@ -81,6 +86,10 @@ pub struct Row<A> {
     pub action: Option<A>,
     /// Grisée : elle n'est pas disponible.
     pub dim: bool,
+    /// Ce que fait l'interrupteur, si le reste de la ligne fait autre chose.
+    pub switch: Option<A>,
+    /// Lettres du nom à souligner : le début et le nombre.
+    pub mark: Option<(usize, usize)>,
 }
 
 impl<A> Row<A> {
@@ -95,6 +104,8 @@ impl<A> Row<A> {
             action: Some(action),
             dot: false,
             dim: false,
+            switch: None,
+            mark: None,
         }
     }
 
@@ -110,7 +121,15 @@ impl<A> Row<A> {
             action: None,
             dot: false,
             dim: false,
+            switch: None,
+            mark: None,
         }
+    }
+
+    /// Une icône posée sur une couleur, devant le nom.
+    pub fn tile(mut self, icon: Icon, paper: Color, side: f32) -> Self {
+        self.lead = Lead::Tile(icon, paper, side);
+        self
     }
 
     pub fn dot(mut self, dot: bool) -> Self {
@@ -138,6 +157,38 @@ pub struct Button<A> {
     pub action: A,
 }
 
+/// Une tuile : ce qu'elle ouvre, et où ça en est.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile<A> {
+    pub icon: Icon,
+    pub paper: Color,
+    pub name: String,
+    pub detail: String,
+    /// Quelque chose attend derrière.
+    pub dot: bool,
+    pub action: A,
+}
+
+/// Ce que montre un choix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    /// Les couleurs de jour, de nuit, ou les deux.
+    Day,
+    Night,
+    Both,
+    /// Du texte de cette taille.
+    Letters(f32),
+}
+
+/// Un choix parmi plusieurs côte à côte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice<A> {
+    pub sample: Sample,
+    pub name: &'static str,
+    pub chosen: bool,
+    pub action: A,
+}
+
 /// Un élément de la page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item<A> {
@@ -160,6 +211,10 @@ pub enum Item<A> {
     /// Un curseur de luminosité.
     Slider(Gauge, u8),
     Rows(Vec<Row<A>>),
+    /// Des tuiles, deux par ligne.
+    Tiles(Vec<Tile<A>>),
+    /// Des choix qui se montrent, côte à côte.
+    Choices(Vec<Choice<A>>),
     /// Un ou deux boutons, en bas de l'écran s'il reste de la place.
     Buttons(Vec<Button<A>>),
 }
@@ -376,12 +431,29 @@ impl<A: Clone + PartialEq> Page<A> {
                     let mut top = y;
                     for row in rows {
                         let height = row_height(canvas, row);
+                        // D'abord l'interrupteur : il est posé sur la ligne.
+                        if let Some(action) = &row.switch {
+                            let width = SWITCH.0 + 2.0 * MARGIN;
+                            let left = WIDTH - MARGIN - width;
+                            let place = Rect::new(left, top, width, height);
+                            self.zones.push((place, Zone::Action(action.clone())));
+                        }
                         if let Some(action) = &row.action {
                             let place = Rect::new(MARGIN, top, ROOM, height);
                             self.zones.push((place, Zone::Action(action.clone())));
                         }
                         top += height;
                     }
+                }
+                Item::Tiles(tiles) => {
+                    let places = tile_places(canvas, tiles.len(), y);
+                    let actions = tiles.iter().map(|t| Zone::Action(t.action.clone()));
+                    self.zones.extend(places.into_iter().zip(actions));
+                }
+                Item::Choices(choices) => {
+                    let places = choice_places(choices.len(), y, height);
+                    let actions = choices.iter().map(|c| Zone::Action(c.action.clone()));
+                    self.zones.extend(places.into_iter().zip(actions));
                 }
                 Item::HeadingButton(_, label, action) => {
                     let width = canvas.measure(text::LABEL, label) + 24.0;
@@ -444,8 +516,140 @@ fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
             words_height(canvas, gauge.name(), &percentage(*percent)) + TOUCH - 8.0
         }
         Item::Rows(rows) => rows.iter().map(|row| row_height(canvas, row)).sum(),
+        Item::Tiles(tiles) => {
+            let places = tile_places(canvas, tiles.len(), 0.0);
+            places.last().map_or(0.0, |place| place.y + place.h)
+        }
+        Item::Choices(choices) => {
+            let name = canvas.line(text::BODY_STRONG);
+            choices.first().map_or(0.0, |c| sample_height(c.sample)) + 6.0 + name
+        }
         Item::Buttons(_) | Item::HeadingButton(..) => TOUCH,
     }
+}
+
+/// Espace entre deux tuiles, ou deux choix.
+const BETWEEN: f32 = 12.0;
+/// Côté de l'icône d'une tuile, et espace autour de son contenu.
+const TILE_ICON: f32 = 36.0;
+const TILE_INSET: f32 = 12.0;
+
+/// Places de `count` tuiles, dont la première est à `top`.
+fn tile_places(canvas: &Canvas, count: usize, top: f32) -> Vec<Rect> {
+    let words = canvas.line(text::LABEL) + canvas.line(text::DETAIL);
+    let height = TILE_ICON + 2.0 * TILE_INSET + 8.0 + words;
+    let width = (ROOM - BETWEEN) / 2.0;
+    let mut y = top;
+    let mut places = Vec::new();
+    for index in 0..count {
+        let x = if index % 2 == 0 { 0.0 } else { width + BETWEEN };
+        places.push(Rect::new(MARGIN + x, y, width, height));
+        if index % 2 == 1 {
+            y += height + BETWEEN;
+        }
+    }
+    places
+}
+
+/// Places de `count` choix côte à côte.
+fn choice_places(count: usize, top: f32, height: f32) -> Vec<Rect> {
+    let count = f32::from(u8::try_from(count).unwrap_or(u8::MAX).max(1));
+    let width = (ROOM - BETWEEN * (count - 1.0)) / count;
+    let mut x = MARGIN;
+    let mut places = Vec::new();
+    while x + width <= WIDTH - MARGIN + 0.5 {
+        places.push(Rect::new(x, top, width, height));
+        x += width + BETWEEN;
+    }
+    places
+}
+
+const fn sample_height(sample: Sample) -> f32 {
+    match sample {
+        Sample::Letters(_) => 80.0,
+        _ => 92.0,
+    }
+}
+
+fn draw_tile<A>(canvas: &mut Canvas, tile: &Tile<A>, place: Rect, pressed: bool) {
+    let (paper, ink, soft) = if pressed {
+        (theme::TEXT, theme::BACKGROUND, theme::BACKGROUND)
+    } else {
+        (theme::SURFACE, theme::TEXT, theme::TEXT_SOFT)
+    };
+    canvas.rounded(place, theme::RADIUS, paper);
+    let inner = place.inset(TILE_INSET);
+    let icon = Rect::new(inner.x, inner.y, TILE_ICON, TILE_ICON);
+    family::tile(canvas, icon, &tile.icon, tile.paper);
+    if tile.dot {
+        canvas.disc(
+            at(inner.x + inner.w - 6.0, inner.y + 6.0),
+            5.0,
+            theme::PATCH,
+        );
+    }
+    let (name, detail) = (canvas.line(text::LABEL), canvas.line(text::DETAIL));
+    let bottom = inner.y + inner.h;
+    let style = canvas.fitted(text::LABEL, &tile.name, inner.w);
+    canvas.text(at(inner.x, bottom - detail - name), style, ink, &tile.name);
+    let style = canvas.fitted(text::DETAIL, &tile.detail, inner.w);
+    canvas.text(at(inner.x, bottom - detail), style, soft, &tile.detail);
+}
+
+fn draw_choice<A>(canvas: &mut Canvas, choice: &Choice<A>, place: Rect, pressed: bool) {
+    let height = sample_height(choice.sample);
+    let card = Rect::new(place.x, place.y, place.w, height);
+    let border = if choice.chosen || pressed {
+        theme::TEXT
+    } else {
+        theme::OUTLINE
+    };
+    canvas.rounded(card, theme::RADIUS, border);
+    let inside = card.inset(2.0);
+    let radius = theme::RADIUS - 2.0;
+    let exact = |color: Color, day| Color::Exact(color.rgb(day));
+    let number = text::LABEL.exactly(22.0 / 18.0);
+    let side = |canvas: &mut Canvas, rect: Rect, day| {
+        let style = Style {
+            face: text::TITLE.face,
+            ..number
+        };
+        canvas.centered(rect, style, exact(theme::TEXT, day), "16");
+    };
+    let half = Rect {
+        w: inside.w / 2.0,
+        ..inside
+    };
+    let other = Rect {
+        x: inside.x + half.w,
+        ..half
+    };
+    match choice.sample {
+        Sample::Day | Sample::Night => {
+            let day = choice.sample == Sample::Day;
+            canvas.rounded(inside, radius, exact(theme::BACKGROUND, day));
+            side(canvas, inside, day);
+        }
+        Sample::Both => {
+            canvas.rounded(inside, radius, exact(theme::BACKGROUND, true));
+            canvas.rounded(other, radius, exact(theme::BACKGROUND, false));
+            let seam = Rect { w: radius, ..other };
+            canvas.fill(seam, exact(theme::BACKGROUND, false));
+            side(canvas, half, true);
+            side(canvas, other, false);
+        }
+        Sample::Letters(factor) => {
+            canvas.rounded(inside, radius, theme::BACKGROUND);
+            canvas.centered(inside, text::LABEL.exactly(factor), theme::TEXT, "Aa");
+        }
+    }
+    if choice.chosen {
+        family::dot(canvas, card.inset(1.0), theme::BACKGROUND);
+    }
+    let style = canvas.fitted(text::BODY_STRONG, choice.name, place.w);
+    let line = canvas.line(text::BODY_STRONG);
+    let under = Rect::new(place.x, place.y + height + 6.0, place.w, line);
+    canvas.centered(under, style, theme::TEXT, choice.name);
 }
 
 /// Hauteur d'un avis, puis celle de son titre.
@@ -502,6 +706,7 @@ fn text_span<A>(canvas: &mut Canvas, row: &Row<A>) -> (f32, f32) {
         + match row.lead {
             Lead::Nothing => 0.0,
             Lead::Icon(_) => ICON + MARGIN,
+            Lead::Tile(_, _, side) => side + 8.0,
             Lead::Choice(_) => 22.0,
         };
     let mut right = WIDTH - 2.0 * MARGIN;
@@ -526,7 +731,11 @@ fn row_height<A>(canvas: &mut Canvas, row: &Row<A>) -> f32 {
     if !row.detail.is_empty() {
         height += lines(canvas, text::DETAIL, &row.detail, room);
     }
-    (height + 2.0 * PADDING).max(ROW)
+    let tile = match row.lead {
+        Lead::Tile(_, _, side) => side + 24.0,
+        _ => 0.0,
+    };
+    (height + 2.0 * PADDING).max(ROW).max(tile)
 }
 
 /// Dessine un élément dont le haut est à `y`, et renvoie sa hauteur. `zones` donne dans
@@ -602,11 +811,24 @@ fn draw_item<A>(
             canvas.rounded(paper, theme::RADIUS, theme::SURFACE);
             let mut top = y;
             for (index, row) in rows.iter().enumerate() {
+                if row.switch.is_some() {
+                    zones.next();
+                }
                 let pressed = row.action.is_some() && zones.next().is_some_and(|(_, held)| held);
                 if index > 0 && !pressed {
                     canvas.fill(Rect::new(MARGIN, top, ROOM, 1.0), theme::LINE);
                 }
                 top += draw_row(canvas, row, top, pressed);
+            }
+        }
+        Item::Tiles(tiles) => {
+            for (tile, (place, pressed)) in tiles.iter().zip(zones.by_ref()) {
+                draw_tile(canvas, tile, place, pressed);
+            }
+        }
+        Item::Choices(choices) => {
+            for (choice, (place, pressed)) in choices.iter().zip(zones.by_ref()) {
+                draw_choice(canvas, choice, place, pressed);
             }
         }
         Item::Buttons(buttons) => {
@@ -664,6 +886,10 @@ fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f3
             let corner = at(2.0 * MARGIN, middle - ICON / 2.0);
             icons::draw(canvas, icon, corner, ICON, ink);
         }
+        Lead::Tile(icon, paper, side) => {
+            let place = Rect::new(2.0 * MARGIN - 4.0, middle - side / 2.0, *side, *side);
+            family::tile(canvas, place, icon, *paper);
+        }
         Lead::Choice(true) => canvas.disc(at(2.0 * MARGIN + 5.0, middle), 5.0, theme::PATCH),
         Lead::Choice(false) | Lead::Nothing => {}
     }
@@ -683,6 +909,14 @@ fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f3
         .chain(detail.iter().map(|_| small))
         .sum();
     let mut y = middle - words / 2.0;
+    if let (Some((start, count)), [only]) = (row.mark, name.as_slice()) {
+        let before: String = only.chars().take(start).collect();
+        let marked: String = only.chars().skip(start).take(count).collect();
+        let x = left + canvas.measure(style, &before);
+        let width = canvas.measure(style, &marked);
+        let thread = Rect::new(x, y + line - 3.0, width, 2.0);
+        canvas.fill(thread, ink);
+    }
     for text in &name {
         canvas.text(at(left, y), style, ink, text);
         y += line;

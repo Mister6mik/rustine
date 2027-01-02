@@ -312,7 +312,7 @@ impl Player {
             ),
             Obstacle::Refused => (
                 "Les fichiers reçus sont refusés à Musique",
-                "Tu peux les autoriser dans les Réglages, à la ligne Accès aux fichiers.",
+                "Tu peux les autoriser dans les Réglages, à la tuile Accès.",
                 None,
             ),
             Obstacle::Reading => (

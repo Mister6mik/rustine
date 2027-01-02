@@ -9,19 +9,23 @@ mod access;
 mod alarms;
 mod alerts;
 mod app;
+mod arrange;
 mod banner;
 mod bars;
 mod code;
 mod code_panel;
+mod desk;
 mod display;
 mod drawing;
 mod external;
+mod family;
 mod files;
 mod gesture;
 mod grid;
 mod home;
 mod input;
 mod keypad;
+mod launcher;
 mod lock;
 mod log;
 mod motion;
@@ -32,6 +36,7 @@ mod poster;
 mod preferences;
 mod process;
 mod ringing;
+mod search;
 mod settings;
 mod shade;
 mod store;
@@ -54,6 +59,7 @@ use std::{
 use app::App;
 use drawing::Drawing;
 use input::Inputs;
+use launcher::Launcher;
 use log::log;
 use nix::{
     errno::Errno,
@@ -93,13 +99,14 @@ fn main() -> ExitCode {
     }
 }
 
-/// Les applis intégrées, dans l'ordre de l'accueil.
+/// Les applis intégrées.
 fn apps() -> Vec<Box<dyn App>> {
     vec![
         Box::new(Drawing::default()),
         Box::new(Terminal::shell()),
         Box::new(Settings::default()),
         Box::new(Terminal::journal()),
+        Box::new(Launcher::default()),
     ]
 }
 

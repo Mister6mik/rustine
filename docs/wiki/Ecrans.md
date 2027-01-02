@@ -6,19 +6,29 @@ Ce ne sont pas des photos : les images sont dessinées sur un ordinateur par le 
 
 | Écran verrouillé | Accueil | Volet | Applis ouvertes |
 | :---: | :---: | :---: | :---: |
-| <img src="images/verrou.png" width="200" alt="Une grande heure, et une pastille à glisser vers le haut"> | <img src="images/accueil.png" width="200" alt="L'heure et les tuiles des applis intégrées"> | <img src="images/volet.png" width="200" alt="Wi-Fi, luminosité, volume et alertes"> | <img src="images/selecteur.png" width="200" alt="Une vignette par appli ouverte"> |
+| <img src="images/verrou.png" width="200" alt="Une grande heure, et une pastille à glisser vers le haut"> | <img src="images/accueil.png" width="200" alt="L'heure, neuf applis choisies et la barre de recherche"> | <img src="images/volet.png" width="200" alt="Wi-Fi, luminosité, volume et alertes"> | <img src="images/selecteur.png" width="200" alt="Une vignette par appli ouverte"> |
 
 | Premier démarrage | Une alerte | Fermer une appli | Une appli plante |
 | :---: | :---: | :---: | :---: |
 | <img src="images/bienvenue.png" width="200" alt="Bienvenue sur Rustine, avec deux réglages"> | <img src="images/bandeau.png" width="200" alt="Batterie faible, avec un bouton pour baisser la luminosité"> | <img src="images/fermer.png" width="200" alt="Une question, car le minuteur sera arrêté"> | <img src="images/plantage.png" width="200" alt="L'appli s'est arrêtée, on peut la relancer"> |
 
+| Toutes les applis | Chercher | Garder le doigt sur une appli | Ranger l'accueil |
+| :---: | :---: | :---: | :---: |
+| <img src="images/applis.png" width="200" alt="Les applis par famille, chacune avec sa couleur"> | <img src="images/chercher.png" width="200" alt="Les applis et les réglages qui contiennent les lettres tapées"> | <img src="images/feuille.png" width="200" alt="Fermer l'appli, ranger l'accueil ou retirer l'appli"> | <img src="images/ranger.png" width="200" alt="Une appli glissée vers une autre place, et une zone pour retirer"> |
+
+L'accueil a douze places, et une appli garde la sienne. La barre du bas, ou un doigt qui glisse vers le haut, mène à toutes les autres. La recherche trouve aussi les réglages, sans s'occuper des accents.
+
 L'écran suit le doigt pendant les gestes. Chaque geste garde un bouton équivalent.
 
 ## Les réglages
 
-| Réglages | Affichage, en Jour | Son et vibration | Code de verrouillage |
+| Réglages | Écran, en Jour | Son et vibration | Code de verrouillage |
 | :---: | :---: | :---: | :---: |
-| <img src="images/reglages.png" width="200" alt="Batterie, stockage et liste des réglages"> | <img src="images/affichage-jour.png" width="200" alt="Couleurs, taille du texte et luminosité"> | <img src="images/son.png" width="200" alt="Volume et vibration"> | <img src="images/code-faux.png" width="200" alt="Clavier à chiffres, après un mauvais code"> |
+| <img src="images/reglages.png" width="200" alt="Quatre groupes, et chaque tuile dit son état"> | <img src="images/affichage-jour.png" width="200" alt="Luminosité, couleurs et taille du texte, en images"> | <img src="images/son.png" width="200" alt="Volume et vibration"> | <img src="images/code-faux.png" width="200" alt="Clavier à chiffres, après un mauvais code"> |
+
+Les réglages répondent à quatre questions : se connecter, voir et entendre, protéger, et ce téléphone. L'accès des applis au micro, à internet et aux fichiers tient sur une seule page :
+
+<img src="images/acces.png" width="200" alt="Les applis qui ont demandé un accès, avec un interrupteur">
 
 | Wi-Fi | Connexion | Mot de passe refusé | Arrêter |
 | :---: | :---: | :---: | :---: |

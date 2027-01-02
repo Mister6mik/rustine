@@ -6,7 +6,7 @@ use appli::{
     theme::{self, MARGIN},
     widgets::{Kind, Phase, TOUCH, Touch},
 };
-use commun::wifi::{self, Order};
+use commun::wifi;
 use son::LOUDEST;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     app::BAR,
     page::{Button, End, Gauge, Hit, Item, Page, Row},
     phone::Phone,
-    settings::{release, slide, wifi_state},
+    settings::{release, slide, toggle_wifi, wifi_state},
 };
 
 /// Sous la page : la poignée et le bord.
@@ -69,10 +69,7 @@ impl Shade {
             Hit::Slid(gauge, level) => slide(phone, gauge, level),
             Hit::Released(gauge) => release(phone, gauge),
             Hit::Chosen(Action::Wifi) => {
-                let off = phone.wifi.as_ref().map(|state| state.phase) == Some(wifi::Phase::Off);
-                let order = if off { Order::TurnOn } else { Order::TurnOff };
-                // Un service absent se voit déjà à son état.
-                let _ = order.send();
+                toggle_wifi(phone);
             }
             Hit::Chosen(Action::ClearAlerts) => {
                 alerts.clear_all();

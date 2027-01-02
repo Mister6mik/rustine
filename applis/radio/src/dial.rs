@@ -269,7 +269,7 @@ impl Dial {
             ),
             Obstacle::Refused => (
                 "Internet est refusé à la radio",
-                "Tu peux l'autoriser dans les Réglages, à la ligne Accès à internet.",
+                "Tu peux l'autoriser dans les Réglages, à la tuile Accès.",
                 None,
             ),
             Obstacle::Empty => (

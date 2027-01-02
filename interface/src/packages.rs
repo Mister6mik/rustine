@@ -52,6 +52,8 @@ pub struct Package {
     pub files: Sharing,
     /// Vrai si elle peut demander le micro.
     pub microphone: bool,
+    /// La famille que son auteur lui donne, comme il l'écrit.
+    pub family: String,
     pub icon: Icon,
     pub program: PathBuf,
     /// Date du programme : elle change quand l'appli est remplacée.
@@ -77,10 +79,23 @@ impl Package {
             internet: true,
             files: Sharing::Read,
             microphone: true,
+            family: String::new(),
             icon: appli::icons::WEATHER,
             program: Path::new(SYSTEM).join(id).join("appli"),
             modified: None,
         }
+    }
+
+    /// Une appli du dépôt, avec sa vraie icône et sa vraie famille.
+    pub fn from_sources(id: &str) -> Option<Self> {
+        let folder = Path::new("../applis").join(id);
+        let text = |name| fs::read_to_string(folder.join(name)).ok();
+        let manifest = Manifest::parse(&text(MANIFEST)?).ok()?;
+        Some(Self {
+            family: manifest.family,
+            icon: Icon::from_svg(&text(ICON)?)?,
+            ..Self::invented(id, &manifest.name)
+        })
     }
 
     /// Un paquet inventé, installé depuis cette origine.
@@ -158,6 +173,7 @@ fn open(folder: &Path) -> io::Result<Package> {
         internet: manifest.internet,
         files: manifest.files,
         microphone: manifest.microphone,
+        family: manifest.family,
         icon,
         program,
         modified: info.modified().ok(),

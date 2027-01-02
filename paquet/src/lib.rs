@@ -64,6 +64,8 @@ pub struct Manifest {
     pub files: Sharing,
     /// Vrai si l'appli demandera à écouter le micro. Sinon, elle ne pourra pas le demander.
     pub microphone: bool,
+    /// Où la ranger parmi les autres, comme l'auteur l'écrit. Peut être vide.
+    pub family: String,
 }
 
 /// Ce qu'une appli fait des fichiers reçus par le téléphone.
@@ -88,6 +90,7 @@ impl Manifest {
     pub fn parse(text: &str) -> io::Result<Self> {
         let (mut id, mut name, mut version) = (None, None, None);
         let (mut internet, mut files, mut microphone) = (false, Sharing::Nothing, false);
+        let mut family = String::new();
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -106,6 +109,7 @@ impl Manifest {
                 "version" => version = Some(value),
                 "internet" => internet = value == "oui",
                 "micro" => microphone = value == "oui",
+                "famille" => family = value,
                 "fichiers" => {
                     files = match value.as_str() {
                         "lire" => Sharing::Read,
@@ -131,6 +135,7 @@ impl Manifest {
             internet,
             files,
             microphone,
+            family,
         })
     }
 }

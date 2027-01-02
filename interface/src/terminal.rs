@@ -142,6 +142,11 @@ impl App for Terminal {
         self.name
     }
 
+    /// Le journal s'ouvre depuis la version de Rustine.
+    fn is_listed(&self) -> bool {
+        self.name != "Journal"
+    }
+
     fn icon(&self) -> Icon {
         self.icon.clone()
     }

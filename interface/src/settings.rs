@@ -1,8 +1,9 @@
-//! Réglages : ce qui se lit, batterie et place libre, puis ce qui se règle.
+//! Réglages, rangés selon quatre questions : se connecter, voir et entendre, protéger, et ce
+//! téléphone. Chaque tuile dit son état.
 
 use std::{path::Path, time::Instant};
 
-use commun::wifi::{self, Name};
+use commun::wifi::{self, Name, Order};
 use nix::sys::statvfs::statvfs;
 use son::{LOUDEST, Sound};
 
@@ -10,8 +11,9 @@ use crate::{
     access::{Right, is_enforced},
     app::{App, Place, TOP},
     code_panel::CodePanel,
+    family::{BLUE, PINK, WHITE, YELLOW},
     packages::data_is_mounted,
-    page::{Button, End, Gauge, Hit, Item, Lead, Page, Row},
+    page::{Button, Choice, End, Gauge, Hit, Item, Lead, Page, Row, Sample, Tile},
     phone::{Errand, Phone, Stop, battery_state},
     preferences::{Colors, Preferences, Sleep},
     shade::{brightness_percent, volume_percent},
@@ -31,10 +33,13 @@ use appli::{
 enum Action {
     OpenVersion,
     OpenWifi,
+    /// Allumer ou couper le Wi-Fi sur place.
+    ToggleWifi,
     OpenDisplay,
     OpenSleep,
     OpenCode,
-    OpenAccess(Right),
+    OpenAccess,
+    OpenBattery,
     /// Donner ou retirer ce droit à l'appli de ce rang.
     Access(Right, usize),
     Sleep(Sleep),
@@ -56,8 +61,9 @@ enum Inner {
     Display,
     Sleep,
     Code(Box<CodePanel>),
-    Access(Right),
+    Access,
     Sound,
+    Battery,
 }
 
 /// L'écran des réglages.
@@ -90,13 +96,15 @@ impl Settings {
                 phone.updates.forget_problem();
                 self.show(Inner::Version(Box::default()));
             }
+            Action::ToggleWifi => toggle_wifi(phone),
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
             Action::OpenSleep => self.show(Inner::Sleep),
             Action::OpenCode => self.show(Inner::Code(Box::default())),
             Action::OpenSound => self.show(Inner::Sound),
             Action::Listen => phone.play(Sound::Ring),
-            Action::OpenAccess(right) => self.show(Inner::Access(right)),
+            Action::OpenAccess => self.show(Inner::Access),
+            Action::OpenBattery => self.show(Inner::Battery),
             Action::Access(right, index) => {
                 if let Some(grant) = phone.grants(right).all().get(index).cloned() {
                     phone.grant(right, &grant.id, &grant.name, !grant.allowed);
@@ -137,27 +145,20 @@ impl App for Settings {
     }
 
     fn header(&self) -> Header {
-        match &self.inner {
-            Inner::Nothing => Header::new(self.name()),
-            Inner::Version(page) => page.header(),
-            Inner::Wifi(panel) => panel.header(),
-            Inner::Code(_) => CodePanel::header(),
-            Inner::Display => Header {
-                back: true,
-                ..Header::new("Affichage")
-            },
-            Inner::Access(right) => Header {
-                back: true,
-                ..Header::new(access_title(*right))
-            },
-            Inner::Sound => Header {
-                back: true,
-                ..Header::new("Son et vibration")
-            },
-            Inner::Sleep => Header {
-                back: true,
-                ..Header::new("Mise en veille")
-            },
+        let title = match &self.inner {
+            Inner::Nothing => return Header::new(self.name()),
+            Inner::Version(page) => return page.header(),
+            Inner::Wifi(panel) => return panel.header(),
+            Inner::Code(_) => return CodePanel::header(),
+            Inner::Display => "Écran",
+            Inner::Access => "Accès des applis",
+            Inner::Sound => "Son et vibration",
+            Inner::Sleep => "Mise en veille",
+            Inner::Battery => "Batterie",
+        };
+        Header {
+            back: true,
+            ..Header::new(title)
         }
     }
 
@@ -173,9 +174,11 @@ impl App for Settings {
                 stays
             }
             Inner::Code(panel) => panel.back(),
-            Inner::Version(_) | Inner::Display | Inner::Sleep | Inner::Access(_) | Inner::Sound => {
-                false
+            Inner::Sleep if !self.direct => {
+                self.show(Inner::Display);
+                return true;
             }
+            _ => false,
         };
         if !stays && self.direct {
             return false;
@@ -192,6 +195,12 @@ impl App for Settings {
             Place::Wifi => Inner::Wifi(Box::default()),
             Place::Display => Inner::Display,
             Place::Version => Inner::Version(Box::default()),
+            Place::Sound => Inner::Sound,
+            Place::Sleep => Inner::Sleep,
+            Place::Code => Inner::Code(Box::default()),
+            Place::Access => Inner::Access,
+            Place::Battery => Inner::Battery,
+            Place::Arrange => return,
         });
     }
 
@@ -249,6 +258,7 @@ impl App for Settings {
                         self.direct = false;
                         self.show(Inner::Nothing);
                     }
+                    Some(Exit::Journal) => phone.errand = Some(Errand::Journal),
                     Some(Exit::Wifi) => {
                         self.show(Inner::Wifi(Box::default()));
                         self.for_version = true;
@@ -294,12 +304,21 @@ impl App for Settings {
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Display => display_items(phone),
             Inner::Sleep => sleep_items(phone),
-            Inner::Access(right) => access_items(phone, *right),
+            Inner::Access => access_items(phone),
+            Inner::Battery => battery_items(phone, self.storage),
             Inner::Sound => sound_items(phone),
         };
         self.page.set(items);
         self.page.draw(canvas, (TOP, self.height), full);
     }
+}
+
+/// Allume ou coupe le Wi-Fi.
+pub fn toggle_wifi(phone: &Phone) {
+    let off = phone.wifi.as_ref().map(|state| state.phase) == Some(wifi::Phase::Off);
+    let order = if off { Order::TurnOn } else { Order::TurnOff };
+    // Un service absent se voit déjà à son état.
+    let _ = order.send();
 }
 
 /// Le doigt fait glisser un curseur.
@@ -373,76 +392,81 @@ fn sleep_items(phone: &Phone) -> Vec<Item<Action>> {
     ]
 }
 
-fn access_title(right: Right) -> &'static str {
-    match right {
-        Right::Internet => "Accès à internet",
-        Right::Files => "Accès aux fichiers",
-        Right::Microphone => "Accès au micro",
-    }
-}
+/// Ce que chaque droit permet, le plus sensible en premier.
+const RIGHTS: [(Right, &str); 3] = [
+    (Right::Microphone, "Écouter avec le micro"),
+    (Right::Internet, "Aller sur internet"),
+    (Right::Files, "Lire les fichiers reçus"),
+];
 
-fn access_items(phone: &Phone, right: Right) -> Vec<Item<Action>> {
-    let soft = theme::TEXT_SOFT;
-    let grants = phone.grants(right).all();
+/// Qui a le droit de faire quoi. Une partie que personne n'a demandée n'apparaît pas.
+fn access_items(phone: &Phone) -> Vec<Item<Action>> {
     let mut items = Vec::new();
-    if grants.is_empty() {
-        items.push(Item::Text(
-            "Aucune appli ne l'a demandé.".to_owned(),
-            theme::TEXT,
-        ));
-    } else {
+    for (right, title) in RIGHTS {
+        let grants = phone.grants(right).all();
+        if grants.is_empty() {
+            continue;
+        }
         let rows = grants.iter().enumerate().map(|(index, grant)| {
-            let state = if grant.allowed {
-                "Autorisé"
-            } else {
-                "Refusé"
-            };
-            Row::new(&grant.name, state, Action::Access(right, index))
-                .end(End::Switch(grant.allowed))
+            let row = Row::new(&grant.name, "", Action::Access(right, index));
+            let row = row.end(End::Switch(grant.allowed));
+            // Une appli retirée a pu laisser sa réponse.
+            match phone.desk.find(&grant.id) {
+                Some(entry) => row.tile(entry.icon.clone(), entry.family.paper(), 40.0),
+                None => row,
+            }
         });
+        items.push(Item::Heading(title.to_owned()));
         items.push(Item::Rows(rows.collect()));
     }
-    let explanation = if right == Right::Microphone {
-        "Une appli demande la première fois. Sans ton accord, elle n'entend rien. Un micro orange \
-         reste en haut de l'écran tant que l'une d'elles écoute."
-    } else if right == Right::Files {
-        "Ce sont les fichiers reçus avec Dépôt. Une appli demande la première fois. Sans ton \
-         accord, elle ne voit pas leurs noms."
+    let explanation = if items.is_empty() {
+        "Aucune appli n'a demandé le micro, internet ou tes fichiers."
     } else if is_enforced() {
-        "Une appli demande la première fois qu'elle en a besoin. Sans ton accord, elle ne peut \
-         pas se connecter. Changer d'avis la relance si elle est ouverte."
+        "Une appli demande la première fois. Sans ton accord, elle n'entend, ne lit et n'envoie \
+         rien."
     } else {
         "Le noyau de ce téléphone ne sait pas bloquer internet pour une seule appli. Une appli \
          qui n'attend pas ton accord pourrait se connecter."
     };
-    items.push(Item::Text(explanation.to_owned(), soft));
+    items.push(Item::Text(explanation.to_owned(), theme::TEXT_SOFT));
     items
 }
 
-/// Qui a ce droit, en une phrase.
-fn access_state(phone: &Phone, right: Right) -> String {
-    let mut allowed = phone
-        .grants(right)
-        .all()
+/// Combien d'applis ont au moins un droit.
+fn access_state(phone: &Phone) -> String {
+    let all = RIGHTS
         .iter()
-        .filter(|grant| grant.allowed);
-    match (allowed.next(), allowed.count()) {
-        (None, _) => "Aucune appli".to_owned(),
-        (Some(only), 0) => only.name.clone(),
-        (Some(_), others) => format!("{} applis", others + 1),
+        .flat_map(|(right, _)| phone.grants(*right).all());
+    let mut allowed: Vec<_> = all.filter(|g| g.allowed).map(|g| g.id.as_str()).collect();
+    allowed.sort_unstable();
+    allowed.dedup();
+    match allowed.len() {
+        0 => "Aucune appli".to_owned(),
+        1 => "1 appli autorisée".to_owned(),
+        count => format!("{count} applis autorisées"),
     }
 }
 
 fn sound_state(phone: &Phone) -> String {
-    let preferences = phone.preferences();
-    match (preferences.volume, preferences.vibration) {
-        (0, true) => "Silencieux, avec vibration".to_owned(),
-        (0, false) => "Silencieux, sans vibration".to_owned(),
-        _ => format!("Volume {} %", volume_percent(phone)),
+    if phone.preferences().volume == 0 {
+        "Silencieux".to_owned()
+    } else {
+        format!("Volume {} %", volume_percent(phone))
     }
 }
 
-fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
+fn display_state(preferences: Preferences) -> String {
+    let colors = match preferences.colors {
+        Colors::Automatic => "Auto",
+        Colors::Night => "Nuit",
+        Colors::Day => "Jour",
+    };
+    let size = size_name(preferences.size).to_lowercase();
+    format!("{colors}, texte {size}")
+}
+
+/// Les deux niveaux : la charge et la place.
+fn battery_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
     let soft = theme::TEXT_SOFT;
     let battery = phone.status.battery.as_ref().map_or_else(
         || Item::Level("Batterie", "absente".to_owned(), soft, 0),
@@ -461,110 +485,160 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             Item::Level("Stockage", state, soft, percent(used, total))
         },
     );
+    vec![battery, storage]
+}
+
+fn battery_summary(phone: &Phone, storage: Option<(u64, u64)>) -> String {
+    let charge = phone.status.battery.as_ref();
+    let charge = charge.map_or_else(|| "Absente".to_owned(), commun::Reading::label);
+    match storage {
+        Some((used, total)) => {
+            let free = total.saturating_sub(used) / 1_000_000;
+            let free = if free < 1000 {
+                format!("{free} Mo")
+            } else {
+                format!("{} Go", free / 1000)
+            };
+            format!("{charge}, {free} libres")
+        }
+        None => charge,
+    }
+}
+
+/// Quatre questions : se connecter, voir et entendre, protéger, ce téléphone. Un réglage nouveau
+/// va dans l'une d'elles.
+fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
     let preferences = phone.preferences();
     let code = if phone.code().is_some() {
         "Activé"
     } else {
         "Désactivé"
     };
-    let colors = match preferences.colors {
-        Colors::Automatic => "Automatique",
-        Colors::Night => "Nuit",
-        Colors::Day => "Jour",
-    };
-    let display = format!(
-        "{colors}, texte {}",
-        size_name(preferences.size).to_lowercase()
-    );
     let (version, waiting) = version_page::summary(&phone.updates);
     let name = (phone.updates.running()).map_or_else(
         || "Rustine".to_owned(),
         |number| format!("Rustine {number}"),
     );
+    let sound = if preferences.volume > 0 {
+        icons::SOUND
+    } else {
+        icons::MUTE
+    };
+    let tile = |icon, paper, name: &str, detail: String, action| Tile {
+        icon,
+        paper,
+        name: name.to_owned(),
+        detail,
+        dot: false,
+        action,
+    };
+    let display = display_state(preferences);
+    let (access, charge) = (access_state(phone), battery_summary(phone, storage));
+    let groups = [
+        (
+            "Voir et entendre",
+            [
+                tile(icons::SUN, YELLOW, "Écran", display, Action::OpenDisplay),
+                tile(sound, YELLOW, "Son", sound_state(phone), Action::OpenSound),
+            ],
+        ),
+        (
+            "Protéger",
+            [
+                tile(icons::LOCK, PINK, "Code", code.to_owned(), Action::OpenCode),
+                tile(icons::PERSON, PINK, "Accès", access, Action::OpenAccess),
+            ],
+        ),
+        (
+            "Ce téléphone",
+            [
+                Tile {
+                    dot: waiting,
+                    ..tile(icons::RUSTINE, WHITE, &name, version, Action::OpenVersion)
+                },
+                tile(
+                    icons::BATTERY,
+                    WHITE,
+                    "Batterie",
+                    charge,
+                    Action::OpenBattery,
+                ),
+            ],
+        ),
+    ];
+    let wifi = phone.wifi.as_ref();
+    let on = wifi.is_some_and(|state| state.phase != wifi::Phase::Off);
+    let wifi = Row {
+        switch: wifi.map(|_| Action::ToggleWifi),
+        ..Row::new("Wi-Fi", wifi_state(wifi), Action::OpenWifi)
+            .tile(icons::WIFI, BLUE, 36.0)
+            .end(End::Switch(on))
+    };
+    let mut items = vec![
+        Item::Heading("Se connecter".to_owned()),
+        Item::Rows(vec![wifi]),
+    ];
+    // Un texte très grand ne tient pas dans des tuiles : elles deviennent des lignes.
+    let wide = preferences.size == Size::Largest;
+    for (title, tiles) in groups {
+        items.push(Item::Heading(title.to_owned()));
+        items.push(if wide {
+            let row = |tile: Tile<Action>| {
+                Row::new(tile.name, tile.detail, tile.action)
+                    .tile(tile.icon, tile.paper, 48.0)
+                    .dot(tile.dot)
+                    .end(End::Open)
+            };
+            Item::Rows(tiles.into_iter().map(row).collect())
+        } else {
+            Item::Tiles(tiles.into())
+        });
+    }
     let button = |label, icon, stop| Button {
         label,
         icon: Some(icon),
         kind: Kind::Secondary,
         action: Action::Stop(stop),
     };
-    let access = |right, icon| {
-        let action = Action::OpenAccess(right);
-        Row::new(access_title(right), access_state(phone, right), action)
-            .icon(icon)
-            .end(End::Open)
-    };
-    // Une ligne de plus seulement si une appli s'en sert.
-    let asked = |(right, _): &(Right, _)| !phone.grants(*right).all().is_empty();
-    let others = [
-        (Right::Files, icons::INBOX),
-        (Right::Microphone, icons::MICROPHONE),
-    ];
-    let others = others.into_iter().filter(asked);
-    let others = others.map(|(right, icon)| access(right, icon));
-    let rows = [
-        Row::new(name, version, Action::OpenVersion)
-            .icon(icons::RUSTINE)
-            .dot(waiting)
-            .end(End::Open),
-        Row::new("Wi-Fi", wifi_state(phone.wifi.as_ref()), Action::OpenWifi)
-            .icon(icons::WIFI)
-            .end(End::Open),
-        Row::new("Affichage", display, Action::OpenDisplay)
-            .icon(icons::SUN)
-            .end(End::Open),
-        Row::new(
-            "Mise en veille",
-            preferences.sleep.name(),
-            Action::OpenSleep,
-        )
-        .icon(icons::MOON)
-        .end(End::Open),
-        Row::new("Code de verrouillage", code, Action::OpenCode)
-            .icon(icons::LOCK)
-            .end(End::Open),
-        access(Right::Internet, icons::GLOBE),
-        Row::new("Son et vibration", sound_state(phone), Action::OpenSound)
-            .icon(if preferences.volume > 0 {
-                icons::SOUND
-            } else {
-                icons::MUTE
-            })
-            .end(End::Open),
-    ];
-    vec![
-        battery,
-        storage,
-        Item::Rows(rows.into_iter().chain(others).collect()),
-        Item::Buttons(vec![
-            button("Redémarrer", icons::REBOOT, Stop::Reboot),
-            button("Éteindre", icons::POWER_OFF, Stop::PowerOff),
-        ]),
-    ]
+    items.push(Item::Buttons(vec![
+        button("Redémarrer", icons::REBOOT, Stop::Reboot),
+        button("Éteindre", icons::POWER_OFF, Stop::PowerOff),
+    ]));
+    items
 }
 
+/// Les choix se montrent, et agissent tout de suite.
 fn display_items(phone: &Phone) -> Vec<Item<Action>> {
     let preferences = phone.preferences();
     let colors = [
-        (Colors::Automatic, "Automatique", "Jour de 7 h à 20 h"),
-        (Colors::Night, "Nuit", ""),
-        (Colors::Day, "Jour", "Plus lisible au soleil"),
+        (Colors::Automatic, "Auto", Sample::Both),
+        (Colors::Night, "Nuit", Sample::Night),
+        (Colors::Day, "Jour", Sample::Day),
     ];
-    let colors = colors.map(|(colors, name, detail)| Row {
-        lead: Lead::Choice(colors == preferences.colors),
-        ..Row::new(name, detail, Action::Colors(colors))
+    let colors = colors.map(|(colors, name, sample)| Choice {
+        sample,
+        name,
+        chosen: colors == preferences.colors,
+        action: Action::Colors(colors),
     });
-    let sizes = Size::ALL.map(|size| Row {
-        lead: Lead::Choice(size == preferences.size),
-        exactly: Some(size.factor()),
-        ..Row::new(size_name(size), "", Action::Size(size))
+    let sizes = Size::ALL.map(|size| Choice {
+        sample: Sample::Letters(size.factor()),
+        name: size_name(size),
+        chosen: size == preferences.size,
+        action: Action::Size(size),
     });
-    let level = brightness_percent(phone);
+    let sleep = match preferences.sleep {
+        Sleep::Never => "Jamais".to_owned(),
+        sleep => format!("Après {}", sleep.name()),
+    };
+    let sleep = Row::new("Mise en veille", sleep, Action::OpenSleep);
     vec![
+        Item::Slider(Gauge::Brightness, brightness_percent(phone)),
         Item::Heading("Couleurs".to_owned()),
-        Item::Rows(colors.into()),
+        Item::Choices(colors.into()),
         Item::Heading("Taille du texte".to_owned()),
-        Item::Rows(sizes.into()),
-        Item::Slider(Gauge::Brightness, level),
+        Item::Choices(sizes.into()),
+        Item::Rows(vec![sleep.icon(icons::MOON).end(End::Open)]),
     ]
 }
 

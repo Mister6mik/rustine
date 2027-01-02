@@ -16,7 +16,9 @@ use nix::{
 use crate::{
     access::{Grants, Right},
     alarms::{self, Alarms},
+    app::Place,
     code::{self, Code, Tries},
+    desk::{self, Desk},
     files,
     log::log,
     packages::data_is_mounted,
@@ -26,6 +28,7 @@ use crate::{
 };
 use appli::protocol::RECEIVED;
 use appli::{
+    canvas::Rect,
     clock::Clock,
     theme::{Color, GLUE, Look, VALVE},
 };
@@ -57,7 +60,7 @@ pub enum Stop {
 }
 
 /// Ce qu'un écran demande à l'interface, et qui arrête le téléphone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Errand {
     /// À confirmer par l'utilisateur.
     Stop(Stop),
@@ -65,6 +68,12 @@ pub enum Errand {
     Install,
     /// Revenir à cette version, à confirmer.
     GoBack(u32),
+    /// Ouvrir l'appli de ce numéro, qui grandit depuis cette place.
+    Open(usize, Option<Rect>),
+    /// Ouvrir cet écran des réglages.
+    Settings(Place),
+    /// Ouvrir le journal.
+    Journal,
 }
 
 /// Ce qu'on entend en continu.
@@ -81,6 +90,8 @@ pub struct Phone {
     pub status: Status,
     pub errand: Option<Errand>,
     pub updates: Updates,
+    /// Les applis, et ce qui est sur l'accueil.
+    pub desk: Desk,
     /// Les réveils, confiés par leur appli.
     pub alarms: Alarms,
     backlights: Vec<PathBuf>,
@@ -136,6 +147,7 @@ impl Phone {
             self.code = Code::read(Path::new(code::FILE));
             self.updates.open(Path::new(versions::FOLDER));
             self.alarms.open(Path::new(alarms::FILE));
+            self.desk.open(Path::new(desk::FILE));
             let answers = |right: Right| Grants::read(Path::new(right.file())).unwrap_or_default();
             self.grants = answers(Right::Internet);
             self.readers = answers(Right::Files);
@@ -220,6 +232,11 @@ impl Phone {
         {
             log(&format!("autorisations : {e}"));
         }
+    }
+
+    /// Vrai quand `/data` est ouverte.
+    pub fn is_open(&self) -> bool {
+        self.loaded
     }
 
     pub fn code(&self) -> Option<&Code> {

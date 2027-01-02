@@ -171,6 +171,12 @@ pub const STORM: Icon = icon(
 );
 /// Brouillard.
 pub const FOG: Icon = icon("M4 7h16M4 12h10M8 17h12", 18.5, 12.0, 2.0);
+/// Toutes les applis : neuf points.
+pub const GRID: Icon = sign(
+    "M5.6 5h.8M11.6 5h.8M17.6 5h.8M5.6 12h.8M11.6 12h.8M17.6 12h.8M5.6 19h.8M11.6 19h.8M17.6 19h.8",
+);
+/// Quelqu'un : ce que les applis ont le droit de faire.
+pub const PERSON: Icon = icon("M5 20a7 7 0 0 1 14 0", 12.0, 7.0, 3.5);
 /// Code de verrouillage. Absente du design system, dessinée selon ses règles.
 pub const LOCK: Icon = icon(
     "M6 10h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 0 1 8 0v3",

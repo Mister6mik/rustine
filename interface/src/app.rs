@@ -42,6 +42,8 @@ pub enum Request {
     Ring,
     /// Passer au premier plan et rallumer l'écran.
     Forward,
+    /// Montrer ce qu'on peut faire de l'appli de ce numéro.
+    Sheet(usize),
     /// Revenir à l'accueil, si l'appli est affichée.
     Home,
     /// Obtenir ce droit, pour cette raison.
@@ -80,6 +82,13 @@ pub enum Place {
     Display,
     /// La version de Rustine.
     Version,
+    Sound,
+    Sleep,
+    Code,
+    Access,
+    Battery,
+    /// Ranger l'accueil.
+    Arrange,
 }
 
 /// Une appli de l'écran d'accueil.
@@ -90,6 +99,11 @@ pub trait App {
     /// Son paquet, si elle n'est pas intégrée à l'interface.
     fn package(&self) -> Option<&Package> {
         None
+    }
+
+    /// Vrai si l'utilisateur la trouve sur l'accueil et dans la liste des applis.
+    fn is_listed(&self) -> bool {
+        true
     }
 
     fn header(&self) -> Header {
