@@ -1,4 +1,4 @@
-**Rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, prévus pour après les dix applis des [maquettes](Maquettes.md). La puce mobile n'a jamais été essayée sous Rustine, et rien ne dit encore que les appels marcheront. Les noms sont inventés et les numéros sont réservés à la fiction.
+**Aucun SMS, aucun appel et aucun internet mobile pour l'instant.** La version 27 contient la première étape : réveiller la puce et lui demander si elle voit une carte SIM, depuis les Réglages. Elle n'est essayée que dans un simulateur, où il n'y a pas de puce. Le reste de cette page est en dessins, et rien ne dit encore que les appels marcheront. Les noms sont inventés et les numéros sont réservés à la fiction.
 
 ## Messages
 
@@ -28,7 +28,7 @@ La pastille est vide quand ça sonne, et se remplit quand la ligne est prise. À
 
 ## Dans quel ordre
 
-1. Réveiller la puce mobile et reconnaître la carte SIM.
+1. Réveiller la puce mobile et reconnaître la carte SIM. Le code est écrit, l'essai sur le Wiko reste à faire.
 2. Envoyer et recevoir des SMS.
 3. Aller sur internet par le réseau mobile.
 4. Passer des appels, l'étape la plus incertaine.

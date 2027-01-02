@@ -28,6 +28,7 @@ mod keypad;
 mod launcher;
 mod lock;
 mod log;
+mod mobile;
 mod motion;
 mod packages;
 mod page;

@@ -1,0 +1,15 @@
+[package]
+name = "modem"
+description = "Réveille la puce mobile du Wiko Y62 et lui parle, pour Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+commun = { path = "../commun" }
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "poll", "process", "signal", "user"] }
+puces = { path = "../puces" }

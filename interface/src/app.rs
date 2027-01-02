@@ -79,6 +79,8 @@ pub enum Order {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Wifi,
+    /// Le réseau mobile.
+    Mobile,
     Display,
     /// La version de Rustine.
     Version,

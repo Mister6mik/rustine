@@ -1,8 +1,7 @@
-version 26
-taille 6577989
-sha256 4a0a7b8cc84229717586319e05942d2a26146a80cd491a340c451604948b9cbb
-nouveau Un nouvel accueil : douze places pour tes applis, toujours au même endroit.
-nouveau Cherche une appli ou un réglage par ses premières lettres, depuis la barre du bas.
-nouveau Toutes les applis sont rangées par famille : glisse vers le haut pour les voir.
-nouveau Garde le doigt sur une appli pour la fermer, la ranger ou la retirer de l'accueil.
-nouveau Les Réglages tiennent en quatre groupes, et chaque tuile dit où tu en es.
+version 27
+taille 6881226
+sha256 9054a4f172b7e7837419e5c73f18765115cf9ef8c04d562b084d27035e8437ef
+nouveau Premier essai du réseau mobile : Rustine tente de réveiller la puce du téléphone.
+nouveau Réglages, « Réseau mobile » : la puce dit sa version et si elle voit une carte SIM.
+nouveau L'antenne reste éteinte : pas encore de SMS, d'appels ni d'internet mobile.
+nouveau Si le réveil rate, « Copier le compte rendu » le range dans Dépôt, sans numéro d'identité.

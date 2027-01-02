@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use commun::{Reading, backlights, battery, wifi};
+use commun::{Reading, backlights, battery, modem, wifi};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -103,6 +103,8 @@ pub struct Phone {
     dimmed: bool,
     /// État du Wi-Fi. `None` si son service ne tourne pas.
     pub wifi: Option<wifi::State>,
+    /// État de la puce mobile. `None` si son service ne tourne pas.
+    pub modem: Option<modem::State>,
     preferences: Preferences,
     /// Le fichier des réglages est lu, ou n'a plus à l'être.
     loaded: bool,
@@ -163,6 +165,7 @@ impl Phone {
             }
         }
         self.wifi = wifi::State::read();
+        self.modem = modem::State::read();
         let status = Status {
             clock: Clock::now(),
             // La tension bouge sans arrêt et la barre ne la montre pas.

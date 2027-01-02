@@ -318,7 +318,7 @@ def without_devtmpfs():
     pause(1)
     tap(m, 320, 640)  # la croix du conseil
     pause(0.5)
-    tap(m, 95, 624)  # « Rustine 21 »
+    tap(m, 95, 688)  # « Rustine 21 »
     pause(1)
     tap(m, 180, 400)  # « Installer par câble »
     pause(1)
@@ -530,7 +530,7 @@ def apps():
         m.expect(b"interface: accueil")
         open_app(m, "Réglages")
         pause(1)
-        tap(m, 265, 460)  # « Accès »
+        tap(m, 265, 524)  # « Accès »
         pause(1)
         tap(m, 180, 156)  # l'interrupteur de Météo
         m.expect(b"interface: internet pour meteo : oui")
@@ -600,7 +600,7 @@ def apps():
         m.expect(b"interface: accueil")
         pause(1)
         open_app(m, "Réglages")
-        tap(m, 90, 300)  # « Écran »
+        tap(m, 90, 364)  # « Écran »
         pause(1)
         tap(m, 293, 258)  # « Jour »
         pause(1)
@@ -808,7 +808,7 @@ def update():
         def open_page(m):
             open_app(m, "Réglages")
             pause(1)
-            tap(m, 95, 624)  # « Rustine 21 »
+            tap(m, 95, 688)  # « Rustine 21 »
             pause(1)
 
         poster = unit(40, 200)
@@ -1847,6 +1847,50 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "dictaphone": dictaphone, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+def mobile():
+    print("--- réseau mobile", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk, settings = os.path.join(folder, "data.img"), os.path.join(folder, "reglages")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        with open(settings, "w") as file:
+            file.write(SETTINGS)
+        subprocess.run(["debugfs", "-w", "-R", f"write {settings} reglages", disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: entree event0")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        pause(6)
+        open_app(m, "Réglages")
+        pause(1)
+        tap(m, 120, 220)  # « Réseau mobile »
+        pause(1)
+        check("la puce ne se réveille pas toute seule", "endormie" in m.sh("cat /run/modem/etat") and not "modem.txt" in m.sh("ls /data"))
+        m.send(b"\n")
+        tap(m, 300, 128)  # l'interrupteur
+        # Ce noyau n'a pas le pilote de la puce.
+        m.expect(b"modem: echec : Le noyau ne montre pas de puce mobile.")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("sleep 2; cat /run/modem/etat; ls -ld /run/modem /data/modem; ls /data/modem; ps")
+        check("l'échec est expliqué, et rien ne reste en marche", "probleme\tLe noyau ne montre pas" in out
+              and out.count("drwx------") == 2 and "essai" not in out and "--reveil" not in out and "modem --service" in out, out)
+        tap(m, 180, 740)  # « Copier le compte rendu »
+        pause(1)
+        out = m.sh("ls -l /data/fichiers/recus; cat /data/fichiers/recus/reseau-mobile.txt")
+        check("le compte rendu est dans Dépôt", "-rw-rw-r--" in out and "Le noyau ne montre pas" in out, out)
+        # Un réveil réussi, écrit à la main.
+        m.sh("printf 'etape\\treveillee\\ncarte\\tabsente\\nversion\\tESSAI\\n' > /run/modem/etat")
+        pause(3)
+        check("la page suit la puce", shows(m, unit(312, 128), "ff6b2c"))
+        m.sh("touch /data/modem/essai")
+        m.send(b"killall -9 modem\n")
+        m.expect(b"modem: le dernier reveil a ete interrompu")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("sleep 1; cat /run/modem/etat; ls /data/modem")
+        check("un réveil interrompu se dit, et ne recommence pas seul", "endormie" in out and "probleme" in out and "essai" not in out, out)
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "dictaphone": dictaphone, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi, "mobile": mobile}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

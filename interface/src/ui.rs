@@ -2687,7 +2687,7 @@ mod tests {
         tap(&mut ui, 66.0, 624.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
-        tap(&mut ui, 265.0, 300.0);
+        tap(&mut ui, 265.0, 364.0);
         capture(&mut ui, "son");
         assert_eq!(ui.header.title, "Son et vibration");
         // Le curseur, tout à gauche, puis la vibration.
@@ -2697,7 +2697,7 @@ mod tests {
         assert!(!ui.phone.preferences().vibration);
         capture(&mut ui, "son-muet");
         tap(&mut ui, 24.0, 60.0);
-        tap(&mut ui, 90.0, 300.0);
+        tap(&mut ui, 90.0, 364.0);
         sizes(&mut ui, "ecran");
         assert_eq!(ui.header.title, "Écran");
         tap(&mut ui, 180.0, 580.0);
@@ -2802,9 +2802,9 @@ mod tests {
         tap(&mut ui, 24.0, 60.0);
         ui.show_screen(Some(3));
         sizes(&mut ui, "version-reglages");
-        assert_eq!(pixel(&ui, 156.0, 586.0), Some(theme::PATCH.rgb(false)));
+        assert_eq!(pixel(&ui, 156.0, 650.0), Some(theme::PATCH.rgb(false)));
         // Sa tuile ouvre l'écran de la version.
-        tap(&mut ui, 95.0, 624.0);
+        tap(&mut ui, 95.0, 688.0);
         assert_eq!(ui.header.title, "Rustine");
         sizes(&mut ui, "version-disponible");
         for (name, ready, wanted, problem) in [
@@ -3128,6 +3128,46 @@ mod tests {
         sizes(&mut ui, "volet");
         slide(&mut ui, at(180.0, 500.0), at(180.0, 380.0));
         assert!(ui.cover.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_mobile_page_tells_each_step() -> Result<(), &'static str> {
+        use commun::modem::{Card, Phase, State};
+
+        let mut ui = ui()?;
+        let states = [
+            ("absent", None),
+            ("eteint", Some(State::default())),
+            (
+                "reveil",
+                Some(State {
+                    phase: Phase::Starting,
+                    ..State::default()
+                }),
+            ),
+            (
+                "reveille",
+                Some(State {
+                    phase: Phase::On,
+                    card: Card::Absent,
+                    version: Some("MOLY.ESSAI.V1".to_owned()),
+                    problem: None,
+                }),
+            ),
+            (
+                "echec",
+                Some(State {
+                    problem: Some("La puce n'a pas démarré.".to_owned()),
+                    ..State::default()
+                }),
+            ),
+        ];
+        ui.open_settings(Some(Place::Mobile));
+        for (name, state) in states {
+            ui.phone.modem = state;
+            sizes(&mut ui, &format!("mobile-{name}"));
+        }
         Ok(())
     }
 
@@ -3549,7 +3589,7 @@ mod tests {
         settle(&mut ui);
         assert_eq!((ui.cover.is_none(), ui.current), (true, Some(3)));
         // Un écran intérieur : la page d'avant n'est connue qu'après.
-        tap(&mut ui, 90.0, 300.0);
+        tap(&mut ui, 90.0, 364.0);
         hold(&mut ui, at(4.0, 400.0), at(150.0, 400.0), "suit-interieur");
         ui.finger(0, None);
         capture(&mut ui, "suit-interieur-fin");
@@ -3638,7 +3678,7 @@ mod tests {
         let mut ui = ui()?;
         ui.show_screen(Some(3));
         // « Code », puis « Choisir un code ».
-        tap(&mut ui, 90.0, 460.0);
+        tap(&mut ui, 90.0, 524.0);
         sizes(&mut ui, "code-aucun");
         tap(&mut ui, 180.0, 740.0);
         sizes(&mut ui, "code-nouveau");
@@ -3886,7 +3926,7 @@ mod tests {
         // L'accès se change dans les réglages : « Accès à internet », puis l'interrupteur.
         tap(&mut ui, 24.0, 60.0);
         ui.show_screen(Some(3));
-        tap(&mut ui, 265.0, 460.0);
+        tap(&mut ui, 265.0, 524.0);
         assert_eq!(ui.header.title, "Accès des applis");
         tap(&mut ui, 180.0, 130.0);
         sizes(&mut ui, "acces");

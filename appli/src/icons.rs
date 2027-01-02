@@ -65,6 +65,13 @@ pub const WIFI: Icon = icon(
     18.5,
     2.5,
 );
+/// Carte SIM, et réseau mobile.
+pub const SIM: Icon = icon(
+    "M14 3H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7ZM14 3L18 7",
+    12.0,
+    14.5,
+    2.5,
+);
 /// Attention.
 pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 /// Éteindre.

@@ -539,6 +539,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "modem"
+version = "0.1.0"
+dependencies = [
+ "commun",
+ "nix",
+ "puces",
+]
+
+[[package]]
 name = "musique"
 version = "0.1.0"
 dependencies = [
@@ -642,6 +651,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "puces"
+version = "0.1.0"
+dependencies = [
+ "nix",
 ]
 
 [[package]]
@@ -1223,6 +1239,7 @@ dependencies = [
  "hmac",
  "nix",
  "pbkdf2",
+ "puces",
  "sha1",
  "subtle",
 ]

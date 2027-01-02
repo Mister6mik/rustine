@@ -1,5 +1,6 @@
-//! Lecture de la batterie et du rétroéclairage dans `/sys`, et dialogue avec le Wi-Fi.
+//! Lecture de la batterie et du rétroéclairage dans `/sys`, et dialogue avec le Wi-Fi et la puce mobile.
 
+pub mod modem;
 pub mod wifi;
 
 use std::{
