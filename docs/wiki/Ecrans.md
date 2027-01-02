@@ -120,6 +120,14 @@ Chaque pastille posée marque une mine. Le bouton orange dit ce que fait un appu
 | :---: | :---: | :---: | :---: |
 | <img src="images/demineur-grand.png" width="200" alt="Huit cases sur onze, des chiffres et deux pastilles"> | <img src="images/demineur-perdu.png" width="200" alt="La mine touchée sur fond rose, et les autres"> | <img src="images/demineur-petit.png" width="200" alt="Six cases sur huit, plus grandes, et cinq pastilles"> | <img src="images/demineur-gagne.png" width="200" alt="Une affiche claire avec le temps et six pastilles"> |
 
+### Lecture
+
+Les livres reçus par Dépôt, en EPUB sans verrou ou en texte, sont rangés sur une étagère. L'épaisseur d'un dos suit la longueur du livre, et la pastille marque celui en cours. Toucher à droite avance, à gauche recule. Les treize points montrent le livre entier, et l'on peut y poser le doigt pour aller plus loin. Le temps restant est compté à la vitesse de qui lit. L'appli est dans le magasin.
+
+| L'étagère | Une page | En grand, le jour | « Aa » |
+| :---: | :---: | :---: | :---: |
+| <img src="images/lecture-etagere.png" width="200" alt="Neuf dos de livres de couleurs différentes, sur deux planches"> | <img src="images/lecture-page.png" width="200" alt="Le début d'un chapitre, et treize points en bas"> | <img src="images/lecture-grandes.png" width="200" alt="Le même texte, plus grand, sur fond clair"> | <img src="images/lecture-reglages.png" width="200" alt="La taille, l'interligne et la liste des chapitres"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.

@@ -540,6 +540,38 @@ impl Canvas {
         pen / self.scale - origin.x
     }
 
+    /// Texte couché, qui se lit de bas en haut, comme sur le dos d'un livre. `origin` est le
+    /// point où il commence, en bas, du côté du haut de ses lettres.
+    pub fn upward(&mut self, origin: Point, style: Style, color: Color, text: &str) {
+        let style = self.sized(style);
+        let px = style.size * self.scale;
+        let baseline = (origin.x * self.scale + self.fonts.baseline(style, self.scale)).round();
+        let (bottom, color) = (origin.y * self.scale, color.rgb(self.look.day));
+        let mut pen = 0.0;
+        for c in text.chars() {
+            let glyph = self.fonts.glyph(style.face, c, px);
+            let (left, foot) = (baseline - glyph.top, bottom - (pen + glyph.left).round());
+            pen += glyph.advance + style.spacing * px;
+            // Une ligne de la lettre devient une colonne de l'écran.
+            for (column, line) in (left as i64..).zip(glyph.image.chunks_exact(glyph.width.max(1)))
+            {
+                for (up, coverage) in (1_i64..).zip(line) {
+                    let row = usize::try_from(foot as i64 - up).ok();
+                    let Some(row) = row.filter(|row| self.clip.contains(row)) else {
+                        continue;
+                    };
+                    let column = usize::try_from(column).ok().filter(|c| *c < self.width);
+                    let place = column.map(|column| row * self.width + column);
+                    if let Some(pixel) = place.and_then(|place| self.pixels.get_mut(place)) {
+                        *pixel = mix(*pixel, color, *coverage);
+                    }
+                }
+            }
+        }
+        let edge = |y: f32| (y.max(0.0) as usize).min(self.height);
+        self.touch(&(edge(bottom - pen - px)..edge(bottom + px)));
+    }
+
     /// Nombre dont les chiffres ont tous la même largeur : il ne bouge pas en changeant.
     pub fn figures(&mut self, origin: Point, style: Style, color: Color, text: &str) {
         let digit = self.digit(style);

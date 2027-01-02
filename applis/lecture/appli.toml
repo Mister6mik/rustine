@@ -1,0 +1,4 @@
+id = "lecture"
+nom = "Lecture"
+version = "1.0.0"
+fichiers = "lire"

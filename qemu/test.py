@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
+import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -1256,6 +1256,75 @@ def music():
         m.finish(b"reboot: Power down")
 
 
+def write_book(path):
+    """Un livre EPUB inventé : quarante chapitres, neuf cent mille lettres."""
+    line = "Le gardien montait chaque soir les deux cents marches, et il allumait la lampe. "
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("META-INF/container.xml", '<container><rootfile full-path="livre.opf"/></container>')
+        items = "".join(f'<item id="c{n}" href="{n}.xhtml"/>' for n in range(40))
+        spine = "".join(f'<itemref idref="c{n}"/>' for n in range(40))
+        book.writestr("livre.opf", f"<package><dc:title>Le phare</dc:title><manifest>{items}</manifest><spine>{spine}</spine></package>")
+        for n in range(40):
+            text = f"<p>{line * 6}</p>" * 46
+            book.writestr(f"{n}.xhtml", f"<html><body><h1>Nuit {n + 1}</h1>{text}</body></html>")
+
+
+def reading():
+    """Un livre reçu se range sur l'étagère, s'ouvre, et garde sa page."""
+    print("--- lecture", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "lecture", here("lecture.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        write_book(here("phare.epub"))
+        with open(here("vieux.txt"), "wb") as file:
+            file.write("Un seul chapitre, très long.\r\n".encode("cp1252") * 20000)
+        for command in ("mkdir applis", "mkdir fichiers", "mkdir fichiers/recus", f"write {here('reglages')} reglages",
+                        f"write {here('lecture.rustine')} applis/lecture.rustine",
+                        *(f"write {here(name)} fichiers/recus/{name}" for name in ("phare.epub", "vieux.txt"))):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli lecture installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        kept = lambda: json.loads(said(m, "cat /data/donnees/lecture/marque-pages.json"))
+
+        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Lecture": (95, 692)})
+        open_app(m, "Lecture")
+        pause(2)
+        tap(m, 265, 740)  # « Autoriser »
+        m.expect(b"interface: fichiers pour lecture : oui")
+        pause(8)  # elle redémarre, et ouvre les deux livres
+        shelf = json.loads(said(m, "cat /data/donnees/lecture/etagere.json"))
+        check("les deux livres sont rangés", [shelf[name]["card"] and shelf[name]["card"]["title"] for name in sorted(shelf)]
+              == ["Le phare", "vieux"], shelf)
+        tap(m, 45, 250)  # « Le phare »
+        pause(4)
+        check("le livre s'ouvre, avec sa pastille au premier point", shows(m, unit(28, 724), "ff6b2c"))
+        for _ in range(3):
+            tap(m, 300, 400)
+            pause(1)
+        place = kept()["places"]["phare.epub"]
+        check("la page se tourne, et elle est notée", place["chapter"] == 0 and place["letter"] > 800, place)
+        memory = int(re.search(r"VmHWM:\s*(\d+)", said(m, "grep VmHWM /proc/$(pidof appli)/status"))[1])
+        check("un livre tient dans moins de 60 Mo", memory < 60000, f"{memory} Ko")
+        tap(m, 28, 60)  # la flèche
+        pause(1)
+        tap(m, 95, 250)  # « vieux »
+        pause(8)
+        tap(m, 300, 400)
+        pause(1)
+        place = kept()["places"].get("vieux.txt")
+        check("un texte d'un seul tenant s'ouvre aussi", place and place["letter"] > 100, place)
+        m.screenshot()
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 # Les chiffres du code de Dépôt, réduits à six colonnes et huit lignes.
 DIGITS = {0x39ecf3cf379e: 0, 0x3fffcf3cf3cf: 1, 0x7bfcc319ce3f: 2, 0xf8631c0c3ede: 3, 0x38e792dbf1c2: 4,
           0xffec3f4c3fde: 5, 0x79fc36ef37de: 6, 0xfff18630c718: 7, 0x7bfcde7b3fde: 8, 0x7becf76c3fde: 9}
@@ -1680,6 +1749,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

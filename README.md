@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `rythme`, `demineur`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `rythme`, `demineur`, `lecture`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -145,6 +145,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Listes** (dans le magasin) : les courses, la valise, les livres à lire. Un appui coche la ligne, qui descend sous les autres, et toute suppression s'annule. Les listes sont gardées dans un fichier texte, `listes.txt`.
 - **Rythme** (dans le magasin, à partir de Rustine 23) : une boîte à rythme de huit cases et quatre sons, calculés par l'appli. On pose les sons sur la grille, ou on joue par-dessus à deux doigts. Entre le doigt et le son, il y a un peu plus d'un dixième de seconde.
 - **Démineur** (dans le magasin) : deux tailles de terrain, et un record pour chacune. Le premier coup ne tombe jamais sur une mine, et un appui long fait l'autre geste.
+- **Lecture** (dans le magasin) : les livres reçus par Dépôt, en EPUB sans verrou ou en texte. Elle retient la page de chacun, et apprend à quelle vitesse on lit.
 - **Dépôt** : les fichiers d'un ordinateur arrivent par le Wi-Fi, sans rien y installer. Voir plus bas.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
