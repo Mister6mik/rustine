@@ -4,7 +4,8 @@
 //! touche à l'un et à l'autre. Ni numéro, ni identifiant de carte ou d'appareil n'y passe.
 
 use std::{
-    fs, io,
+    fmt, fs, io,
+    ops::RangeInclusive,
     os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
 };
@@ -83,6 +84,58 @@ fn value_of<T: Copy + Default>(names: &[(T, &str)], wanted: &str) -> T {
         .unwrap_or_default()
 }
 
+/// Le réseau mobile trouvé.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Network {
+    /// Nom de l'opérateur.
+    pub name: String,
+    /// Force du signal, de 0 à 4.
+    pub signal: u8,
+    /// `4G`, `3G` ou `2G`. Vide si la puce ne le dit pas.
+    pub kind: String,
+}
+
+/// Où en est le dernier code tapé.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Check {
+    /// Rien à en dire.
+    #[default]
+    None,
+    /// La carte l'examine.
+    Running,
+    /// La carte n'en a pas voulu.
+    Refused,
+}
+
+const CHECKS: [(Check, &str); 3] = [
+    (Check::None, ""),
+    (Check::Running, "examen"),
+    (Check::Refused, "refus"),
+];
+
+/// Un code de la carte SIM. Il ne s'affiche dans aucun journal.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Code(pub String);
+
+impl fmt::Debug for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Code(…)")
+    }
+}
+
+impl Code {
+    /// Vrai si la carte peut l'accepter : des chiffres seulement, et en nombre voulu.
+    #[must_use]
+    pub fn is_plausible(&self, lengths: RangeInclusive<usize>) -> bool {
+        lengths.contains(&self.0.len()) && self.0.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Longueurs d'un code PIN, et d'un code PUK.
+pub const PIN: RangeInclusive<usize> = 4..=8;
+/// Voir [`PIN`].
+pub const PUK: RangeInclusive<usize> = 8..=8;
+
 /// État de la puce mobile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -90,6 +143,12 @@ pub struct State {
     pub phase: Phase,
     /// La carte SIM.
     pub card: Card,
+    /// Essais restants pour le code que la carte attend.
+    pub tries: Option<u8>,
+    /// Le dernier code tapé.
+    pub check: Check,
+    /// Le réseau, s'il est trouvé.
+    pub network: Option<Network>,
     /// Version du programme de la puce.
     pub version: Option<String>,
     /// Dernier problème, à montrer.
@@ -123,6 +182,17 @@ impl State {
             match key {
                 "etape" => state.phase = value_of(&PHASES, value),
                 "carte" => state.card = value_of(&CARDS, value),
+                "code" => state.check = value_of(&CHECKS, value),
+                "essais" => state.tries = value.parse().ok(),
+                "reseau" => {
+                    let mut words = value.splitn(3, ' ');
+                    let mut word = || words.next().unwrap_or_default();
+                    state.network = Some(Network {
+                        signal: word().parse().unwrap_or(0).min(4),
+                        kind: word().to_owned(),
+                        name: word().to_owned(),
+                    });
+                }
                 "version" => state.version = Some(value.to_owned()),
                 "probleme" => state.problem = Some(value.to_owned()),
                 _ => {}
@@ -139,7 +209,18 @@ impl State {
             name_of(&PHASES, &self.phase),
             name_of(&CARDS, &self.card)
         );
-        for (key, value) in [("version", &self.version), ("probleme", &self.problem)] {
+        let tries = self.tries.map(|tries| tries.to_string());
+        let network = self.network.as_ref();
+        let network = network.map(|n| format!("{} {} {}", n.signal, n.kind, n.name));
+        let check = name_of(&CHECKS, &self.check);
+        let check = (!check.is_empty()).then(|| check.to_owned());
+        for (key, value) in [
+            ("essais", &tries),
+            ("code", &check),
+            ("reseau", &network),
+            ("version", &self.version),
+            ("probleme", &self.problem),
+        ] {
             if let Some(value) = value {
                 // Une réponse de la puce ne doit pas passer pour une autre ligne.
                 let value = value.replace(char::is_control, " ");
@@ -151,15 +232,17 @@ impl State {
 }
 
 /// Ce qu'on peut demander au service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
     /// Réveiller la puce.
     TurnOn,
     /// L'endormir.
     TurnOff,
+    /// Le code PIN de la carte.
+    Pin(Code),
+    /// Le code PUK de l'opérateur, puis un nouveau code PIN.
+    Puk(Code, Code),
 }
-
-const ORDERS: [(Order, &str); 2] = [(Order::TurnOn, "reveiller"), (Order::TurnOff, "endormir")];
 
 impl Order {
     /// Envoie l'ordre au service.
@@ -167,19 +250,38 @@ impl Order {
     /// # Errors
     ///
     /// Si le service ne tourne pas ou ne suit plus.
-    pub fn send(self) -> io::Result<()> {
+    pub fn send(&self) -> io::Result<()> {
         let socket = UnixDatagram::unbound()?;
         socket.set_nonblocking(true)?;
-        socket.send_to(name_of(&ORDERS, &self).as_bytes(), orders_path())?;
+        socket.send_to(self.to_text().as_bytes(), orders_path())?;
         Ok(())
     }
 
     /// Relit un ordre envoyé.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        ORDERS
-            .iter()
-            .find_map(|(order, name)| (*name == text).then_some(*order))
+        let code = |text: &str, lengths| {
+            let code = Code(text.to_owned());
+            code.is_plausible(lengths).then_some(code)
+        };
+        match *text.split(' ').collect::<Vec<_>>() {
+            ["reveiller"] => Some(Self::TurnOn),
+            ["endormir"] => Some(Self::TurnOff),
+            ["pin", pin] => Some(Self::Pin(code(pin, PIN)?)),
+            ["puk", puk, pin] => Some(Self::Puk(code(puk, PUK)?, code(pin, PIN)?)),
+            _ => None,
+        }
+    }
+
+    /// L'ordre en toutes lettres.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::TurnOn => "reveiller".to_owned(),
+            Self::TurnOff => "endormir".to_owned(),
+            Self::Pin(pin) => format!("pin {}", pin.0),
+            Self::Puk(puk, pin) => format!("puk {} {}", puk.0, pin.0),
+        }
     }
 }
 
@@ -193,6 +295,13 @@ mod tests {
             let state = State {
                 phase: Phase::On,
                 card,
+                tries: Some(3),
+                network: Some(Network {
+                    name: "Mobile du quai".to_owned(),
+                    signal: 3,
+                    kind: "4G".to_owned(),
+                }),
+                check: Check::Refused,
                 version: Some("MOLY.LR12A".to_owned()),
                 problem: Some("Rien ne va.".to_owned()),
             };
@@ -212,9 +321,19 @@ mod tests {
 
     #[test]
     fn orders_survive_a_round_trip() {
-        for (order, name) in ORDERS {
-            assert_eq!(Order::parse(name), Some(order));
+        let code = |code: &str| Code(code.to_owned());
+        for order in [
+            Order::TurnOn,
+            Order::TurnOff,
+            Order::Pin(code("0000")),
+            Order::Puk(code("12345678"), code("4321")),
+        ] {
+            assert_eq!(Order::parse(&order.to_text()), Some(order));
         }
-        assert_eq!(Order::parse("danser"), None);
+        // Ce qui n'est pas un code ne doit pas devenir une commande.
+        for wrong in ["danser", "pin", "pin 12", "pin 12\"4", "puk 1234 1234"] {
+            assert_eq!(Order::parse(wrong), None);
+        }
+        assert_eq!(format!("{:?}", Order::Pin(code("0000"))), "Pin(Code(…))");
     }
 }

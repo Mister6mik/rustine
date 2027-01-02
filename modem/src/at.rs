@@ -12,8 +12,13 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
+use crate::pdu::Outgoing;
+
+/// L'invite arrive tout de suite, ou jamais.
+const PROMPT: Duration = Duration::from_secs(10);
 /// Une réponse plus longue n'en est pas une.
-const LONGEST: usize = 16 << 10;
+/// La plus longue est la liste de tous les SMS gardés par la puce.
+const LONGEST: usize = 128 << 10;
 /// Ce qu'on garde du nom de version.
 const VERSION: usize = 60;
 
@@ -28,33 +33,123 @@ pub enum Reply {
 
 /// La ligne de commande de la puce.
 #[derive(Debug)]
-pub struct Line<T>(pub T);
+pub struct Line<T> {
+    /// Le port du noyau.
+    pub port: T,
+    /// Vrai si la puce a annoncé un SMS : elle le dit quand elle veut, même au milieu d'une
+    /// réponse.
+    pub mail: bool,
+}
+
+/// Ce qu'on attend de la puce.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// La fin d'une réponse.
+    End,
+    /// L'invite à écrire un SMS, ou un refus.
+    Prompt,
+}
+
+/// Fin d'un SMS, et abandon.
+const SEND: char = '\u{1a}';
+const ESCAPE: &[u8] = b"\x1b";
 
 impl<T: Read + Write + AsFd> Line<T> {
+    /// Une ligne neuve.
+    pub const fn new(port: T) -> Self {
+        Self { port, mail: false }
+    }
+
     /// Envoie une commande et attend sa réponse.
     pub fn ask(&mut self, command: &str, patience: Duration) -> io::Result<Reply> {
+        self.hush()?;
+        self.port.write_all(format!("{command}\r").as_bytes())?;
+        self.receive(command, patience, Wanted::End)
+    }
+
+    /// Comme [`Line::ask`], mais une puce muette compte comme un refus.
+    pub fn attempt(&mut self, command: &str, patience: Duration) -> io::Result<Reply> {
+        self.ask(command, patience).or_else(|e| match e.kind() {
+            io::ErrorKind::TimedOut => Ok(Reply::Refused(None)),
+            _ => Err(e),
+        })
+    }
+
+    /// Envoie un SMS déjà mis en octets. Vrai si le réseau l'a pris.
+    pub fn send(&mut self, sms: &Outgoing, patience: Duration) -> io::Result<Reply> {
+        self.hush()?;
+        let command = format!("AT+CMGS={}", sms.length);
+        self.port.write_all(format!("{command}\r").as_bytes())?;
+        match self.receive(&command, PROMPT, Wanted::Prompt) {
+            Ok(Reply::Done(_)) => {}
+            Ok(refused) => return Ok(refused),
+            Err(e) => {
+                // Sans cela, la puce prendrait la commande suivante pour un SMS.
+                self.port.write_all(ESCAPE)?;
+                return Err(e);
+            }
+        }
+        self.port
+            .write_all(format!("{}{SEND}", sms.hex).as_bytes())?;
+        self.receive(&command, patience, Wanted::End)
+    }
+
+    /// Lit ce que la puce a dit sans qu'on lui demande rien.
+    pub fn hush(&mut self) -> io::Result<()> {
+        let mut heard = Vec::new();
+        while self.wait(Duration::ZERO)? && heard.len() < LONGEST {
+            self.read(&mut heard)?;
+        }
+        self.listen(&heard);
+        Ok(())
+    }
+
+    fn listen(&mut self, heard: &[u8]) {
+        self.mail |= heard.windows(6).any(|word| word == b"+CMTI:");
+    }
+
+    /// Vrai si la puce a dit quelque chose à temps.
+    fn wait(&self, patience: Duration) -> io::Result<bool> {
+        let patience = PollTimeout::try_from(patience).unwrap_or(PollTimeout::from(1000_u16));
+        let mut watched = [PollFd::new(self.port.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut watched, patience) {
+            Ok(ready) => Ok(ready > 0),
+            Err(Errno::EINTR) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn read(&mut self, received: &mut Vec<u8>) -> io::Result<()> {
+        let mut piece = [0; 4096];
+        let length = self.port.read(&mut piece)?;
+        if length == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        received.extend(piece.get(..length).unwrap_or_default());
+        Ok(())
+    }
+
+    fn receive(&mut self, command: &str, patience: Duration, wanted: Wanted) -> io::Result<Reply> {
         let end = Instant::now() + patience;
-        self.0.write_all(format!("{command}\r").as_bytes())?;
         let mut received = Vec::new();
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                self.listen(&received);
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            let wait = PollTimeout::try_from(left + Duration::from_millis(1));
-            let mut watched = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
-            match poll(&mut watched, wait.unwrap_or(PollTimeout::from(1000_u16))) {
-                Ok(0) | Err(Errno::EINTR) => continue,
-                Ok(_) => {}
-                Err(e) => return Err(e.into()),
+            if !self.wait(left + Duration::from_millis(1))? {
+                continue;
             }
-            let mut piece = [0; 4096];
-            let length = self.0.read(&mut piece)?;
-            if length == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+            self.read(&mut received)?;
+            // L'invite n'a pas de fin de ligne.
+            let prompt = received.trim_ascii_end().ends_with(b"\n>");
+            if wanted == Wanted::Prompt && prompt {
+                self.listen(&received);
+                return Ok(Reply::Done(Vec::new()));
             }
-            received.extend(piece.get(..length).unwrap_or_default());
             if let Some(reply) = parse(&received, command) {
+                self.listen(&received);
                 return Ok(reply);
             }
             if received.len() > LONGEST {
@@ -149,7 +244,7 @@ pub mod tests {
                 let _ = chip.write_all(end.as_bytes());
             }
         });
-        Ok(Line(ours))
+        Ok(Line::new(ours))
     }
 
     #[test]
@@ -198,9 +293,47 @@ pub mod tests {
     }
 
     #[test]
+    fn sends_a_message_after_the_prompt() -> io::Result<()> {
+        let sms = Outgoing {
+            length: 3,
+            hex: "00AABBCC".to_owned(),
+        };
+        let mut line = chip(&[
+            ("AT+CMGS=3", "\r\n> "),
+            // Le SMS finit par son signe de fin, puis l'essai attend un retour : la commande
+            // suivante le donne.
+            ("00AABBCC\u{1a}AT", "\r\n+CMGS: 4\r\n\r\nOK\r\n"),
+        ])?;
+        let sent = line.send(&sms, Duration::from_millis(50));
+        assert_eq!(sent.err().map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
+        assert_eq!(line.ask("AT", SHORT)?, Reply::Done(vec!["+CMGS: 4".into()]));
+        let mut line = chip(&[("AT+CMGS=3", "\r\n+CMS ERROR: 500\r\n")])?;
+        assert_eq!(line.send(&sms, SHORT)?, Reply::Refused(Some(500)));
+        Ok(())
+    }
+
+    #[test]
+    fn hears_a_new_message_at_any_time() -> io::Result<()> {
+        let mut line = chip(&[("AT", "\r\n+CMTI: \"ME\",3\r\n\r\nOK\r\n")])?;
+        line.ask("AT", SHORT)?;
+        assert!(line.mail);
+        let (ours, mut chip) = UnixStream::pair()?;
+        let mut line = Line::new(ours);
+        line.hush()?;
+        assert!(!line.mail);
+        // Une réponse en retard ne compte pas pour la commande suivante.
+        chip.write_all(b"\r\n+CMTI: \"ME\",3\r\n\r\nOK\r\n")?;
+        line.hush()?;
+        assert!(line.mail);
+        let late = line.ask("AT", Duration::from_millis(30));
+        assert!(late.is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_silent_chip_does_not_block() -> io::Result<()> {
         let (ours, _chip) = UnixStream::pair()?;
-        let error = Line(ours).ask("AT", Duration::from_millis(30)).err();
+        let error = Line::new(ours).ask("AT", Duration::from_millis(30)).err();
         assert_eq!(error.map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
         Ok(())
     }

@@ -1,12 +1,26 @@
-//! Lecture de la batterie et du rétroéclairage dans `/sys`, et dialogue avec le Wi-Fi et la puce mobile.
+//! Lecture de la batterie et du rétroéclairage dans `/sys`, et ce que se disent les programmes
+//! du système : Wi-Fi, réseau mobile, messages et carnet.
 
+pub mod contacts;
+pub mod messages;
 pub mod modem;
+pub mod sms;
 pub mod wifi;
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+/// Jours depuis 1970 d'une date, d'après l'algorithme de Howard Hinnant.
+#[must_use]
+pub fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let in_era = year.rem_euclid(400);
+    let in_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468
+}
 
 /// En dehors, la mesure est fausse ou dans une autre unité : on l'ignore.
 const PLAUSIBLE: std::ops::RangeInclusive<u32> = 2_500_000..=5_000_000;

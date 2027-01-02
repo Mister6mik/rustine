@@ -2,17 +2,22 @@
 //!
 //! Sous Android, trois programmes du fabricant s'en chargent. Ici, un seul les remplace : il
 //! démarre la puce, lui sert ses fichiers et répond à ses questions. Il ne modifie jamais les
-//! partitions d'usine, et n'allume pas encore l'antenne.
+//! partitions d'usine, et n'allume l'antenne que lorsque la carte SIM est prête.
 
 mod at;
 mod drives;
 mod failure;
 mod files;
+mod link;
 mod monitor;
+mod operators;
+mod pdu;
 mod properties;
 mod report;
 mod service;
 mod session;
+mod store;
+mod talk;
 mod wire;
 
 use std::{

@@ -14,21 +14,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use commun::modem::{Card, Phase, State};
+use commun::modem::{Phase, State};
 use nix::{
     fcntl::OFlag,
-    poll::{PollFd, PollFlags, PollTimeout, poll},
-    sys::prctl,
+    sys::{
+        prctl,
+        termios::{self, SetArg},
+    },
 };
 use puces::partitions::{device, mount_partition, mount_vendor};
 
 use crate::{
-    at::{Line, Reply},
+    at::Line,
     drives::{Drive, copy_once, private_folder},
     files::{self, Files},
+    link::{Event, Lines},
     monitor::{Monitor, Stage},
     properties::Properties,
     report::{save_kernel_messages, say},
+    talk::Talk,
     wire::{Assembler, FRAME, Request},
 };
 
@@ -36,13 +40,6 @@ use crate::{
 pub const COPIES: &str = "/data/modem";
 /// Le noyau abandonne après trente secondes sans nouvelles de la puce.
 const START: Duration = Duration::from_secs(75);
-const ANSWER: Duration = Duration::from_secs(5);
-/// Allumer la carte SIM prend parfois du temps.
-const POWER: Duration = Duration::from_secs(20);
-/// Une carte qui hésite plus longtemps est dite illisible.
-const CARD: Duration = Duration::from_secs(40);
-/// Entre deux regards sur la puce réveillée.
-const PAUSE: Duration = Duration::from_secs(5);
 
 /// Des lecteurs, et leur dossier dans la partition.
 type Letters = &'static [(char, &'static str)];
@@ -101,6 +98,8 @@ fn wake(state: &mut State, recent: &Recent) -> io::Result<()> {
     serve_files(port("ccci_fs")?, files, Arc::clone(recent));
     serve_properties(port("ccci_rpc")?, properties, Arc::clone(recent));
 
+    let input = io::stdin().as_fd().try_clone_to_owned()?;
+    let mut demands = Lines::new(File::from(input));
     let monitor = Monitor::open(&monitor)?;
     monitor.listen()?;
     say("démarrage de la puce");
@@ -119,103 +118,41 @@ fn wake(state: &mut State, recent: &Recent) -> io::Result<()> {
             }
             Stage::Off | Stage::Starting => {}
         }
-        if asleep_asked(Duration::from_millis(200))? {
+        if asleep_asked(&mut demands, Duration::from_millis(200))? {
             return monitor.stop();
         }
     }
     say("la puce a démarré");
     // Ouvert plus tôt, ce port ferait attendre le noyau pour rien.
-    let mut line = Line(port("ttyC0")?);
-    greet(&mut line, state)?;
-    state.phase = Phase::On;
-    publish(state);
-    watch(&mut line, &monitor, state)
-}
-
-/// Premiers mots avec la puce : sa version, puis la carte SIM allumée mais l'antenne éteinte.
-fn greet<T: Read + Write + AsFd>(line: &mut Line<T>, state: &mut State) -> io::Result<()> {
-    let end = Instant::now() + Duration::from_secs(20);
-    while let Err(e) = line.ask("AT", Duration::from_secs(2)) {
-        if e.kind() != io::ErrorKind::TimedOut || Instant::now() > end {
-            say(&format!("AT : {e}"));
-            return Err(io::Error::other("La puce a démarré mais ne répond pas."));
+    let port = port("ttyC0")?;
+    raw(&port);
+    let news = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let mut talk = Talk::new(Line::new(port), demands, news, state);
+    talk.greet()?;
+    talk.state.phase = Phase::On;
+    publish(talk.state);
+    talk.watch(|| {
+        if monitor.stage()? == Stage::Ready {
+            return Ok(());
         }
-    }
-    say("la puce répond");
-    for command in ["ATE0", "AT+CMEE=1"] {
-        say(&format!(
-            "{command} : {}",
-            verdict(&line.ask(command, ANSWER))
-        ));
-    }
-    state.version = line.version(ANSWER)?;
-    say(&format!(
-        "version : {}",
-        state.version.as_deref().unwrap_or("?")
-    ));
-    let power = line.ask("AT+CFUN=4", POWER);
-    // Sans cela, la carte ne répondra pas, et la page le dira.
-    say(&format!("AT+CFUN=4 : {}", verdict(&power)));
-    Ok(())
-}
-
-/// Regarde la carte SIM de temps en temps, jusqu'à ce qu'on demande d'endormir la puce.
-fn watch<T: Read + Write + AsFd>(
-    line: &mut Line<T>,
-    monitor: &Monitor,
-    state: &mut State,
-) -> io::Result<()> {
-    let end = Instant::now() + CARD;
-    loop {
-        if monitor.stage()? != Stage::Ready {
-            thread::sleep(Duration::from_secs(3));
-            return Err(io::Error::other("La puce s'est arrêtée toute seule."));
-        }
-        // Une réponse en retard sera lue au tour suivant.
-        let answer = line.card(ANSWER).or_else(|e| match e.kind() {
-            io::ErrorKind::TimedOut => Ok(None),
-            _ => Err(e),
-        });
-        let card = match answer? {
-            Some(card) => card,
-            None if Instant::now() > end => Card::Broken,
-            None => Card::Unknown,
-        };
-        if card != state.card {
-            say(&format!("carte SIM : {card:?}"));
-            state.card = card;
-            publish(state);
-        }
-        let pause = if card == Card::Unknown {
-            Duration::from_secs(1)
-        } else {
-            PAUSE
-        };
-        if asleep_asked(pause)? {
-            say("la puce s'endort");
-            // Elle range ses réglages avant de s'arrêter.
-            let _ = line.ask("AT+CFUN=0", ANSWER);
-            return monitor.stop();
-        }
-    }
-}
-
-/// Le résultat d'une commande, sans ce qu'elle a répondu.
-fn verdict(reply: &io::Result<Reply>) -> String {
-    match reply {
-        Ok(Reply::Done(_)) => "OK".to_owned(),
-        Ok(Reply::Refused(Some(number))) => format!("erreur {number}"),
-        Ok(Reply::Refused(None)) => "erreur".to_owned(),
-        Err(e) => e.to_string(),
-    }
+        thread::sleep(Duration::from_secs(3));
+        Err(io::Error::other("La puce s'est arrêtée toute seule."))
+    })?;
+    talk.goodbye();
+    monitor.stop()
 }
 
 /// Attend un peu. Vrai si le service a fermé l'entrée : il veut endormir la puce, ou il est mort.
-fn asleep_asked(wait: Duration) -> io::Result<bool> {
-    let input = io::stdin();
-    let mut watched = [PollFd::new(input.as_fd(), PollFlags::POLLIN)];
-    let wait = PollTimeout::try_from(wait).unwrap_or(PollTimeout::from(1000_u16));
-    Ok(poll(&mut watched, wait)? > 0)
+fn asleep_asked(demands: &mut Lines<File>, wait: Duration) -> io::Result<bool> {
+    Ok(demands.next(wait, None)? == Event::Closed)
+}
+
+/// Le noyau ne doit ni couper les réponses en lignes, ni les renvoyer à la puce.
+fn raw(port: &File) {
+    if let Ok(mut settings) = termios::tcgetattr(port) {
+        termios::cfmakeraw(&mut settings);
+        let _ = termios::tcsetattr(port, SetArg::TCSANOW, &settings);
+    }
 }
 
 fn publish(state: &State) {
@@ -370,7 +307,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        at::tests::chip,
         files::tests::{Folder, utf16},
         wire::tests::{ask, read},
     };
@@ -431,23 +367,6 @@ mod tests {
             recent.front().map(String::as_str),
             Some(r"fichier 0x1001 Z:\reglage : 1")
         );
-        Ok(())
-    }
-
-    #[test]
-    fn a_chip_without_card_still_introduces_itself() -> io::Result<()> {
-        let mut line = chip(&[
-            ("AT", "AT\r\r\nOK\r\n"),
-            ("ATE0", "ATE0\r\r\nOK\r\n"),
-            ("AT+CMEE=1", "\r\nOK\r\n"),
-            ("AT+CGMR", "\r\n+CGMR: MOLY.LR12A\r\n\r\nOK\r\n"),
-            ("AT+CFUN=4", "\r\nOK\r\n"),
-            ("AT+CPIN?", "\r\n+CME ERROR: 10\r\n"),
-        ])?;
-        let mut state = State::default();
-        greet(&mut line, &mut state)?;
-        assert_eq!(state.version.as_deref(), Some("MOLY.LR12A"));
-        assert_eq!(line.card(ANSWER)?, Some(Card::Absent));
         Ok(())
     }
 }
