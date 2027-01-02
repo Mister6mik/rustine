@@ -216,7 +216,12 @@ impl Program for App {
                 self.save();
             }
             Event::Show if self.record > 0 => system.kept(KEPT),
-            Event::Show | Event::Back | Event::Refused | Event::Packages(_) | Event::About(_) => {}
+            Event::Show
+            | Event::Back
+            | Event::Refused
+            | Event::Packages(_)
+            | Event::About(_)
+            | Event::Snoozed(_) => {}
         }
     }
 

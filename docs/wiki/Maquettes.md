@@ -1,18 +1,8 @@
-**Rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms, les stations et les numéros de version sont inventés.
-
-## La mise à jour de Rustine
-
-Chaque version est une affiche avec son grand numéro. Rustine cherche une fois par jour, et n'installe rien toute seule.
-
-<img src="images/mise-a-jour.png" width="760" alt="Réglages, à jour, disponible, téléchargement, prête, alerte">
-
-Ce qui peut l'empêcher, et ce qu'on voit après. Si une version démarre mal, Rustine revient à celle d'avant.
-
-<img src="images/mise-a-jour-suites.png" width="760" alt="Pas de Wi-Fi, batterie basse, réussite, échec, retour en arrière, grand texte">
+**Sauf le Réveil, rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms et les stations sont inventés.
 
 ## Dix applis à venir
 
-Elles seront codées une par une, dans cet ordre.
+Elles sont codées une par une, dans cet ordre. Le Réveil est fait : ses vrais écrans sont sur la page [Écrans](Ecrans.md).
 
 <img src="images/top10-1.png" width="900" alt="Réveil, Rapièce, Radio, Dépôt et Musique">
 
@@ -20,7 +10,7 @@ Elles seront codées une par une, dans cet ordre.
 
 | | Appli | L'idée | Ce qu'il faut en plus |
 | --- | --- | --- | --- |
-| 1 | Réveil | Un cadran montre la nuit qui reste | Rallumer une appli à l'heure dite |
+| 1 | Réveil | Un cadran montre la nuit qui reste | Fait |
 | 2 | Rapièce | Des pièces de tissu tombent, on recoud l'étoffe | Rien |
 | 3 | Radio | Un vieux poste avec sa réglette | Lire un flux, jouer écran éteint |
 | 4 | Dépôt | Envoyer des fichiers depuis l'ordinateur, sans câble | Partager un dossier entre applis |

@@ -19,6 +19,7 @@ use nix::{
 };
 
 use crate::{
+    alarm::Alarm,
     canvas::at,
     icons::{self, Icon},
     theme::{Look, Size},
@@ -37,6 +38,8 @@ pub const INTERNET: &str = "RUSTINE_INTERNET";
 pub const DOWNLOADED: &str = "paquet.rustine";
 /// Origine des applis du magasin. Les autres viennent d'une adresse, qui commence par `https`.
 pub const STORE: &str = "magasin";
+/// Identifiant de l'appli Réveil, la seule qui peut faire sonner le système.
+pub const ALARMS: &str = "reveil";
 /// Longueur maximale d'une origine, en octets : elle doit tenir dans un message.
 pub const LONGEST_ORIGIN: usize = 200;
 
@@ -112,6 +115,9 @@ pub enum ToApp {
     Packages(Outcome),
     /// Réponse à [`FromApp::About`].
     About(About),
+    /// Réponse à [`FromApp::Alarms`] : moment où un réveil repoussé sonnera de nouveau, en
+    /// secondes depuis 1970.
+    Snoozed(Option<i64>),
 }
 
 /// Ce qu'une appli dit à l'interface.
@@ -153,6 +159,11 @@ pub enum FromApp {
     Wifi,
     /// Ce que le téléphone sait de l'appli de cet identifiant.
     About(String),
+    /// Les réveils qui doivent sonner. Ils remplacent les précédents. Réservé à l'appli
+    /// [`ALARMS`], comme le suivant.
+    Alarms(Vec<Alarm>),
+    /// Oublier le réveil repoussé.
+    Unsnooze,
 }
 
 /// Un travail qui continue même si l'appli est cachée. Sa tuile porte alors une pastille.
@@ -276,6 +287,11 @@ impl Message for ToApp {
                 bytes.extend(about.files.to_le_bytes());
                 bytes
             }
+            Self::Snoozed(at) => {
+                let mut bytes = vec![11];
+                bytes.extend(at.unwrap_or(0).to_le_bytes());
+                bytes
+            }
             Self::Look(look) => {
                 let size = Size::ALL.iter().position(|size| *size == look.size);
                 let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
@@ -318,6 +334,10 @@ impl Message for ToApp {
                     _ => return None,
                 },
             }),
+            [11, at @ ..] => {
+                let at = i64::from_le_bytes(at.try_into().ok()?);
+                Self::Snoozed(Some(at).filter(|at| *at != 0))
+            }
             [6, day, size] => Self::Look(Look {
                 day: *day != 0,
                 size: *Size::ALL.get(usize::from(*size))?,
@@ -410,6 +430,12 @@ impl Message for FromApp {
             Self::Open(text) => tagged(14, text),
             Self::Wifi => vec![15],
             Self::About(text) => tagged(16, text),
+            Self::Alarms(alarms) => {
+                let mut bytes = vec![17];
+                bytes.extend(alarms.iter().flat_map(Alarm::encode));
+                bytes
+            }
+            Self::Unsnooze => vec![18],
         }
     }
 
@@ -482,6 +508,8 @@ impl Message for FromApp {
             [14, id @ ..] => Self::Open(str::from_utf8(id).ok()?.to_owned()),
             [15] => Self::Wifi,
             [16, id @ ..] => Self::About(str::from_utf8(id).ok()?.to_owned()),
+            [17, alarms @ ..] => Self::Alarms(Alarm::decode_all(alarms)?),
+            [18] => Self::Unsnooze,
             _ => return None,
         })
     }
@@ -539,6 +567,7 @@ pub fn receive<M: Message>(socket: BorrowedFd<'_>) -> io::Result<Option<M>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alarm::MOST;
 
     #[test]
     fn messages_survive_the_trip() {
@@ -567,10 +596,17 @@ mod tests {
                 day: true,
                 size: Size::Largest,
             }),
+            ToApp::Snoozed(None),
+            ToApp::Snoozed(Some(1_798_830_779)),
             ToApp::Touch(touch),
         ] {
             assert_eq!(ToApp::decode(&message.encode()), Some(message));
         }
+        let alarm = Alarm {
+            minute: 435,
+            days: 0b001_1111,
+            once: 1_798_830_779,
+        };
         let header = Header {
             title: "Éditer".into(),
             action: Some(Action {
@@ -596,6 +632,9 @@ mod tests {
             }),
             FromApp::Kept("Tes notes sont gardées.".into()),
             FromApp::Vibrate(500),
+            FromApp::Alarms(vec![alarm; MOST]),
+            FromApp::Alarms(Vec::new()),
+            FromApp::Unsnooze,
             FromApp::Ring,
             FromApp::Forward,
             FromApp::Home,
@@ -620,7 +659,8 @@ mod tests {
     fn malformed_messages_are_rejected() {
         for bytes in [
             &[][..],
-            &[17],
+            &[19],
+            &[17, 0],
             &[13, 0, 1, 2],
             &[11, 0xff],
             &[9, 0xff],

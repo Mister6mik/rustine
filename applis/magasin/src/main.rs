@@ -732,7 +732,7 @@ impl Program for App {
                 self.work = None;
                 fetch::clean(&self.folders.own);
             }
-            Event::Action | Event::Refused => {}
+            Event::Action | Event::Refused | Event::Snoozed(_) => {}
         }
     }
 

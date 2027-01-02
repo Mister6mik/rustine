@@ -234,6 +234,8 @@ impl External {
             FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
             FromApp::Open(id) => self.requests.push(Request::Store(Order::Open(id))),
             FromApp::About(id) => self.requests.push(Request::Store(Order::About(id))),
+            FromApp::Alarms(alarms) => self.requests.push(Request::Alarms(alarms)),
+            FromApp::Unsnooze => self.requests.push(Request::Unsnooze),
             FromApp::Wifi => self.requests.push(Request::Store(Order::Wifi)),
         }
         Ok(())
@@ -323,6 +325,10 @@ impl App for External {
 
     fn describe(&mut self, about: About) {
         self.post(ToApp::About(about));
+    }
+
+    fn snoozed(&mut self, at: Option<i64>) {
+        self.post(ToApp::Snoozed(at));
     }
 
     fn open(&mut self) {

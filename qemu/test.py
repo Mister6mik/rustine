@@ -158,9 +158,9 @@ def pause(seconds):
 
 
 # Première page de l'accueil, puis seconde.
-TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Snake": (95, 444), "Magasin": (265, 444),
-         "Dessin": (95, 568), "Terminal": (265, 568), "Journal": (95, 692), "Réglages": (265, 692)}
-MORE_TILES = {"Essai": (95, 692), "Météo": (265, 692)}
+TILES = {"Horloge": (95, 320), "Réveil": (265, 320), "Bloc-notes": (95, 444), "Snake": (265, 444),
+         "Magasin": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Réglages": (265, 692)}
+MORE_TILES = {"Journal": (95, 692)}
 BACK = (28, 60)
 # Un téléphone déjà pris en main : ni bienvenue, ni conseil, ni nouvelle version à présenter.
 SETTINGS = "veille jamais\nconseil vu\nbienvenue vu\nversion 99\n"
@@ -238,7 +238,7 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     pause(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(332, 540)) == "ff6b2c")
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 648)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -453,6 +453,8 @@ def apps():
         for command in commands:
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
+        # Avec ces deux applis, la seconde page a une ligne de plus.
+        MORE_TILES.update({"Journal": (95, 568), "Essai": (265, 568), "Météo": (95, 692)})
         m = Machine(disk=disk)
         # L'ordre des installations est celui du dossier.
         for start, name in [(m.pos, name) for name in (b"essai", b"meteo")]:
@@ -615,12 +617,12 @@ def apps():
         check("l'affichage choisi est gardé", m.screenshot()(*unit(5, 480)) == "e9eef0", out)
 
         turn_page(m, True)
-        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 660)) == "ffffff")
+        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 536)) == "ffffff")
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
         pause(4)
         turn_page(m, True)
-        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 536)) == "e9eef0")
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -897,7 +899,7 @@ def store():
         out = said(m, "cd /applis/magasin; tar -x -f /data/essai/magasin.tar appli; grep -c data/essai appli; cd /")
         check("le magasin d'essai est en place", out and out.split() != ["0"], out)
         pause(2)
-        check("l'accueil tient sur une page", shows(m, unit(300, 660), "1e2327"))
+        check("l'accueil est affiché", shows(m, unit(300, 660), "1e2327"))
 
         def install(y):
             """Ouvre la fiche à cette hauteur, et dit oui."""
@@ -938,7 +940,8 @@ def store():
         check("quitter le magasin n'arrête pas le téléchargement", True)
         out = said(m, "ls /data/applis")
         check("les deux applis sont là", out.split() == ["calculatrice", "meteo"], out)
-        check("elles ont leur tuile", shows(m, unit(300, 660), "1e2327"))
+        turn_page(m, True)
+        check("elles ont leur tuile", shows(m, unit(300, 536), "1e2327"))
 
         open_app(m, "Magasin")
         pause(1)
@@ -964,6 +967,84 @@ def store():
         m.expect(b"interface: magasin : calculatrice change")
         out = said(m, "ls -a /data/donnees")
         check("tout effacer ne laisse rien", "calculatrice" not in out, out)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+def alarm():
+    """Un réveil réglé à l'écran sonne, écran éteint et appli morte, puis encore après un redémarrage."""
+    print("--- reveil", flush=True)
+    morning = 1798870500  # samedi 2 janvier 2027, 07:15 à Paris
+
+    def start(disk):
+        m = Machine(disk=disk)
+        m.expect(b"interface: entree event0")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        pause(3)
+        return m
+
+    def at(m, seconds):
+        """Avance l'horloge du téléphone."""
+        m.send(f"date -s @{seconds} > /dev/null\n".encode())
+
+    with tempfile.TemporaryDirectory() as folder:
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        with open(os.path.join(folder, "reglages"), "w") as file:
+            file.write(SETTINGS + "volume 0\n")
+        subprocess.run(["debugfs", "-w", "-R", f"write {folder}/reglages reglages", disk], check=True, capture_output=True)
+
+        m = start(disk)
+        at(m, 1798837200)  # la veille, 22:00 : ce noyau démarre en 1970
+        pause(2)
+        open_app(m, "Réveil")
+        pause(1)
+        tap(m, 180, 740)  # « Ajouter un réveil »
+        pause(1)
+        tap(m, 302, 269)  # 7 h, puis le cadran passe aux minutes
+        pause(0.5)
+        tap(m, 306, 236)  # 15
+        pause(0.5)
+        tap(m, 180, 740)  # « Ajouter »
+        m.expect(b"interface: reveils : 1")
+        pause(1)
+        out = m.sh("cat /data/reveils")
+        check("le réveil est confié au système", f"reveil 435 0 {morning}" in out, out)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        m.press("power")
+        m.expect(b"interface: ecran eteint")
+        m.send(b"killall -9 appli\n")
+        m.expect(b"interface: reveil terminee")
+        at(m, morning - 4)
+        m.expect(b"interface: reveil de 07:15")
+        m.expect(b"interface: ecran rallume")
+        check("il sonne à l'heure, écran éteint et appli arrêtée", shows(m, unit(30, 500), "ff6b2c"))
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = m.sh("ls -l /proc/$(pidof interface)/fd")
+        check("on l'entend même avec les sons coupés", "pcmC0D0p" in out, out)
+        pause(1)  # un appui trop rapide visait l'écran d'avant
+        tap(m, 180, 644)  # « Encore 10 minutes »
+        m.expect(b"interface: reveil repousse")
+        m.expect(b"interface: ecran eteint")
+        check("« Encore 10 minutes » rend la nuit", True)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+        m = start(disk)
+        at(m, morning + 700)
+        m.expect(b"interface: reveil de 07:15")
+        pause(1)
+        check("après un redémarrage, il sonne encore", shows(m, unit(30, 500), "ff6b2c"))
+        tap(m, 180, 732)  # « Arrêter »
+        m.expect(b"interface: reveil arrete")
+        pause(1)
+        check("arrêté, il laisse l'écran verrouillé", shows(m, unit(30, 500), "e9eef0"))
+        out = said(m, "cat /data/reveils")
+        check("il est réglé", "repousse" not in out and "regle 17988712" in out, out)
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -1102,6 +1183,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

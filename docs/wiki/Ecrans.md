@@ -24,6 +24,14 @@ L'écran suit le doigt pendant les gestes. Chaque geste garde un bouton équival
 | :---: | :---: | :---: | :---: |
 | <img src="images/wifi-connecte.png" width="200" alt="Le réseau connecté et ceux à portée"> | <img src="images/wifi-etapes.png" width="200" alt="Les trois étapes de la connexion"> | <img src="images/wifi-refus.png" width="200" alt="La saisie est gardée après un refus"> | <img src="images/eteindre.png" width="200" alt="Redémarrer, Éteindre ou Annuler"> |
 
+## La mise à jour de Rustine
+
+Chaque version est une affiche avec son grand numéro. Rustine cherche une fois par jour, et n'installe rien toute seule. Si une version démarre mal, celle d'avant revient. Les numéros et les nouveautés de ces images sont inventés.
+
+| Disponible | Téléchargement | Premier démarrage | Retour en arrière |
+| :---: | :---: | :---: | :---: |
+| <img src="images/version-disponible.png" width="200" alt="Une affiche jaune et la liste des nouveautés"> | <img src="images/version-telechargement.png" width="200" alt="Un cadran de points qui avance"> | <img src="images/version-arrivee.png" width="200" alt="Le numéro de la version en très grand"> | <img src="images/version-revenue.png" width="200" alt="Rustine explique pourquoi elle est revenue"> |
+
 ## Les applis
 
 ### Horloge
@@ -31,6 +39,14 @@ L'écran suit le doigt pendant les gestes. Chaque geste garde un bouton équival
 | Heure | Minuteur | Terminé | Chronomètre |
 | :---: | :---: | :---: | :---: |
 | <img src="images/horloge-heure.png" width="200" alt="Un cadran de soixante points"> | <img src="images/horloge-minuteur.png" width="200" alt="Le temps qui reste, avec une pastille sur le cadran"> | <img src="images/horloge-termine.png" width="200" alt="Un écran tout orange"> | <img src="images/horloge-chrono.png" width="200" alt="Le chronomètre et ses tours"> |
+
+### Réveil
+
+Un point du cadran vaut douze minutes de la nuit qui reste. C'est le système qui sonne : l'appli peut être fermée, et l'écran éteint.
+
+| La nuit qui reste | Régler | L'heure de se lever |
+| :---: | :---: | :---: |
+| <img src="images/reveil-nuit.png" width="200" alt="Un cadran, 7 h 32 de sommeil, et deux réveils"> | <img src="images/reveil-reglage.png" width="200" alt="Une pastille à tourner pour choisir, et les sept jours"> | <img src="images/reveil-sonne.png" width="200" alt="Un écran orange, avec un grand bouton Encore 10 minutes"> |
 
 ### Bloc-notes, Snake, Dessin et Terminal
 

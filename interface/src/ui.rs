@@ -7,15 +7,17 @@ use std::{
 
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
+    clock::Clock,
     dialog::{Answer, Dialog},
     icons,
-    protocol::{About, Access, Header, Needs, Outcome, STORE, Wanted},
+    protocol::{ALARMS, About, Access, Activity, Header, Needs, Outcome, STORE, Wanted},
     theme, units,
     widgets::{Kind, Phase, Press, Touch},
 };
 use son::Sound;
 
 use crate::{
+    alarms::{News, Ring},
     alerts::{Alerts, Remedy},
     app::{App, BAR, Order, Place, Request, TOP},
     banner::{Anchor, Banner, Content, Picture, Reply},
@@ -33,9 +35,11 @@ use crate::{
     phone::{self, Errand, Phone, Stop},
     poster::Arrival,
     preferences::Preferences,
+    ringing::{self, Ringing},
     shade::{Shade, Wish, volume_percent},
     store::{self, Change},
     switcher::{self, Recents, Switcher},
+    version_page::now,
     watch::{THRIFTY, Watch, alert},
     welcome::{self, Welcome},
 };
@@ -166,6 +170,8 @@ enum Cover {
     Welcome(Welcome),
     /// Une nouvelle version vient de démarrer.
     Arrival(Arrival),
+    /// Un réveil sonne : il est dans [`Ui::ringing`], que rien d'autre ne peut retirer.
+    Alarm,
 }
 
 /// Toute l'interface.
@@ -184,6 +190,8 @@ pub struct Ui {
     /// Question posée, et ce que fait chaque réponse.
     dialog: Option<(Dialog, Vec<Deed>)>,
     cover: Option<Cover>,
+    /// Réveil qui sonne, et vrai si l'écran était éteint ou verrouillé avant lui.
+    ringing: Option<(Ringing, bool)>,
     /// Il faut taper le code avant de voir autre chose que l'écran verrouillé.
     locked: bool,
     alerts: Alerts,
@@ -241,6 +249,7 @@ impl Ui {
             current: None,
             dialog: None,
             cover: None,
+            ringing: None,
             locked,
             alerts: Alerts::default(),
             watch: Watch::default(),
@@ -287,7 +296,7 @@ impl Ui {
         let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
         // L'ordre de la maquette, puis les autres.
         let rank = |id: &str| {
-            ["horloge", "bloc-notes", "snake", STORE]
+            ["horloge", ALARMS, "bloc-notes", "snake", STORE]
                 .iter()
                 .position(|x| *x == id)
         };
@@ -393,9 +402,163 @@ impl Ui {
                     Request::Crashed(busy) => self.crashed(index, busy),
                     Request::Network(reason) => self.ask_network(index, &reason),
                     Request::Store(order) => self.serve_store(index, order),
+                    Request::Alarms(_) | Request::Unsnooze if !self.keeps_alarms(index) => {
+                        log("seul le Reveil de Rustine peut sonner");
+                    }
+                    Request::Alarms(alarms) => {
+                        self.phone.alarms.set(alarms, now());
+                        self.tell_snooze(index);
+                    }
+                    Request::Unsnooze => {
+                        self.phone.alarms.forget_snooze();
+                        self.tell_snooze(index);
+                    }
                 }
             }
         }
+    }
+
+    /// Vrai pour l'appli Réveil livrée avec Rustine.
+    fn keeps_alarms(&self, index: usize) -> bool {
+        let app = self.apps.get(index).and_then(|app| app.package());
+        app.is_some_and(|package| package.is_system() && package.id == ALARMS)
+    }
+
+    fn tell_snooze(&mut self, index: usize) {
+        let at = self.phone.alarms.snoozed();
+        if let Some(app) = self.apps.get_mut(index) {
+            app.snoozed(at);
+        }
+    }
+
+    /// Fait sonner les réveils. À appeler au moins chaque seconde.
+    fn follow_alarms(&mut self) {
+        if self.stopping || self.logo_until.is_some() {
+            return;
+        }
+        if self.ringing.is_none() {
+            match self.phone.alarms.look(now()) {
+                Some(News::Ring(ring)) => self.start_ringing(ring),
+                Some(News::Missed(at)) => {
+                    let hour = Clock::at(at).time();
+                    log(&format!("reveil de {hour} manque"));
+                    let detail = format!("{hour}, le téléphone était éteint");
+                    self.tell("reveil", self.alarm_icon(), "Réveil manqué", &detail);
+                }
+                None => {}
+            }
+        }
+        let Some((ringing, _)) = &mut self.ringing else {
+            return;
+        };
+        let now = Instant::now();
+        if ringing.is_ignored(now) {
+            self.end_ringing(None);
+            return;
+        }
+        if let Some((volume, vibration)) = ringing.beat(now, self.phone.preferences().volume) {
+            self.phone.play_at(Sound::Ring, volume);
+            self.phone.throb(vibration);
+        }
+        // Une appli qui demande l'accueil, par exemple, a pu le découvrir.
+        if !matches!(self.cover, Some(Cover::Alarm)) {
+            self.show_ringing();
+        }
+    }
+
+    fn start_ringing(&mut self, ring: Ring) {
+        log(&format!("reveil de {}", Clock::at(ring.wanted).time()));
+        let locked = matches!(self.cover, Some(Cover::Lock(_) | Cover::Code(_)));
+        let before = locked || self.phone.is_asleep();
+        self.ringing = Some((Ringing::new(ring), before));
+        self.show_ringing();
+        self.phone.flash();
+    }
+
+    fn show_ringing(&mut self) {
+        self.cut_motion();
+        self.dialog = None;
+        if self.cover.replace(Cover::Alarm).is_none()
+            && !self.phone.is_asleep()
+            && let Some(app) = self.shown_app()
+        {
+            app.sleep();
+        }
+        // Un doigt déjà posé visait autre chose.
+        for finger in self.fingers.iter_mut().flatten() {
+            finger.target = Target::Nobody;
+        }
+        self.home.release();
+        self.redraw = true;
+        if self.phone.is_asleep() {
+            self.draw();
+            self.phone.wake();
+        }
+    }
+
+    /// Le réveil se tait. Sans réponse, il insiste plus tard, ou abandonne.
+    fn end_ringing(&mut self, answer: Option<ringing::Answer>) {
+        let Some((ringing, locked)) = self.ringing.take() else {
+            return;
+        };
+        let ring = ringing.ring;
+        let alarms = &mut self.phone.alarms;
+        match answer {
+            Some(ringing::Answer::Stop) => {
+                log("reveil arrete");
+                alarms.stop(now());
+            }
+            Some(ringing::Answer::Snooze) => {
+                log("reveil repousse");
+                alarms.snooze(ring, now());
+            }
+            None => {
+                log("reveil sans reponse");
+                if !alarms.ignore(ring, now()) {
+                    let hour = Clock::at(ring.wanted).time();
+                    let detail = format!("{hour}, resté sans réponse");
+                    self.tell("reveil", self.alarm_icon(), "Réveil", &detail);
+                }
+            }
+        }
+        self.phone.stop_signal();
+        self.cover = None;
+        if !locked {
+            self.uncover();
+        } else if answer == Some(ringing::Answer::Stop) {
+            self.cover = Some(Cover::Lock(Lock::default()));
+            self.redraw = true;
+        } else {
+            self.fall_asleep();
+        }
+        // Un minuteur a pu finir pendant ce temps.
+        let waiting =
+            |app: &dyn App| app.needs().alarm && app.package().is_some_and(Package::is_system);
+        if let Some(index) = self.apps.iter().position(|app| waiting(app.as_ref())) {
+            self.bring_forward(index);
+        }
+    }
+
+    fn alarm_icon(&self) -> icons::Icon {
+        let app = self.place_of(ALARMS).and_then(|index| self.apps.get(index));
+        app.map_or(icons::ALERT, |app| app.icon())
+    }
+
+    /// Le prochain réveil, s'il sonne dans moins d'un jour.
+    fn coming_alarm(&self) -> Option<Ring> {
+        let ring = self.phone.alarms.next()?;
+        (ring.at - now() < 86_400).then_some(ring)
+    }
+
+    /// Ce qu'un arrêt fait perdre.
+    fn stop_loss(&self) -> String {
+        self.coming_alarm().map_or_else(
+            || CLOSING.to_owned(),
+            |ring| {
+                let hour = Clock::at(ring.at).time();
+                format!("{CLOSING} Éteint, le téléphone ne sonnera pas à {hour}.")
+            },
+        )
     }
 
     /// Une appli veut aller sur internet. On ne pose la question qu'une fois, et seulement
@@ -602,6 +765,7 @@ impl Ui {
             self.answer_store(Outcome::Declined);
         }
         let calm = self.dialog.is_none()
+            && self.ringing.is_none()
             && self.motion.is_none()
             && !matches!(self.cover, Some(Cover::Switcher(_)))
             && self.fingers.iter().all(Option::is_none);
@@ -663,7 +827,8 @@ impl Ui {
     }
 
     fn bring_forward(&mut self, index: usize) {
-        if self.stopping || self.logo_until.is_some() {
+        // Un réveil passe avant : elle reviendra quand il se taira.
+        if self.stopping || self.logo_until.is_some() || self.ringing.is_some() {
             return;
         }
         self.cut_motion();
@@ -804,6 +969,7 @@ impl Ui {
             .chain(held)
             .chain(self.pause())
             .chain(self.phone.updates.deadline())
+            .chain(self.ringing.as_ref().map(|(ringing, _)| ringing.deadline()))
             .chain(self.due.as_ref().map(|_| now + motion::FRAME))
             .map(|when| when.saturating_duration_since(now))
             .fold(idle, Duration::min)
@@ -844,6 +1010,7 @@ impl Ui {
             self.top_changed = true;
         }
         self.follow_held_fingers();
+        self.follow_alarms();
         self.keep_locked();
         self.rest();
         let Some((since, long)) = &mut self.power else {
@@ -907,7 +1074,10 @@ impl Ui {
 
     /// Tant que le code n'est pas tapé, rien ne reste découvert, sauf une alarme.
     fn keep_locked(&mut self) {
-        let covered = matches!(self.cover, Some(Cover::Lock(_) | Cover::Code(_)));
+        let covered = matches!(
+            self.cover,
+            Some(Cover::Lock(_) | Cover::Code(_) | Cover::Alarm)
+        );
         if !self.locked || covered || self.logo_until.is_some() {
             return;
         }
@@ -940,7 +1110,8 @@ impl Ui {
     fn rest(&mut self) {
         let locked = matches!(self.cover, Some(Cover::Lock(_) | Cover::Code(_)));
         let held = self.fingers.iter().any(Option::is_some) || self.power.is_some();
-        if self.phone.is_asleep() || self.logo_until.is_some() || (held && !locked) {
+        let busy = self.logo_until.is_some() || self.ringing.is_some();
+        if self.phone.is_asleep() || busy || (held && !locked) {
             return;
         }
         let (limit, warning) = if locked {
@@ -999,8 +1170,16 @@ impl Ui {
             } => {
                 // Un appui long a déjà agi : le lever ne fait rien de plus.
                 if let Some((_, false)) = self.power.take() {
-                    self.toggle_screen();
+                    if self.ringing.is_some() {
+                        self.end_ringing(Some(ringing::Answer::Snooze));
+                    } else {
+                        self.toggle_screen();
+                    }
                 }
+            }
+            // N'importe quel bouton fait taire un réveil, pour dix minutes.
+            Event::Button { pressed: true, .. } if self.ringing.is_some() => {
+                self.end_ringing(Some(ringing::Answer::Snooze));
             }
             Event::Button {
                 button,
@@ -1165,7 +1344,8 @@ impl Ui {
                 Some(Cover::Switcher(_)) => {
                     Edge::at(state.start, self.canvas.height()) == Some(Edge::Bottom)
                 }
-                Some(Cover::Welcome(_) | Cover::Arrival(_) | Cover::Code(_)) | None => false,
+                Some(Cover::Welcome(_) | Cover::Arrival(_) | Cover::Code(_) | Cover::Alarm)
+                | None => false,
             }
     }
 
@@ -1478,6 +1658,13 @@ impl Ui {
             Some(Cover::Lock(lock)) => {
                 lock.touch(touch);
             }
+            Some(Cover::Alarm) => {
+                let answer = (self.ringing.as_mut())
+                    .and_then(|(ringing, _)| ringing.touch(touch, Instant::now()));
+                if answer.is_some() {
+                    self.end_ringing(answer);
+                }
+            }
             Some(Cover::Code(keypad)) => {
                 if let Some(digits) = keypad.touch(touch)
                     && self.phone.try_code(&digits)
@@ -1676,8 +1863,9 @@ impl Ui {
 
     /// Demande confirmation avant un arrêt choisi dans une appli.
     fn ask(&mut self, stop: Stop) {
+        let loss = self.stop_loss();
         let (question, detail, verb) = match stop {
-            Stop::PowerOff => ("Éteindre le téléphone ?", CLOSING, TURN_OFF),
+            Stop::PowerOff => ("Éteindre le téléphone ?", loss.as_str(), TURN_OFF),
             Stop::Reboot => ("Redémarrer le téléphone ?", CLOSING, RESTART),
             Stop::Fastboot => (
                 "Installer une version ?",
@@ -1753,7 +1941,7 @@ impl Ui {
             Answer::new(TURN_OFF).icon(icons::POWER_OFF),
             Answer::new(CANCEL),
         ];
-        let dialog = Dialog::new("Arrêter le téléphone ?", CLOSING, answers);
+        let dialog = Dialog::new("Arrêter le téléphone ?", &self.stop_loss(), answers);
         self.pose(
             dialog,
             vec![
@@ -1956,12 +2144,19 @@ impl Ui {
         let small = in_app
             || matches!(
                 self.cover,
-                Some(Cover::Shade(_) | Cover::Switcher(_) | Cover::Code(_) | Cover::Arrival(_))
+                Some(
+                    Cover::Shade(_)
+                        | Cover::Switcher(_)
+                        | Cover::Code(_)
+                        | Cover::Arrival(_)
+                        | Cover::Alarm
+                )
             );
         let name = (!small).then_some("Rustine");
         let unread = self.alerts.unread() > 0;
         let paper = match &self.cover {
             Some(Cover::Arrival(arrival)) => Some(arrival.colors()),
+            Some(Cover::Alarm) => Some(Ringing::colors()),
             _ => alarm.then(|| bars::colors(true)),
         };
         bars::status(canvas, &self.phone.status, name, unread, paper);
@@ -1969,8 +2164,26 @@ impl Ui {
 
     /// Ce qui couvre l'écran, puis le volume.
     fn draw_cover(&mut self, full: bool) {
+        let alarm = self.coming_alarm().map(|ring| {
+            let hour = Clock::at(ring.at).time();
+            let activity = Activity {
+                name: "Réveil".to_owned(),
+                detail: if ring.is_snoozed() {
+                    format!("Repoussé à {hour}")
+                } else {
+                    format!("À {hour}")
+                },
+                loss: String::new(),
+            };
+            (self.alarm_icon(), activity)
+        });
         let (canvas, phone) = (&mut self.canvas, &self.phone);
         match &mut self.cover {
+            Some(Cover::Alarm) => {
+                if let Some((ringing, _)) = &mut self.ringing {
+                    ringing.draw(canvas, phone.status.clock, full);
+                }
+            }
             Some(Cover::Shade(shade)) => {
                 shade.draw(canvas, phone, (&self.alerts, self.recents.count()), full);
             }
@@ -1991,7 +2204,7 @@ impl Ui {
                 });
                 let content = lock::Content {
                     clock: phone.status.clock,
-                    activities: activities.collect(),
+                    activities: activities.chain(alarm).collect(),
                     unread: self.alerts.unread(),
                 };
                 lock.draw(canvas, content, full);
@@ -3037,6 +3250,86 @@ mod tests {
         ui.cover = ui.under_lock();
         ui.redraw = true;
         capture(&mut ui, "code-attente");
+        Ok(())
+    }
+
+    /// Une interface avec l'appli Réveil, et un réveil qui doit sonner maintenant.
+    fn sleeper() -> Result<Ui, &'static str> {
+        let mut ui = ui()?;
+        ui.apps.push(Box::new(Busy {
+            package: Some(Package::invented(ALARMS, "Réveil")),
+            ..Busy::default()
+        }));
+        let alarm = appli::alarm::Alarm {
+            once: now(),
+            ..Default::default()
+        };
+        ui.phone.alarms.set(vec![alarm], now() - 60);
+        Ok(ui)
+    }
+
+    #[test]
+    fn a_ringing_alarm_covers_everything_until_it_is_answered() -> Result<(), &'static str> {
+        let mut ui = sleeper()?;
+        let code = crate::code::Code::new("2580").map_err(|_| "hasard")?;
+        ui.phone.set_code(Some(code)).map_err(|_| "disque")?;
+        ui.fall_asleep();
+        ui.follow_alarms();
+        ui.keep_locked();
+        assert!(!ui.phone.is_asleep() && matches!(ui.cover, Some(Cover::Alarm)));
+        capture(&mut ui, "reveil-sonne");
+        // Rien ne le chasse : ni une appli, ni la veille, ni un appui trop rapide.
+        ui.show_screen(None);
+        ui.follow_alarms();
+        ui.used_at = ui.used_at.checked_sub(AWAKE).ok_or("horloge trop jeune")?;
+        ui.rest();
+        tap(&mut ui, 180.0, 720.0);
+        assert!(!ui.phone.is_asleep() && matches!(ui.cover, Some(Cover::Alarm)));
+
+        if let Some((ringing, _)) = &mut ui.ringing {
+            ringing.settle();
+        }
+        tap(&mut ui, 180.0, 644.0);
+        assert!(ui.ringing.is_none() && ui.phone.is_asleep());
+        ui.phone.alarms.forget_snooze();
+
+        let mut ui = sleeper()?;
+        ui.fall_asleep();
+        ui.follow_alarms();
+        // Power : encore dix minutes, et l'écran verrouillé le dit.
+        for pressed in [true, false] {
+            let button = Button::Power;
+            ui.handle(Event::Button { button, pressed });
+        }
+        assert!(ui.ringing.is_none() && ui.phone.is_asleep());
+        assert!(ui.phone.alarms.snoozed().is_some_and(|at| at > now() + 590));
+        ui.toggle_screen();
+        capture(&mut ui, "reveil-repousse");
+        ui.ask_how_to_stop();
+        capture(&mut ui, "reveil-arret");
+
+        // « Arrêter » ne montre rien de ce que le code protège.
+        let mut ui = sleeper()?;
+        ui.phone.set_code(Some(code)).map_err(|_| "disque")?;
+        ui.fall_asleep();
+        ui.follow_alarms();
+        ui.end_ringing(Some(ringing::Answer::Stop));
+        assert!(ui.locked && matches!(ui.cover, Some(Cover::Lock(_))));
+        ui.follow_alarms();
+        assert!(ui.ringing.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_alarm_gives_the_screen_back() -> Result<(), &'static str> {
+        let mut ui = sleeper()?;
+        ui.show_screen(Some(3));
+        ui.follow_alarms();
+        ui.end_ringing(Some(ringing::Answer::Snooze));
+        assert!(ui.cover.is_none() && !ui.phone.is_asleep());
+        assert_eq!(ui.current, Some(3));
+        // Une autre appli n'a pas le droit de faire sonner le téléphone.
+        assert!(ui.keeps_alarms(4) && !ui.keeps_alarms(3));
         Ok(())
     }
 

@@ -109,6 +109,40 @@ impl Clock {
         usize::try_from(self.minute).unwrap_or(0)
     }
 
+    /// Heure, de 0 à 23.
+    #[must_use]
+    pub fn hour(&self) -> usize {
+        usize::try_from(self.hour).unwrap_or(0)
+    }
+
+    /// Jour de la semaine, de 0 pour lundi à 6.
+    #[must_use]
+    pub fn weekday(&self) -> usize {
+        usize::try_from(self.weekday).unwrap_or(0)
+    }
+
+    /// Par exemple « Vendredi ».
+    #[must_use]
+    pub fn weekday_name(&self) -> &'static str {
+        name(&WEEKDAYS, self.weekday)
+    }
+
+    /// Secondes depuis 1970 quand il sera cette minute de la journée, `ahead` jours après celui
+    /// de `seconds`. Une heure sautée au printemps compte comme la suivante ; une heure qui
+    /// revient en automne, comme la première des deux.
+    #[must_use]
+    pub fn moment(seconds: i64, ahead: u8, minute: u16) -> i64 {
+        let offset = |at: i64| HOUR * if Self::at(at).summer { 2 } else { 1 };
+        let today = seconds.saturating_add(offset(seconds)).div_euclid(DAY);
+        let local = (today + i64::from(ahead)) * DAY + i64::from(minute) * 60;
+        let summer = local - 2 * HOUR;
+        if offset(summer) == 2 * HOUR {
+            summer
+        } else {
+            local - HOUR
+        }
+    }
+
     /// Vrai à l'heure d'été.
     #[must_use]
     pub fn is_summer(&self) -> bool {
@@ -128,7 +162,8 @@ impl Clock {
     }
 
     /// Par exemple « 1er janvier ».
-    fn short_date(&self) -> String {
+    #[must_use]
+    pub fn short_date(&self) -> String {
         let suffix = if self.day == 1 { "er" } else { "" };
         format!("{}{suffix} {}", self.day, name(&MONTHS, self.month - 1))
     }
@@ -188,6 +223,25 @@ mod tests {
     fn text(seconds: i64) -> String {
         let clock = Clock::at(seconds);
         format!("{} {}", clock.date(), clock.time())
+    }
+
+    #[test]
+    fn finds_the_moment_of_an_hour() {
+        let friday = 1_798_830_779; // vendredi 1er janvier, 20:12
+        for (from, ahead, minute, expected) in [
+            (friday, 0, 7 * 60 + 15, "Vendredi 1er janvier 07:15"),
+            (friday, 1, 7 * 60 + 15, "Samedi 2 janvier 07:15"),
+            (friday, 7, 0, "Vendredi 8 janvier 00:00"),
+            // La nuit du passage à l'heure d'été, puis celle de l'heure d'hiver.
+            (1_806_195_599, 0, 2 * 60 + 30, "Dimanche 28 mars 03:30"),
+            (1_806_195_599, 0, 7 * 60, "Dimanche 28 mars 07:00"),
+            (1_824_944_399, 0, 7 * 60, "Dimanche 31 octobre 07:00"),
+        ] {
+            assert_eq!(text(Clock::moment(from, ahead, minute)), expected);
+        }
+        // 02:30 existe deux fois ce jour-là : la première compte.
+        let twice = Clock::moment(1_824_944_399, 0, 2 * 60 + 30);
+        assert!(twice < 1_824_944_400);
     }
 
     #[test]
