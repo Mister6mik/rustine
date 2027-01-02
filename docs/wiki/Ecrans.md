@@ -128,6 +128,14 @@ Les livres reçus par Dépôt, en EPUB sans verrou ou en texte, sont rangés sur
 | :---: | :---: | :---: | :---: |
 | <img src="images/lecture-etagere.png" width="200" alt="Neuf dos de livres de couleurs différentes, sur deux planches"> | <img src="images/lecture-page.png" width="200" alt="Le début d'un chapitre, et treize points en bas"> | <img src="images/lecture-grandes.png" width="200" alt="Le même texte, plus grand, sur fond clair"> | <img src="images/lecture-reglages.png" width="200" alt="La taille, l'interligne et la liste des chapitres"> |
 
+### Dictaphone
+
+Un appui sur le micro, et ça enregistre. La pastille suit la voix et laisse un trait par instant. Le bouton du milieu garde, la croix jette après une question, et la pause éteint vraiment le micro. L'enregistrement continue écran éteint : un micro orange reste alors près de l'heure, et l'écran verrouillé dit qui écoute. L'appli est dans le magasin, et demande Rustine 25.
+
+| J'enregistre | En pause | Les enregistrements | Un nom |
+| :---: | :---: | :---: | :---: |
+| <img src="images/dictaphone-voix.png" width="200" alt="Quatre secondes, des traits et la pastille orange"> | <img src="images/dictaphone-pause.png" width="200" alt="La pastille devient grise"> | <img src="images/dictaphone-liste.png" width="200" alt="Trois enregistrements, et un gros bouton micro"> | <img src="images/dictaphone-renommer.png" width="200" alt="Un champ vide et le clavier"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.

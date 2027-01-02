@@ -1,4 +1,5 @@
-//! Ce qu'une appli fait entendre : 48 000 trames par seconde, deux voies de 16 bits.
+//! Ce qu'une appli fait entendre : 48 000 trames par seconde, deux voies de 16 bits. Et ce
+//! qu'elle entend par le micro, sur une seule voie.
 //!
 //! L'appli dit qu'elle joue avec [`System::set_media`](crate::program::System::set_media), puis
 //! écrit dans [`Output`] depuis un autre fil que celui de l'écran. C'est l'écriture qui donne le
@@ -8,7 +9,7 @@
 use std::{
     env,
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::fd::{FromRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -16,7 +17,7 @@ use std::{
 
 use nix::fcntl::{FcntlArg, fcntl};
 
-use crate::protocol::SOUND;
+use crate::protocol::{SOUND, VOICE};
 
 /// Trames par seconde.
 pub const RATE: u32 = 48_000;
@@ -80,6 +81,53 @@ impl Output {
         let bytes = samples.iter().flat_map(|sample| sample.to_le_bytes());
         self.bytes.extend(bytes);
         self.pipe.write_all(&self.bytes)
+    }
+}
+
+/// Ce qu'entend le micro : [`RATE`] échantillons par seconde, sur une voie. Rien n'arrive tant que
+/// l'appli n'a pas appelé [`System::listen`](crate::program::System::listen).
+#[derive(Debug)]
+pub struct Input {
+    pipe: File,
+    bytes: Vec<u8>,
+}
+
+impl Input {
+    /// Prend le micro. `None` sans l'accord de l'utilisateur, ou s'il est déjà pris.
+    #[must_use]
+    pub fn take() -> Option<Self> {
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        let number: RawFd = env::var(VOICE).ok()?.parse().ok()?;
+        if number < 3 || TAKEN.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        // SAFETY: comme pour `Output::take` : ce descripteur est à nous seuls, et `TAKEN`
+        // garantit qu'il n'a qu'un propriétaire.
+        let pipe = unsafe { OwnedFd::from_raw_fd(number) };
+        Some(Self::new(pipe.into()))
+    }
+
+    /// Lit dans ce fichier, pour un essai sans téléphone.
+    #[must_use]
+    pub fn new(pipe: File) -> Self {
+        let bytes = Vec::new();
+        Self { pipe, bytes }
+    }
+
+    /// Remplit `samples`. Attend qu'il y ait de quoi : à appeler depuis un autre fil que celui de
+    /// l'écran. Ce qui n'est pas lu à temps est perdu.
+    ///
+    /// # Errors
+    ///
+    /// Si l'interface s'est arrêtée.
+    pub fn hear(&mut self, samples: &mut [i16]) -> io::Result<()> {
+        self.bytes.resize(samples.len() * 2, 0);
+        self.pipe.read_exact(&mut self.bytes)?;
+        let (pairs, _) = self.bytes.as_chunks::<2>();
+        for (place, bytes) in samples.iter_mut().zip(pairs) {
+            *place = i16::from_le_bytes(*bytes);
+        }
+        Ok(())
     }
 }
 

@@ -19,8 +19,8 @@ use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
     protocol::{
-        About, Access, Activity, FILES, FromApp, Header, INTERNET, Media, Needs, Outcome, SIZE,
-        SOUND, ToApp, post, receive,
+        About, Access, Activity, FILES, FromApp, Header, INTERNET, MICROPHONE, Media, Needs,
+        Outcome, SIZE, SOUND, ToApp, VOICE, post, receive,
     },
     theme::{self, Look, Rgb},
     widgets::Touch,
@@ -57,6 +57,9 @@ struct Link {
     screen: File,
     /// Ce qu'il joue. La lecture n'attend jamais.
     sound: File,
+    /// Où écrire ce qu'entend le micro, avec l'accord de l'utilisateur. L'écriture n'attend
+    /// jamais.
+    voice: Option<File>,
 }
 
 /// Une appli installée.
@@ -77,6 +80,8 @@ pub struct External {
     look: Look,
     rights: Rights,
     media: Media,
+    /// Elle veut écouter le micro.
+    listens: bool,
     /// Dernier volume qu'elle connaît.
     volume: Option<u8>,
     /// Copie de la dernière image, et taille d'une ligne.
@@ -110,6 +115,7 @@ impl External {
             look,
             rights: Rights::default(),
             media: Media::Off,
+            listens: false,
             volume: None,
             image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
             width,
@@ -151,7 +157,22 @@ impl External {
                 Access::Allowed => drop(command.env(name, "oui")),
             }
         }
+        let microphone = match self.rights.microphone {
+            Access::Unknown => "demander",
+            Access::Refused => "non",
+            Access::Allowed => "oui",
+        };
+        command.env(MICROPHONE, microphone);
         confine(&mut command, user, self.rights);
+        let voice = if self.rights.given().microphone {
+            let (heard, voice) = io::pipe()?;
+            fcntl(&voice, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+            command.env(VOICE, heard.as_raw_fd().to_string());
+            hand_over(&mut command, heard.into());
+            Some(File::from(OwnedFd::from(voice)))
+        } else {
+            None
+        };
         hand_over(&mut command, played.into());
         let child = command.spawn()?;
         // Notre bout d'écriture part avec `command` : sinon la fin de l'appli passerait inaperçue.
@@ -161,6 +182,7 @@ impl External {
             socket: ours,
             screen,
             sound: OwnedFd::from(sound).into(),
+            voice,
         })
     }
 
@@ -203,6 +225,7 @@ impl External {
         let busy = self.activity.take().is_some();
         self.needs = Needs::default();
         self.media = Media::Off;
+        self.listens = false;
         self.volume = None;
         self.answer_before = None;
         self.header = Header::new(&self.package.name);
@@ -254,6 +277,12 @@ impl External {
             FromApp::AskFiles(reason) => {
                 self.requests.push(Request::Access(Right::Files, reason));
             }
+            FromApp::AskMicrophone(reason) => {
+                self.requests
+                    .push(Request::Access(Right::Microphone, reason));
+            }
+            FromApp::Listen(on) => self.listens = on,
+            FromApp::Rewire => self.requests.push(Request::Rewire),
             FromApp::Ask(wanted) => self.requests.push(Request::Store(Order::Ask(wanted))),
             FromApp::Install(from) => self.requests.push(Request::Store(Order::Install(from))),
             FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
@@ -330,6 +359,9 @@ impl App for External {
             if old.files != rights.files {
                 self.refuse(Right::Files);
             }
+            if old.microphone != rights.microphone {
+                self.refuse(Right::Microphone);
+            }
             return;
         }
         // Les droits d'un programme se décident à son lancement.
@@ -350,6 +382,7 @@ impl App for External {
         self.post(match right {
             Right::Internet => ToApp::Network(false),
             Right::Files => ToApp::Files(false),
+            Right::Microphone => ToApp::Microphone(false),
         });
     }
 
@@ -375,6 +408,23 @@ impl App for External {
             .try_clone()
             .inspect_err(|e| log(&format!("{} : son : {e}", self.package.id)))
             .ok()
+    }
+
+    fn listens(&self) -> bool {
+        self.listens && self.link.as_ref().is_some_and(|link| link.voice.is_some())
+    }
+
+    fn voice(&self) -> Option<File> {
+        let voice = self.link.as_ref()?.voice.as_ref()?;
+        voice
+            .try_clone()
+            .inspect_err(|e| log(&format!("{} : micro : {e}", self.package.id)))
+            .ok()
+    }
+
+    fn deafen(&mut self) {
+        self.listens = false;
+        self.post(ToApp::Deaf);
     }
 
     fn set_playing(&mut self, play: bool) {

@@ -3,11 +3,12 @@
 //! - `son` relève ce que la carte son sait faire, sans rien changer. Le relevé s'affiche et
 //!   reste dans `/data/son.txt`.
 //! - `son essai` joue une sonnerie par chaque chemin connu, en disant son numéro.
+//! - `son micro` écoute deux secondes par chaque chemin du micro, et dit ce qu'il a entendu.
 //! - `son choisir 2` retient le chemin numéro 2 pour tous les sons de Rustine.
 
 use std::{env, fs, io, path::Path, process::ExitCode, thread, time::Duration};
 
-use son::{CHOICE, Route, Sound, Speaker, control};
+use son::{CHOICE, Microphone, Route, Sound, Speaker, control};
 
 const REPORT: &str = "/data/son.txt";
 /// Dossier où le fabricant décrit les chemins du son. Il est ouvert avec le Wi-Fi.
@@ -22,9 +23,10 @@ fn main() -> ExitCode {
     match words.as_slice() {
         [] => describe(),
         ["essai"] => try_all(),
+        ["micro"] => hear_all(),
         ["choisir", number] => choose(number),
         _ => {
-            eprintln!("Usage : son, son essai, ou son choisir <numéro>");
+            eprintln!("Usage : son, son essai, son micro, ou son choisir <numéro>");
             ExitCode::FAILURE
         }
     }
@@ -52,6 +54,30 @@ fn play(route: &'static Route) -> io::Result<()> {
     let speaker = Speaker::open(route)?;
     speaker.play(&Sound::Ring.samples(LEVEL))?;
     speaker.finish()
+}
+
+/// Écoute par chaque chemin du micro. Rien n'est gardé.
+fn hear_all() -> ExitCode {
+    println!("Parle ou siffle pendant tout l'essai.");
+    for (index, trail) in son::trails().into_iter().enumerate() {
+        let name = trail.name.clone();
+        let heard = Microphone::open(trail).and_then(|mut microphone| {
+            let mut peak = 0;
+            // Une centaine de blocs, sans les premiers : l'allumage claque.
+            for block in 0..94 {
+                let loudest = microphone.hear()?.iter().map(|s| s.unsigned_abs()).max();
+                if block > 10 {
+                    peak = peak.max(loudest.unwrap_or(0));
+                }
+            }
+            Ok(peak)
+        });
+        match heard {
+            Ok(peak) => println!("Micro {} : {name} : maximum {peak}", index + 1),
+            Err(e) => println!("Micro {} : {name} : {e}", index + 1),
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Retient un chemin.

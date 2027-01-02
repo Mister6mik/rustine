@@ -45,16 +45,16 @@ nix::ioctl_write_ptr_bad!(
 pub fn confine(command: &mut Command, user: u32, rights: Rights) {
     let parent = std::process::id();
     let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
-    let (online, reads, writes) = rights.given();
+    let given = rights.given();
     let groups: Vec<_> = [
-        (online, INTERNET_GROUP),
-        (reads, files::READERS),
-        (reads && writes, files::WRITERS),
+        (given.internet, INTERNET_GROUP),
+        (given.reads, files::READERS),
+        (given.writes, files::WRITERS),
     ]
     .into_iter()
     .filter_map(|(given, group)| given.then_some(Gid::from_raw(group)))
     .collect();
-    let filtered = !online && is_enforced();
+    let filtered = !given.internet && is_enforced();
     // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
     // permises. La closure ne fait que des appels système directs, et n'alloue pas :
     // convertir un errno ou un `ErrorKind` en io::Error ne réserve pas de mémoire.

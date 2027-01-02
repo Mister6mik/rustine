@@ -62,6 +62,8 @@ pub struct Manifest {
     pub internet: bool,
     /// Ce qu'elle fera des fichiers reçus. Sans rien dire, elle ne pourra pas les demander.
     pub files: Sharing,
+    /// Vrai si l'appli demandera à écouter le micro. Sinon, elle ne pourra pas le demander.
+    pub microphone: bool,
 }
 
 /// Ce qu'une appli fait des fichiers reçus par le téléphone.
@@ -85,7 +87,7 @@ impl Manifest {
     /// Si une ligne est incorrecte, ou s'il manque l'identifiant, le nom ou la version.
     pub fn parse(text: &str) -> io::Result<Self> {
         let (mut id, mut name, mut version) = (None, None, None);
-        let (mut internet, mut files) = (false, Sharing::Nothing);
+        let (mut internet, mut files, mut microphone) = (false, Sharing::Nothing, false);
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -103,6 +105,7 @@ impl Manifest {
                 "nom" => name = Some(value),
                 "version" => version = Some(value),
                 "internet" => internet = value == "oui",
+                "micro" => microphone = value == "oui",
                 "fichiers" => {
                     files = match value.as_str() {
                         "lire" => Sharing::Read,
@@ -127,6 +130,7 @@ impl Manifest {
                 .ok_or_else(|| invalid("appli.toml : version absente ou trop longue"))?,
             internet,
             files,
+            microphone,
         })
     }
 }

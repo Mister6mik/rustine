@@ -50,6 +50,8 @@ pub struct Package {
     pub internet: bool,
     /// Ce qu'elle peut faire des fichiers reçus, une fois d'accord.
     pub files: Sharing,
+    /// Vrai si elle peut demander le micro.
+    pub microphone: bool,
     pub icon: Icon,
     pub program: PathBuf,
     /// Date du programme : elle change quand l'appli est remplacée.
@@ -74,6 +76,7 @@ impl Package {
             origin: String::new(),
             internet: true,
             files: Sharing::Read,
+            microphone: true,
             icon: appli::icons::WEATHER,
             program: Path::new(SYSTEM).join(id).join("appli"),
             modified: None,
@@ -154,6 +157,7 @@ fn open(folder: &Path) -> io::Result<Package> {
         origin: text(ORIGIN).unwrap_or_default(),
         internet: manifest.internet,
         files: manifest.files,
+        microphone: manifest.microphone,
         icon,
         program,
         modified: info.modified().ok(),

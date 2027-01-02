@@ -63,9 +63,13 @@ impl Flow {
             break;
         }
         if self.filled < self.bytes.len() {
-            // L'appli est en retard. Ce qui est déjà là attendra la suite.
-            self.gain = 0.0;
-            return !self.ending;
+            if !self.ending || self.filled < CHANNELS * 2 {
+                // L'appli est en retard. Ce qui est déjà là attendra la suite.
+                self.gain = 0.0;
+                return !self.ending;
+            }
+            // Elle est partie au milieu d'un bloc : il baisse jusqu'à sa dernière trame.
+            self.bytes.truncate(self.filled);
         }
         self.filled = 0;
         let level = f32::from(volume.min(LOUDEST)) / f32::from(LOUDEST);
@@ -78,9 +82,10 @@ impl Flow {
         let (pairs, _) = self.bytes.as_chunks::<2>();
         let (frames, _) = block.as_chunks_mut::<CHANNELS>();
         let (sources, _) = pairs.as_chunks::<CHANNELS>();
-        let steps = (1..=PERIOD).map(|step| {
+        let length = sources.len();
+        let steps = (1..=length).map(|step| {
             #[allow(clippy::cast_precision_loss, reason = "PERIOD vaut 1024")]
-            let part = step as f32 / PERIOD as f32;
+            let part = step as f32 / length as f32;
             start + (target - start) * part
         });
         for ((frame, source), gain) in frames.iter_mut().zip(sources).zip(steps) {
@@ -163,6 +168,18 @@ mod tests {
         assert_eq!(block.last(), Some(&10_000), "rien n'est perdu");
         drop(app);
         assert!(!flow.add(&mut block, 10, false));
+
+        // Partie au milieu d'un bloc, sa fin baisse au lieu de claquer.
+        let (mut flow, mut app) = pipe()?;
+        app.write_all(&steady(1))?;
+        assert!(flow.add(&mut block, 10, false));
+        app.write_all(steady(1).get(..2000).unwrap_or_default())?;
+        drop(app);
+        let mut block = [0; BLOCK];
+        assert!(!flow.add(&mut block, 10, false));
+        assert!(block.iter().take(100).all(|s| *s > 8000));
+        assert!(block.iter().skip(1000).all(|s| *s == 0));
+        assert!(block.iter().skip(900).all(|s| *s < 1100));
 
         let (mut flow, mut app) = pipe()?;
         app.write_all(&steady(2))?;

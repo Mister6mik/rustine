@@ -43,6 +43,8 @@ pub struct Status {
     pub usb: bool,
     /// Vrai si le Wi-Fi est connecté.
     pub wifi: bool,
+    /// Vrai si une appli écoute le micro.
+    pub microphone: bool,
 }
 
 /// Comment arrêter le téléphone.
@@ -102,6 +104,8 @@ pub struct Phone {
     grants: Grants,
     /// Applis qui ont demandé les fichiers reçus, et réponses.
     readers: Grants,
+    /// Applis qui ont demandé le micro, et réponses.
+    listeners: Grants,
     /// Joue les sons. `None` tant que rien n'a sonné.
     player: Option<Player>,
     /// Ce qu'on entend en continu.
@@ -135,6 +139,7 @@ impl Phone {
             let answers = |right: Right| Grants::read(Path::new(right.file())).unwrap_or_default();
             self.grants = answers(Right::Internet);
             self.readers = answers(Right::Files);
+            self.listeners = answers(Right::Microphone);
             if let Err(e) = files::prepare(Path::new(RECEIVED)) {
                 log(&format!("fichiers recus : {e}"));
             }
@@ -154,6 +159,7 @@ impl Phone {
                 ..reading.steadied(self.status.battery.as_ref())
             }),
             usb: usb_connected(),
+            microphone: self.status.microphone,
             wifi: (self.wifi.as_ref()).is_some_and(|state| state.phase == wifi::Phase::Connected),
         };
         self.updates.tick(status.wifi, version_page::now());
@@ -180,6 +186,7 @@ impl Phone {
         match right {
             Right::Internet => &self.grants,
             Right::Files => &self.readers,
+            Right::Microphone => &self.listeners,
         }
     }
 
@@ -187,6 +194,7 @@ impl Phone {
         match right {
             Right::Internet => &mut self.grants,
             Right::Files => &mut self.readers,
+            Right::Microphone => &mut self.listeners,
         }
     }
 
@@ -200,7 +208,7 @@ impl Phone {
 
     /// Oublie ce qui a été répondu à cette appli.
     pub fn forget_grant(&mut self, id: &str) {
-        for right in [Right::Internet, Right::Files] {
+        for right in Right::ALL {
             self.grants_mut(right).forget(id);
             self.save_grants(right);
         }
@@ -298,6 +306,11 @@ impl Phone {
             self.player = started.inspect_err(|e| log(&format!("son : {e}"))).ok();
         }
         self.player.as_ref()
+    }
+
+    /// Retient si une appli écoute le micro. Renvoie `true` si cela change.
+    pub fn set_listening(&mut self, listening: bool) -> bool {
+        std::mem::replace(&mut self.status.microphone, listening) != listening
     }
 
     /// Fait entendre ce qu'une appli envoie dans ce tuyau, ou plus rien.

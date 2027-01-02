@@ -1,6 +1,6 @@
-version 24
-taille 6480823
-sha256 8527ab428e7773216663a4cde56150c1cd90a992a5059d4b62202a3f5ee85d23
-nouveau Dépôt reçoit les fichiers de ton ordinateur par le Wi-Fi, sans rien y installer.
-nouveau Il affiche une adresse et un code, à taper dans le navigateur de l'ordinateur.
-nouveau Une appli ne lit les fichiers reçus qu'avec ton accord, comme pour internet.
+version 25
+taille 6507551
+sha256 09e8ea702f8756ea22a0aa013f72c2cfbe46dc9ef01ddbd6750cf19da50a7d99
+nouveau Le micro s'ouvre aux applis, et d'abord au Dictaphone, qui t'attend dans le magasin.
+nouveau Une appli n'écoute qu'avec ton accord, et un micro orange le montre en haut de l'écran.
+nouveau Une musique arrêtée au milieu d'une note ne claque plus.

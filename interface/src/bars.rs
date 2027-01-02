@@ -100,6 +100,12 @@ pub fn status(
     }
     if status.wifi {
         icons::draw(canvas, &icons::WIFI, at(x, 6.0), 20.0, ink);
+        x += 24.0;
+    }
+    // Personne n'est écouté à son insu.
+    if status.microphone {
+        let color = tint(theme::PATCH);
+        icons::draw(canvas, &icons::MICROPHONE, at(x, 6.0), 20.0, color);
     }
 
     // L'encoche du Wiko cache le milieu : l'état se résume à droite, sans mot. Les

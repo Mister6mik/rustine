@@ -28,6 +28,18 @@
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 4v16M4 12h16\"/>\n  <circle cx=\"16\" cy=\"16\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     },
     {
+      "id": "dictaphone",
+      "nom": "Dictaphone",
+      "version": "1.0.0",
+      "internet": false,
+      "phrase": "Un appui, et ça enregistre.",
+      "description": "Une idée, un air, une recette dictée. La pastille suit ta voix, et l'enregistrement continue écran éteint. Un micro orange reste alors près de l'heure. Demande Rustine 25.",
+      "couleur": "orange",
+      "taille": 819200,
+      "sha256": "cbba61ce3f0458dead6a981fd510bf2b889a78e01b9af6469f7550c9cc2fefa8",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M12 3a3.5 3.5 0 0 0-3.5 3.5v4a3.5 3.5 0 0 0 7 0v-4a3.5 3.5 0 0 0-3.5-3.5ZM5 11a7 7 0 0 0 14 0\"/>\n  <circle cx=\"12\" cy=\"20.5\" r=\"2\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
       "id": "lecture",
       "nom": "Lecture",
       "version": "1.0.0",

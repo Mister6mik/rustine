@@ -41,6 +41,13 @@ pub const SOUND: &str = "RUSTINE_SON";
 /// Variable d'environnement qui dit si l'appli peut ouvrir le dossier [`RECEIVED`] : `oui` ou
 /// `non`. Absente, la question n'a pas encore été posée.
 pub const FILES: &str = "RUSTINE_FICHIERS";
+/// Variable d'environnement qui dit si l'appli peut écouter le micro : `oui`, `non`, ou `demander`
+/// si la question n'a pas encore été posée. Absente avant Rustine 25.
+pub const MICROPHONE: &str = "RUSTINE_MICRO";
+/// Variable d'environnement qui donne le numéro du descripteur où l'appli lit ce qu'entend le
+/// micro. Absente sans accord. Voir [`audio::Input`](crate::audio::Input).
+pub const VOICE: &str = "RUSTINE_VOIX";
+
 /// Dossier des fichiers reçus, partagé entre les applis autorisées.
 pub const RECEIVED: &str = "/data/fichiers/recus";
 
@@ -140,6 +147,10 @@ pub enum ToApp {
     Network(bool),
     /// Réponse à [`FromApp::AskFiles`]. Un accès accordé relance l'appli.
     Files(bool),
+    /// Réponse à [`FromApp::AskMicrophone`]. Un accès accordé relance l'appli.
+    Microphone(bool),
+    /// Le micro s'est tu : la carte a refusé, ou une autre appli l'écoute déjà.
+    Deaf,
     /// Réponse à [`FromApp::Ask`], à [`FromApp::Install`] ou à [`FromApp::Remove`].
     Packages(Outcome),
     /// Réponse à [`FromApp::About`].
@@ -181,6 +192,12 @@ pub enum FromApp {
     AskNetwork(String),
     /// Demander à lire les fichiers reçus, avec sa raison en une phrase.
     AskFiles(String),
+    /// Demander à écouter le micro, avec sa raison en une phrase.
+    AskMicrophone(String),
+    /// Écouter le micro, ou plus. L'écran le montre tant que c'est vrai.
+    Listen(bool),
+    /// Le micro n'entend rien : essayer un autre branchement.
+    Rewire,
     /// Demander à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger.
     /// Ce message et les suivants sont réservés au magasin de Rustine.
     Ask(Wanted),
@@ -310,6 +327,8 @@ impl Message for ToApp {
             Self::Close => vec![7],
             Self::Network(allowed) => vec![8, (*allowed).into()],
             Self::Files(allowed) => vec![14, (*allowed).into()],
+            Self::Microphone(allowed) => vec![15, (*allowed).into()],
+            Self::Deaf => vec![16],
             Self::Packages(outcome) => {
                 let number = match outcome {
                     Outcome::Done => 0,
@@ -366,6 +385,8 @@ impl Message for ToApp {
             [7] => Self::Close,
             [8, allowed] => Self::Network(*allowed != 0),
             [14, allowed] => Self::Files(*allowed != 0),
+            [15, allowed] => Self::Microphone(*allowed != 0),
+            [16] => Self::Deaf,
             [9, 0] => Self::Packages(Outcome::Done),
             [9, 1] => Self::Packages(Outcome::Declined),
             [9, 2] => Self::Packages(Outcome::Failed),
@@ -465,6 +486,9 @@ impl Message for FromApp {
             Self::Ring => vec![10],
             Self::AskNetwork(text) => tagged(9, text),
             Self::AskFiles(text) => tagged(21, text),
+            Self::AskMicrophone(text) => tagged(22, text),
+            Self::Listen(on) => vec![23, (*on).into()],
+            Self::Rewire => vec![24],
             Self::Install(text) => tagged(11, text),
             Self::Remove(text) => tagged(12, text),
             Self::Ask(wanted) => {
@@ -550,6 +574,9 @@ impl Message for FromApp {
             [5] => Self::Forward,
             [6] => Self::Home,
             [21, reason @ ..] => Self::AskFiles(str::from_utf8(reason).ok()?.to_owned()),
+            [22, reason @ ..] => Self::AskMicrophone(str::from_utf8(reason).ok()?.to_owned()),
+            [23, on] => Self::Listen(*on != 0),
+            [24] => Self::Rewire,
             [9, reason @ ..] => Self::AskNetwork(str::from_utf8(reason).ok()?.to_owned()),
             [11, origin @ ..] => Self::Install(str::from_utf8(origin).ok()?.to_owned()),
             [12, id @ ..] => Self::Remove(str::from_utf8(id).ok()?.to_owned()),
@@ -647,6 +674,8 @@ mod tests {
             ToApp::Close,
             ToApp::Network(true),
             ToApp::Files(false),
+            ToApp::Microphone(true),
+            ToApp::Deaf,
             ToApp::Packages(Outcome::Done),
             ToApp::Packages(Outcome::Declined),
             ToApp::Packages(Outcome::Failed),
@@ -720,6 +749,9 @@ mod tests {
             FromApp::About("jeu".into()),
             FromApp::AskNetwork("Pour recevoir la météo.".into()),
             FromApp::AskFiles("Pour jouer ta musique.".into()),
+            FromApp::AskMicrophone("Pour enregistrer ta voix.".into()),
+            FromApp::Listen(true),
+            FromApp::Rewire,
         ] {
             assert_eq!(FromApp::decode(&message.encode()), Some(message));
         }

@@ -1,4 +1,4 @@
-//! Accès à internet et aux fichiers reçus, donné ou refusé à chaque appli.
+//! Accès à internet, aux fichiers reçus et au micro, donné ou refusé à chaque appli.
 //!
 //! Une appli sans accès ne peut pas ouvrir de prise réseau : le noyau refuse, grâce à un
 //! filtre des appels système posé avant qu'elle démarre, et qu'elle ne peut pas retirer.
@@ -21,14 +21,20 @@ pub enum Right {
     Internet,
     /// Lire les fichiers reçus.
     Files,
+    /// Écouter le micro.
+    Microphone,
 }
 
 impl Right {
+    /// Tous.
+    pub const ALL: [Self; 3] = [Self::Internet, Self::Files, Self::Microphone];
+
     /// Où les réponses sont gardées : une ligne `id oui Nom` par appli.
     pub const fn file(self) -> &'static str {
         match self {
             Self::Internet => "/data/autorisations",
             Self::Files => "/data/autorisations-fichiers",
+            Self::Microphone => "/data/autorisations-micro",
         }
     }
 
@@ -37,6 +43,7 @@ impl Right {
         match self {
             Self::Internet => "internet",
             Self::Files => "fichiers",
+            Self::Microphone => "micro",
         }
     }
 }
@@ -48,14 +55,34 @@ pub struct Rights {
     pub files: Access,
     /// Écrire aussi dans le dossier des fichiers reçus.
     pub writes: bool,
+    pub microphone: Access,
 }
 
 impl Rights {
     /// Ce que le noyau laisse faire à son programme.
-    pub fn given(self) -> (bool, bool, bool) {
+    pub fn given(self) -> Given {
         let allowed = |access| access == Access::Allowed;
-        (allowed(self.internet), allowed(self.files), self.writes)
+        Given {
+            internet: allowed(self.internet),
+            reads: allowed(self.files),
+            writes: self.writes && allowed(self.files),
+            microphone: allowed(self.microphone),
+        }
     }
+}
+
+/// Ce que le noyau laisse faire à un programme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "quatre droits sans lien entre eux"
+)]
+pub struct Given {
+    pub internet: bool,
+    pub reads: bool,
+    pub writes: bool,
+    /// Seulement lire le tuyau où arrive le son : la carte son reste à l'interface.
+    pub microphone: bool,
 }
 
 /// Groupe qui a le droit d'ouvrir des prises réseau sur certains noyaux d'Android.

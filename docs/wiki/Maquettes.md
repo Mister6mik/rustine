@@ -1,8 +1,8 @@
-**Sauf le Réveil, Rapièce, la Radio, Dépôt, Musique, Listes, Rythme, Démineur et Lecture, rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms et les stations sont inventés.
+**Sauf le Réveil, Rapièce, la Radio, Dépôt, Musique, Listes, Rythme, Démineur, Lecture et Dictaphone, rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms et les stations sont inventés.
 
-## Dix applis à venir
+## Dix applis
 
-Elles sont codées une par une, dans cet ordre. Le Réveil, Rapièce, la Radio, Dépôt, Musique, Listes, Rythme, Démineur et Lecture sont faits : leurs vrais écrans sont sur la page [Écrans](Ecrans.md).
+Elles ont été codées une par une, dans cet ordre. Toutes les dix sont faites : leurs vrais écrans sont sur la page [Écrans](Ecrans.md).
 
 <img src="images/top10-1.png" width="900" alt="Réveil, Rapièce, Radio, Dépôt et Musique">
 
@@ -19,4 +19,4 @@ Elles sont codées une par une, dans cet ordre. Le Réveil, Rapièce, la Radio, 
 | 7 | Rythme | Une petite boîte à rythmes | Fait, le retard du son est encore à juger |
 | 8 | Démineur | Chaque pastille marque une mine | Fait |
 | 9 | Lecture | Une étagère de livres libres de droits | Fait |
-| 10 | Dictaphone | Un appui, et ça enregistre | Le micro, jamais essayé sous Rustine |
+| 10 | Dictaphone | Un appui, et ça enregistre | Fait, le vrai micro est encore à essayer |

@@ -147,6 +147,8 @@ impl Shelf {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
+            // Les autres applis ne le lisent qu'une fois entier.
+            .mode(0o600)
             .open(&partial)?;
         let received = copy(from, &mut file, length, &mut going);
         let kept = received.and_then(|()| {
