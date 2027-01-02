@@ -211,6 +211,13 @@ pub const BOOK: Icon = icon(
     9.0,
     2.5,
 );
+/// Le micro.
+pub const MICROPHONE: Icon = icon(
+    "M12 3a3.5 3.5 0 0 0-3.5 3.5v4a3.5 3.5 0 0 0 7 0v-4a3.5 3.5 0 0 0-3.5-3.5ZM5 11a7 7 0 0 0 14 0",
+    12.0,
+    20.5,
+    2.0,
+);
 /// Un fichier quelconque.
 pub const FILE: Icon = icon("M6 3h8l5 5v13H6ZM14 3v5h5", 12.0, 15.0, 2.5);
 /// Fichiers reçus.

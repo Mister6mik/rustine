@@ -17,7 +17,7 @@ use appli::{
     widgets::{Kind, Phase, Press, Touch},
 };
 use paquet::Sharing;
-use son::Sound;
+use son::{Ear, Sound};
 
 use crate::{
     access::{Right, Rights},
@@ -202,6 +202,8 @@ pub struct Ui {
     watch: Watch,
     /// Identifiant de l'appli qu'on entend.
     heard: Option<String>,
+    /// Appli qui écoute le micro, et le fil qui l'écoute pour elle.
+    ear: Option<(String, Ear)>,
     /// Changement d'écran en cours, et le doigt qui le mène.
     motion: Option<(Motion, Live)>,
     lead: Option<(Lead, Ending)>,
@@ -260,6 +262,7 @@ impl Ui {
             alerts: Alerts::default(),
             watch: Watch::default(),
             heard: None,
+            ear: None,
             motion: None,
             lead: None,
             banner: Banner::default(),
@@ -427,6 +430,7 @@ impl Ui {
                         }
                     }
                     Request::Home | Request::Volume(..) => {}
+                    Request::Rewire => self.rewire(index),
                     Request::Unsnooze => {
                         self.phone.alarms.forget_snooze();
                         self.tell_snooze(index);
@@ -462,6 +466,67 @@ impl Ui {
                 self.phone.listen(None);
             }
         }
+    }
+
+    /// Ouvre le micro à l'appli qui le demande. Une seule à la fois : la première venue.
+    fn follow_voice(&mut self) {
+        let id = |app: &dyn App| app.package().map(|package| package.id.clone());
+        if let Some((holder, ear)) = &self.ear {
+            let over = ear.is_over();
+            let mut apps = self.apps.iter_mut();
+            let app = apps.find(|app| id(app.as_ref()).as_ref() == Some(holder) && app.listens());
+            if over || app.is_none() {
+                if let Some(app) = app {
+                    app.deafen();
+                }
+                log(&format!("{holder} n'ecoute plus"));
+                self.ear = None;
+            }
+        }
+        for app in self.apps.iter_mut().filter(|app| app.listens()) {
+            let Some(id) = id(app.as_ref()) else {
+                continue;
+            };
+            if let Some((holder, _)) = &self.ear {
+                if *holder != id {
+                    app.deafen();
+                }
+                continue;
+            }
+            let ear = app.voice().map(|voice| Ear::start(voice, log));
+            match ear {
+                Some(Ok(ear)) => {
+                    log(&format!("{id} ecoute le micro"));
+                    self.ear = Some((id, ear));
+                }
+                Some(Err(e)) => {
+                    log(&format!("micro : {e}"));
+                    app.deafen();
+                }
+                None => app.deafen(),
+            }
+        }
+        if self.phone.set_listening(self.ear.is_some()) {
+            self.top_changed = true;
+            // L'écran verrouillé dit aussi qui écoute.
+            self.redraw |= matches!(self.cover, Some(Cover::Lock(_)));
+        }
+    }
+
+    /// Change le branchement du micro. L'écoute en cours reprend par le nouveau.
+    fn rewire(&mut self, index: usize) {
+        let app = self.apps.get(index).and_then(|app| app.package());
+        let Some(package) = app else {
+            return;
+        };
+        if self.phone.grants(Right::Microphone).access(&package.id) != Access::Allowed {
+            return;
+        }
+        match son::try_next() {
+            Ok(name) => log(&format!("micro, branchement suivant : {name}")),
+            Err(e) => log(&format!("micro : {e}")),
+        }
+        self.ear.take_if(|(holder, _)| *holder == package.id);
     }
 
     /// Vrai pour l'appli Réveil livrée avec Rustine.
@@ -620,6 +685,7 @@ impl Ui {
         let announced = match right {
             Right::Internet => package.internet,
             Right::Files => package.files != Sharing::Nothing,
+            Right::Microphone => package.microphone,
         };
         if !announced || self.phone.grants(right).access(&package.id) != Access::Unknown {
             app.refuse(right);
@@ -632,6 +698,7 @@ impl Ui {
         let wish = match right {
             Right::Internet => "aller sur internet",
             Right::Files => "lire les fichiers reçus",
+            Right::Microphone => "écouter le micro",
         };
         let question = format!("{} veut {wish}", app.name());
         // La raison vient de l'appli, et reste courte pour que les réponses se voient.
@@ -670,6 +737,7 @@ impl Ui {
                 let rights = Rights {
                     internet: access(package.internet, Right::Internet),
                     files: access(package.files != Sharing::Nothing, Right::Files),
+                    microphone: access(package.microphone, Right::Microphone),
                     writes: trusted && package.files == Sharing::Write,
                 };
                 app.set_access(rights);
@@ -1058,6 +1126,7 @@ impl Ui {
         }
         self.serve_requests();
         self.follow_media();
+        self.follow_voice();
         self.change_apps();
         self.refresh_apps(Path::new(packages::INSTALLED));
         self.share_access();
@@ -2270,8 +2339,13 @@ impl Ui {
             Some(Cover::Lock(lock)) => {
                 let quiet = self.apps.iter().filter(|app| app.media() == Media::Off);
                 let activities = quiet.filter_map(|app| {
-                    let activity = app.activity()?;
-                    Some((app.icon(), activity))
+                    // Une appli qui écoute est toujours nommée, même si elle n'en dit rien.
+                    let listening = app.listens().then(|| Activity {
+                        name: app.name().to_owned(),
+                        detail: "Écoute le micro".to_owned(),
+                        loss: String::new(),
+                    });
+                    Some((app.icon(), app.activity().or(listening)?))
                 });
                 let media = self.apps.iter().enumerate().filter_map(|(index, app)| {
                     let playing = app.media() == Media::Playing;
@@ -2733,6 +2807,7 @@ mod tests {
     /// Une appli du genre du minuteur, qui note ce qu'on lui fait.
     #[derive(Default)]
     struct Busy {
+        listens: Rc<Cell<bool>>,
         media: Rc<Cell<Media>>,
         loss: &'static str,
         needs: Needs,
@@ -2756,6 +2831,18 @@ mod tests {
         }
         fn media(&self) -> Media {
             self.media.get()
+        }
+        fn listens(&self) -> bool {
+            self.listens.get()
+        }
+        fn voice(&self) -> Option<std::fs::File> {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/null")
+                .ok()
+        }
+        fn deafen(&mut self) {
+            self.listens.set(false);
         }
         fn set_playing(&mut self, play: bool) {
             self.media
@@ -3012,6 +3099,35 @@ mod tests {
         slide(&mut ui, at(180.0, 700.0), at(180.0, 500.0));
         assert!(ui.cover.is_none());
         assert_eq!(ui.current, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_listening_app_is_always_shown() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let (first, second) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+        for (id, listens) in [("dictaphone", &first), ("curieuse", &second)] {
+            ui.apps.push(Box::new(Busy {
+                listens: Rc::clone(listens),
+                package: Some(Package::invented(id, id)),
+                ..Busy::default()
+            }));
+        }
+        ui.follow_voice();
+        assert!(ui.phone.status.microphone);
+        assert!(ui.top_changed);
+        capture(&mut ui, "micro");
+        ui.fall_asleep();
+        ui.toggle_screen();
+        capture(&mut ui, "verrou-micro");
+        // Sans carte son ici, l'écoute s'arrête d'elle-même, et l'appli le sait.
+        let start = Instant::now();
+        while first.get() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+            ui.follow_voice();
+        }
+        assert!(!first.get());
+        assert!(!ui.phone.status.microphone);
         Ok(())
     }
 

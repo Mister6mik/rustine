@@ -52,6 +52,8 @@ pub enum Request {
     Alarms(Vec<Alarm>),
     /// Oublier le réveil repoussé.
     Unsnooze,
+    /// Passer au branchement suivant du micro.
+    Rewire,
     /// Changer le volume, et le garder si c'est vrai.
     Volume(u8, bool),
 }
@@ -165,6 +167,19 @@ pub trait App {
     fn sound(&self) -> Option<File> {
         None
     }
+
+    /// Vrai si elle veut écouter le micro.
+    fn listens(&self) -> bool {
+        false
+    }
+
+    /// Le tuyau où écrire ce qu'entend le micro. `None` sans accord.
+    fn voice(&self) -> Option<File> {
+        None
+    }
+
+    /// Lui dit qu'elle n'entend plus rien.
+    fn deafen(&mut self) {}
 
     /// Lui dit de jouer, ou de se mettre en pause.
     fn set_playing(&mut self, play: bool) {

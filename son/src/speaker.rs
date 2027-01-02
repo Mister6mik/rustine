@@ -10,7 +10,7 @@ use crate::{
     pcm::{CHANNELS, Output, PERIOD, PERIODS},
 };
 
-const MIXER: &str = "/dev/snd/controlC0";
+pub(crate) const MIXER: &str = "/dev/snd/controlC0";
 const OUTPUT: &str = "/dev/snd/pcmC0D0p";
 /// Numéro du chemin retenu après un essai. Sans ce fichier, c'est le premier.
 pub const CHOICE: &str = "/data/haut-parleur";

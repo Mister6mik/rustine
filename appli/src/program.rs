@@ -23,7 +23,7 @@ pub use crate::protocol::{
 use crate::{
     alarm::Alarm,
     canvas::Canvas,
-    protocol::{DEPOT, FILES, FromApp, INTERNET, SIZE, ToApp, post, receive},
+    protocol::{DEPOT, FILES, FromApp, INTERNET, MICROPHONE, SIZE, ToApp, post, receive},
     theme,
     widgets::Touch,
 };
@@ -48,6 +48,10 @@ pub enum Event {
     /// Les fichiers reçus sont refusés. Accordés, l'appli est relancée, et [`System::files`] le
     /// dit.
     FilesRefused,
+    /// Le micro est refusé. Accordé, l'appli est relancée, et [`System::microphone`] le dit.
+    MicrophoneRefused,
+    /// Le micro s'est tu : la carte a refusé, ou une autre appli l'écoute déjà.
+    Deaf,
     /// Une installation ou un retrait demandé par le magasin avance, ou est fini.
     Packages(Outcome),
     /// Réponse à [`System::about`].
@@ -108,6 +112,8 @@ pub struct System {
     requests: Vec<FromApp>,
     access: Access,
     files: Access,
+    /// `None` si ce Rustine ne sait pas confier son micro.
+    microphone: Option<Access>,
 }
 
 impl System {
@@ -117,6 +123,7 @@ impl System {
         Self {
             access,
             files: access,
+            microphone: Some(access),
             ..Self::default()
         }
     }
@@ -166,6 +173,31 @@ impl System {
     /// réponse est [`Event::FilesRefused`].
     pub fn ask_files(&mut self, reason: &str) {
         self.requests.push(FromApp::AskFiles(reason.to_owned()));
+    }
+
+    /// Ce que l'utilisateur a répondu pour le micro. `None` avant Rustine 25, qui ne sait pas
+    /// le confier à une appli.
+    #[must_use]
+    pub fn microphone(&self) -> Option<Access> {
+        self.microphone
+    }
+
+    /// Demande à écouter le micro, avec sa raison en une phrase. `appli.toml` doit contenir
+    /// `micro = "oui"`.
+    pub fn ask_microphone(&mut self, reason: &str) {
+        self.requests
+            .push(FromApp::AskMicrophone(reason.to_owned()));
+    }
+
+    /// Écoute le micro, ou arrête. Le son arrive par [`audio::Input`](crate::audio::Input), et
+    /// le téléphone montre partout qu'il écoute.
+    pub fn listen(&mut self, on: bool) {
+        self.requests.push(FromApp::Listen(on));
+    }
+
+    /// Le micro n'entend rien du tout : passe au branchement suivant, pour la prochaine écoute.
+    pub fn rewire(&mut self) {
+        self.requests.push(FromApp::Rewire);
     }
 
     /// Ouvre Dépôt, pour recevoir des fichiers.
@@ -270,6 +302,12 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
     let mut system = System {
         access: answer(INTERNET),
         files: answer(FILES),
+        microphone: match env::var(MICROPHONE).as_deref() {
+            Ok("oui") => Some(Access::Allowed),
+            Ok("non") => Some(Access::Refused),
+            Ok(_) => Some(Access::Unknown),
+            Err(_) => None,
+        },
         ..System::default()
     };
     let (mut visible, mut full, mut waiting) = (false, false, false);
@@ -376,6 +414,14 @@ fn pass_on(message: ToApp, program: &mut impl Program, system: &mut System) {
             }
             Event::FilesRefused
         }
+        ToApp::Microphone(allowed) => {
+            system.microphone = Some(answer(allowed));
+            if allowed {
+                return;
+            }
+            Event::MicrophoneRefused
+        }
+        ToApp::Deaf => Event::Deaf,
         // Ceux-là changent aussi la boucle, qui les a déjà traités.
         ToApp::Look(_)
         | ToApp::Show

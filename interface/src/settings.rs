@@ -377,6 +377,7 @@ fn access_title(right: Right) -> &'static str {
     match right {
         Right::Internet => "Accès à internet",
         Right::Files => "Accès aux fichiers",
+        Right::Microphone => "Accès au micro",
     }
 }
 
@@ -401,7 +402,10 @@ fn access_items(phone: &Phone, right: Right) -> Vec<Item<Action>> {
         });
         items.push(Item::Rows(rows.collect()));
     }
-    let explanation = if right == Right::Files {
+    let explanation = if right == Right::Microphone {
+        "Une appli demande la première fois. Sans ton accord, elle n'entend rien. Un micro orange \
+         reste en haut de l'écran tant que l'une d'elles écoute."
+    } else if right == Right::Files {
         "Ce sont les fichiers reçus avec Dépôt. Une appli demande la première fois. Sans ton \
          accord, elle ne voit pas leurs noms."
     } else if is_enforced() {
@@ -429,6 +433,15 @@ fn access_state(phone: &Phone, right: Right) -> String {
     }
 }
 
+fn sound_state(phone: &Phone) -> String {
+    let preferences = phone.preferences();
+    match (preferences.volume, preferences.vibration) {
+        (0, true) => "Silencieux, avec vibration".to_owned(),
+        (0, false) => "Silencieux, sans vibration".to_owned(),
+        _ => format!("Volume {} %", volume_percent(phone)),
+    }
+}
+
 fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
     let soft = theme::TEXT_SOFT;
     let battery = phone.status.battery.as_ref().map_or_else(
@@ -449,11 +462,6 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
         },
     );
     let preferences = phone.preferences();
-    let sound = match (preferences.volume, preferences.vibration) {
-        (0, true) => "Silencieux, avec vibration".to_owned(),
-        (0, false) => "Silencieux, sans vibration".to_owned(),
-        _ => format!("Volume {} %", volume_percent(phone)),
-    };
     let code = if phone.code().is_some() {
         "Activé"
     } else {
@@ -486,8 +494,13 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             .end(End::Open)
     };
     // Une ligne de plus seulement si une appli s'en sert.
-    let readers = phone.grants(Right::Files).all();
-    let files = (!readers.is_empty()).then(|| access(Right::Files, icons::INBOX));
+    let asked = |(right, _): &(Right, _)| !phone.grants(*right).all().is_empty();
+    let others = [
+        (Right::Files, icons::INBOX),
+        (Right::Microphone, icons::MICROPHONE),
+    ];
+    let others = others.into_iter().filter(asked);
+    let others = others.map(|(right, icon)| access(right, icon));
     let rows = [
         Row::new(name, version, Action::OpenVersion)
             .icon(icons::RUSTINE)
@@ -510,7 +523,7 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             .icon(icons::LOCK)
             .end(End::Open),
         access(Right::Internet, icons::GLOBE),
-        Row::new("Son et vibration", sound, Action::OpenSound)
+        Row::new("Son et vibration", sound_state(phone), Action::OpenSound)
             .icon(if preferences.volume > 0 {
                 icons::SOUND
             } else {
@@ -521,7 +534,7 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
     vec![
         battery,
         storage,
-        Item::Rows(rows.into_iter().chain(files).collect()),
+        Item::Rows(rows.into_iter().chain(others).collect()),
         Item::Buttons(vec![
             button("Redémarrer", icons::REBOOT, Stop::Reboot),
             button("Éteindre", icons::POWER_OFF, Stop::PowerOff),

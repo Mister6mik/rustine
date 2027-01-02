@@ -1,4 +1,4 @@
-//! Sortie son ALSA (`/dev/snd/pcmC0D0p`). Structures de `include/uapi/sound/asound.h`.
+//! Sortie et entrée son ALSA (`/dev/snd/pcmC0D0p`, `/dev/snd/pcmC0D1c`). Structures de `include/uapi/sound/asound.h`.
 
 use std::{
     ffi::{c_long, c_ulong},
@@ -78,7 +78,7 @@ struct Hardware {
 #[repr(C)]
 struct Transfer {
     result: c_long,
-    buffer: *const i16,
+    buffer: *mut i16,
     frames: c_ulong,
 }
 
@@ -94,6 +94,7 @@ mod ioctl {
     nix::ioctl_none!(prepare, b'A', 0x40);
     nix::ioctl_none!(stop, b'A', 0x43);
     nix::ioctl_write_ptr!(write, b'A', 0x50, Transfer);
+    nix::ioctl_read!(read, b'A', 0x51, Transfer);
 }
 
 fn mask(value: u32) -> Mask {
@@ -104,62 +105,70 @@ fn mask(value: u32) -> Mask {
     mask
 }
 
+/// Ouvre une carte pour deux voies de 16 bits.
+fn open(device: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    // Sans cela, l'ouverture attendrait qu'un autre programme ait fini.
+    let file = options
+        .custom_flags(OFlag::O_NONBLOCK.bits())
+        .open(device)?;
+    fcntl(&file, FcntlArg::F_SETFL(OFlag::empty()))?;
+    let number = |value: usize| u32::try_from(value).map_err(io::Error::other);
+    let mut wanted = Hardware {
+        flags: 0,
+        masks: [
+            mask(ACCESS_INTERLEAVED),
+            mask(FORMAT_S16_LE),
+            mask(SUBFORMAT_STANDARD),
+        ],
+        reserved_masks: [[0; 8]; 5],
+        intervals: [
+            exactly(16),
+            exactly(16 * number(CHANNELS)?),
+            exactly(number(CHANNELS)?),
+            exactly(RATE.into()),
+            ANYTHING,
+            exactly(number(PERIOD)?),
+            ANYTHING,
+            exactly(number(PERIODS)?),
+            ANYTHING,
+            ANYTHING,
+            ANYTHING,
+            ANYTHING,
+        ],
+        reserved_intervals: [ANYTHING; 9],
+        wanted: u32::MAX,
+        changed: 0,
+        info: 0,
+        bits: 0,
+        rate_numerator: 0,
+        rate_denominator: 0,
+        fifo: 0,
+        reserved: [0; 64],
+    };
+    // SAFETY: le descripteur est ouvert et `wanted` a la taille attendue.
+    unsafe { ioctl::hardware(file.as_raw_fd(), &raw mut wanted) }?;
+    prepare(&file)?;
+    Ok(file)
+}
+
+fn prepare(file: &File) -> io::Result<()> {
+    // SAFETY: le descripteur est ouvert, et cet appel ne touche pas notre mémoire.
+    unsafe { ioctl::prepare(file.as_raw_fd()) }?;
+    Ok(())
+}
+
+fn stop(file: &File) {
+    // SAFETY: comme `prepare`. Fermer suffirait : rien à faire d'une erreur.
+    let _ = unsafe { ioctl::stop(file.as_raw_fd()) };
+}
+
 /// La sortie, prête à jouer deux voies de 16 bits.
 #[derive(Debug)]
 pub struct Output(File);
 
 impl Output {
     pub fn open(device: &Path) -> io::Result<Self> {
-        // Sans cela, l'ouverture attendrait qu'un autre programme ait fini de jouer.
-        let file = OpenOptions::new()
-            .write(true)
-            .custom_flags(OFlag::O_NONBLOCK.bits())
-            .open(device)?;
-        fcntl(&file, FcntlArg::F_SETFL(OFlag::empty()))?;
-        let number = |value: usize| u32::try_from(value).map_err(io::Error::other);
-        let mut wanted = Hardware {
-            flags: 0,
-            masks: [
-                mask(ACCESS_INTERLEAVED),
-                mask(FORMAT_S16_LE),
-                mask(SUBFORMAT_STANDARD),
-            ],
-            reserved_masks: [[0; 8]; 5],
-            intervals: [
-                exactly(16),
-                exactly(16 * number(CHANNELS)?),
-                exactly(number(CHANNELS)?),
-                exactly(RATE.into()),
-                ANYTHING,
-                exactly(number(PERIOD)?),
-                ANYTHING,
-                exactly(number(PERIODS)?),
-                ANYTHING,
-                ANYTHING,
-                ANYTHING,
-                ANYTHING,
-            ],
-            reserved_intervals: [ANYTHING; 9],
-            wanted: u32::MAX,
-            changed: 0,
-            info: 0,
-            bits: 0,
-            rate_numerator: 0,
-            rate_denominator: 0,
-            fifo: 0,
-            reserved: [0; 64],
-        };
-        // SAFETY: le descripteur est ouvert et `wanted` a la taille attendue.
-        unsafe { ioctl::hardware(file.as_raw_fd(), &raw mut wanted) }?;
-        let output = Self(file);
-        output.prepare()?;
-        Ok(output)
-    }
-
-    fn prepare(&self) -> io::Result<()> {
-        // SAFETY: le descripteur est ouvert, et cet appel ne touche pas notre mémoire.
-        unsafe { ioctl::prepare(self.0.as_raw_fd()) }?;
-        Ok(())
+        open(device, OpenOptions::new().write(true)).map(Self)
     }
 
     /// Joue un bloc. Attend qu'il y ait de la place.
@@ -169,7 +178,7 @@ impl Output {
         while !rest.is_empty() {
             let mut transfer = Transfer {
                 result: 0,
-                buffer: rest.as_ptr(),
+                buffer: rest.as_ptr().cast_mut(),
                 frames: c_ulong::try_from(rest.len() / CHANNELS).map_err(io::Error::other)?,
             };
             // SAFETY: `buffer` et `frames` décrivent `rest`, qui vit jusqu'après l'appel et que
@@ -188,7 +197,7 @@ impl Output {
                 // La carte a manqué de son : elle repart.
                 Err(Errno::EPIPE) if stumbles < 3 => {
                     stumbles += 1;
-                    self.prepare()?;
+                    prepare(&self.0)?;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -199,7 +208,55 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
-        // SAFETY: comme `prepare`. Fermer suffirait : rien à faire d'une erreur.
-        let _ = unsafe { ioctl::stop(self.0.as_raw_fd()) };
+        stop(&self.0);
+    }
+}
+
+/// L'entrée, prête à écouter deux voies de 16 bits.
+#[derive(Debug)]
+pub struct Input(File);
+
+impl Input {
+    pub fn open(device: &Path) -> io::Result<Self> {
+        open(device, OpenOptions::new().read(true)).map(Self)
+    }
+
+    /// Écoute un bloc. Attend qu'il soit plein.
+    pub fn read(&self, block: &mut [i16; PERIOD * CHANNELS]) -> io::Result<()> {
+        let mut rest = block.as_mut_slice();
+        let mut stumbles = 0;
+        while !rest.is_empty() {
+            let mut transfer = Transfer {
+                result: 0,
+                buffer: rest.as_mut_ptr(),
+                frames: c_ulong::try_from(rest.len() / CHANNELS).map_err(io::Error::other)?,
+            };
+            // SAFETY: `buffer` et `frames` décrivent `rest`, que nous sommes seuls à tenir et
+            // qui vit jusqu'après l'appel. Le noyau y écrit `frames` trames au plus.
+            let done = unsafe { ioctl::read(self.0.as_raw_fd(), &raw mut transfer) };
+            match done {
+                Ok(_) => {
+                    let frames = usize::try_from(transfer.result).map_err(io::Error::other)?;
+                    if frames == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    rest = rest.get_mut(frames * CHANNELS..).unwrap_or_default();
+                }
+                Err(Errno::EINTR) => {}
+                // Nous n'avons pas lu assez vite : elle repart.
+                Err(Errno::EPIPE) if stumbles < 3 => {
+                    stumbles += 1;
+                    prepare(&self.0)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        stop(&self.0);
     }
 }
