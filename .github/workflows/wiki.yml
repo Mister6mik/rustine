@@ -25,7 +25,13 @@ jobs:
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
           git -c http.extraheader="$auth" clone --depth 1 "https://github.com/$GITHUB_REPOSITORY.wiki.git" ../wiki
+          # Retirer ce que la recopie précédente avait posé : une page supprimée ici disparaît aussi
+          # du wiki. Les pages créées sur le site, absentes de cette liste, restent.
+          if [ -f ../wiki/.recopie ]; then
+            (cd ../wiki && xargs -r -d '\n' rm -f -- < .recopie)
+          fi
           cp -r docs/wiki/. ../wiki/
+          (cd docs/wiki && find . -type f | sort) > ../wiki/.recopie
           cd ../wiki
           # Dans un wiki, les liens n'ont pas de « .md » et les images demandent une adresse complète.
           sed -i -E \
