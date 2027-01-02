@@ -3,13 +3,13 @@
 //! L'interface dessine la barre d'état et l'en-tête : on peut ainsi toujours sortir.
 //! L'appli occupe le reste.
 
-use std::{os::fd::BorrowedFd, time::Instant};
+use std::{fs::File, os::fd::BorrowedFd, time::Instant};
 
 use appli::{
     alarm::Alarm,
     canvas::Canvas,
     icons::Icon,
-    protocol::{About, Access, Activity, Header, Needs, Outcome, Wanted},
+    protocol::{About, Access, Activity, Header, Media, Needs, Outcome, Wanted},
     theme::Look,
     widgets::Touch,
 };
@@ -48,6 +48,8 @@ pub enum Request {
     Alarms(Vec<Alarm>),
     /// Oublier le réveil repoussé.
     Unsnooze,
+    /// Changer le volume, et le garder si c'est vrai.
+    Volume(u8, bool),
 }
 
 /// Ce que demande le magasin.
@@ -146,6 +148,26 @@ pub trait App {
     /// Dit à l'appli Réveil quand un réveil repoussé sonnera de nouveau.
     fn snoozed(&mut self, at: Option<i64>) {
         let _ = at;
+    }
+
+    /// Ce qu'elle fait entendre.
+    fn media(&self) -> Media {
+        Media::Off
+    }
+
+    /// Le tuyau où lire ce qu'elle joue.
+    fn sound(&self) -> Option<File> {
+        None
+    }
+
+    /// Lui dit de jouer, ou de se mettre en pause.
+    fn set_playing(&mut self, play: bool) {
+        let _ = play;
+    }
+
+    /// Lui dit le volume du téléphone, de 0 à 10.
+    fn set_volume(&mut self, volume: u8) {
+        let _ = volume;
     }
 
     /// L'appli va être affichée.

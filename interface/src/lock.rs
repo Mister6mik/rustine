@@ -17,7 +17,7 @@ use appli::{
 use crate::{
     app::BAR,
     home::draw_clock,
-    page::{Item, Page, Row},
+    page::{End, Hit, Item, Page, Row},
 };
 
 /// Temps à garder le doigt sur la pastille, et rayon de cette zone.
@@ -30,6 +30,8 @@ pub struct Content {
     pub clock: Clock,
     /// Travaux en cours, avec l'icône de leur appli.
     pub activities: Vec<(Icon, Activity)>,
+    /// Ce qui joue, ou peut reprendre : numéro de l'appli, et vrai si elle joue.
+    pub media: Vec<(Icon, Activity, usize, bool)>,
     /// Alertes pas encore lues. Leur contenu reste caché.
     pub unread: usize,
 }
@@ -40,13 +42,14 @@ pub struct Lock {
     /// Doigt posé sur la pastille, et depuis quand.
     held: Option<(usize, Instant)>,
     patch: Point,
-    page: Page<()>,
+    page: Page<usize>,
     shown: Option<(Content, bool)>,
 }
 
 impl Lock {
-    /// Suit le doigt posé sur la pastille. Le glissement est suivi par `Ui`.
-    pub fn touch(&mut self, touch: Touch) {
+    /// Suit le doigt posé sur la pastille. Le glissement est suivi par `Ui`. Renvoie le numéro
+    /// d'une appli à mettre en pause, ou à faire jouer.
+    pub fn touch(&mut self, touch: Touch) -> Option<usize> {
         match touch.phase {
             Phase::Down => {
                 let (dx, dy) = (touch.at.x - self.patch.x, touch.at.y - self.patch.y);
@@ -57,11 +60,16 @@ impl Lock {
             Phase::Move => {}
             Phase::Up => self.held = self.held.filter(|(finger, _)| *finger != touch.finger),
         }
+        match self.page.touch(touch) {
+            Some(Hit::Chosen(index)) => Some(index),
+            _ => None,
+        }
     }
 
     /// Le doigt glisse : il ne tient plus la pastille.
     pub fn release(&mut self) {
         self.held = None;
+        self.page.release();
     }
 
     /// Moment où le doigt gardé sur la pastille ouvrira.
@@ -71,7 +79,7 @@ impl Lock {
 
     pub fn draw(&mut self, canvas: &mut Canvas, content: Content, full: bool) {
         let wanted = (content, self.held.is_some());
-        if !full && self.shown.as_ref() == Some(&wanted) {
+        if !full && self.shown.as_ref() == Some(&wanted) && !self.page.has_changed() {
             return;
         }
         let (content, held) = &wanted;
@@ -110,6 +118,10 @@ impl Lock {
                 Row::reading(activity.name.clone(), activity.detail.clone()).icon(icon.clone())
             })
             .collect();
+        for (icon, activity, index, playing) in &content.media {
+            let row = Row::new(activity.name.clone(), activity.detail.clone(), *index);
+            rows.push(row.icon(icon.clone()).end(End::Pause(*playing)));
+        }
         if content.unread > 0 {
             let s = if content.unread > 1 { "s" } else { "" };
             let title = format!("{} alerte{s}", content.unread);

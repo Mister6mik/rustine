@@ -1,5 +1,6 @@
 //! Le son du téléphone, sans bibliothèque : la carte ALSA du noyau, et quelques notes.
 
+mod blend;
 pub mod control;
 mod pcm;
 mod player;

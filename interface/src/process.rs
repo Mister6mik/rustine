@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::process::CommandExt,
     },
     process::{Child, Command, Stdio},
@@ -65,6 +65,19 @@ pub fn confine(command: &mut Command, user: u32, online: bool) {
             if filtered {
                 cut_network()?;
             }
+            Ok(())
+        });
+    }
+}
+
+/// Ce programme gardera ce descripteur, sous le même numéro.
+pub fn hand_over(command: &mut Command, descriptor: OwnedFd) {
+    // SAFETY: entre fork et exec, la closure ne fait que fcntl(2), qui est async-signal-safe,
+    // et convertir un errno en io::Error n'alloue pas. Elle possède le descripteur : il est
+    // encore ouvert à ce moment.
+    unsafe {
+        command.pre_exec(move || {
+            fcntl(&descriptor, FcntlArg::F_SETFD(FdFlag::empty()))?;
             Ok(())
         });
     }

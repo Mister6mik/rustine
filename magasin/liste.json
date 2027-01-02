@@ -28,6 +28,19 @@
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M7 20a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z\"/>\n  <circle cx=\"17.5\" cy=\"6\" r=\"3\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     },
     {
+      "id": "radio",
+      "nom": "Radio",
+      "version": "1.0.0",
+      "internet": true,
+      "phrase": "Tourne la réglette, et écoute.",
+      "description": "Les radios d'internet sur une vieille réglette. Elle continue écran éteint, et l'écran verrouillé garde un bouton pause. Postes de radio-browser.info, en MP3 seulement. Il faut Rustine 23.",
+      "couleur": "jaune",
+      "nouveau": "",
+      "taille": 1740800,
+      "sha256": "b93bab70fc097e731f83d93dbda18823eca9663cd51694bc56f743691f50335c",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M5 8h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM7 8l9-5M14 12h3M14 16h3\"/>\n  <circle cx=\"8.5\" cy=\"14\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
       "id": "rapiece",
       "nom": "Rapièce",
       "version": "1.0.0",

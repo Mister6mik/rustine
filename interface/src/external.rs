@@ -8,7 +8,7 @@ use std::{
     io,
     ops::Range,
     os::{
-        fd::{AsFd, BorrowedFd, OwnedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::{fs::FileExt, process::CommandExt},
     },
     process::{Child, Command, ExitStatus, Stdio},
@@ -19,13 +19,14 @@ use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
     protocol::{
-        About, Access, Activity, FromApp, Header, INTERNET, Needs, Outcome, SIZE, ToApp, post,
-        receive,
+        About, Access, Activity, FromApp, Header, INTERNET, Media, Needs, Outcome, SIZE, SOUND,
+        ToApp, post, receive,
     },
     theme::{self, Look, Rgb},
     widgets::Touch,
 };
 use nix::{
+    fcntl::{FcntlArg, OFlag, fcntl},
     sys::{
         memfd::{MFdFlags, memfd_create},
         signal::{Signal, killpg},
@@ -39,7 +40,7 @@ use crate::{
     log::log,
     packages::{Package, data_folder},
     phone::Phone,
-    process::confine,
+    process::{confine, hand_over},
 };
 
 /// Au-delà, une appli qui ne répond pas à la flèche ou à la fermeture est arrêtée.
@@ -53,6 +54,8 @@ struct Link {
     socket: OwnedFd,
     /// Son image, qu'il écrit et que nous lisons.
     screen: File,
+    /// Ce qu'il joue. La lecture n'attend jamais.
+    sound: File,
 }
 
 /// Une appli installée.
@@ -72,6 +75,9 @@ pub struct External {
     answer_before: Option<Instant>,
     look: Look,
     access: Access,
+    media: Media,
+    /// Dernier volume qu'elle connaît.
+    volume: Option<u8>,
     /// Copie de la dernière image, et taille d'une ligne.
     image: Vec<Rgb>,
     width: usize,
@@ -102,6 +108,8 @@ impl External {
             answer_before: None,
             look,
             access: Access::default(),
+            media: Media::Off,
+            volume: None,
             image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
             width,
             changed: 0..0,
@@ -121,12 +129,15 @@ impl External {
         // Un message de plantage part dans le journal du noyau.
         let errors = OpenOptions::new().write(true).open("/dev/kmsg")?;
         let height = self.image.len() / self.width.max(1);
+        let (sound, played) = io::pipe()?;
+        fcntl(&sound, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
 
         let mut command = Command::new(&self.package.program);
         command
             .env_clear()
             .env("HOME", &folder)
             .env(SIZE, format!("{}x{height}", self.width))
+            .env(SOUND, played.as_raw_fd().to_string())
             .current_dir(&folder)
             .process_group(0)
             .stdin(Stdio::from(theirs))
@@ -138,11 +149,15 @@ impl External {
             Access::Allowed => drop(command.env(INTERNET, "oui")),
         }
         confine(&mut command, user, self.access == Access::Allowed);
+        hand_over(&mut command, played.into());
         let child = command.spawn()?;
+        // Notre bout d'écriture part avec `command` : sinon la fin de l'appli passerait inaperçue.
+        drop(command);
         Ok(Link {
             child,
             socket: ours,
             screen,
+            sound: OwnedFd::from(sound).into(),
         })
     }
 
@@ -184,6 +199,8 @@ impl External {
         log(&format!("{} {reason} ({status})", self.package.id));
         let busy = self.activity.take().is_some();
         self.needs = Needs::default();
+        self.media = Media::Off;
+        self.volume = None;
         self.answer_before = None;
         self.header = Header::new(&self.package.name);
         if std::mem::take(&mut self.closing) || ended {
@@ -236,6 +253,8 @@ impl External {
             FromApp::About(id) => self.requests.push(Request::Store(Order::About(id))),
             FromApp::Alarms(alarms) => self.requests.push(Request::Alarms(alarms)),
             FromApp::Unsnooze => self.requests.push(Request::Unsnooze),
+            FromApp::Media(media) => self.media = media,
+            FromApp::Volume(volume, kept) => self.requests.push(Request::Volume(volume, kept)),
             FromApp::Wifi => self.requests.push(Request::Store(Order::Wifi)),
         }
         Ok(())
@@ -329,6 +348,33 @@ impl App for External {
 
     fn snoozed(&mut self, at: Option<i64>) {
         self.post(ToApp::Snoozed(at));
+    }
+
+    fn media(&self) -> Media {
+        self.media
+    }
+
+    fn sound(&self) -> Option<File> {
+        let link = self.link.as_ref()?;
+        link.sound
+            .try_clone()
+            .inspect_err(|e| log(&format!("{} : son : {e}", self.package.id)))
+            .ok()
+    }
+
+    fn set_playing(&mut self, play: bool) {
+        self.post(ToApp::Play(play));
+        // Elle le confirmera, mais une autre attend peut-être sa place.
+        if !play && self.media == Media::Playing {
+            self.media = Media::Paused;
+        }
+    }
+
+    fn set_volume(&mut self, volume: u8) {
+        if self.link.is_some() && self.volume != Some(volume) {
+            self.volume = Some(volume);
+            self.post(ToApp::Volume(volume));
+        }
     }
 
     fn open(&mut self) {

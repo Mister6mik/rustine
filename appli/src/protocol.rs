@@ -34,6 +34,10 @@ const LIMIT: usize = 256;
 /// Absente, la question n'a pas encore été posée.
 pub const INTERNET: &str = "RUSTINE_INTERNET";
 
+/// Variable d'environnement qui donne le numéro du descripteur où l'appli écrit ce qu'elle
+/// joue. Absente avant Rustine 23. Voir [`audio`](crate::audio).
+pub const SOUND: &str = "RUSTINE_SON";
+
 /// Fichier où le magasin laisse, dans son dossier, le paquet à installer.
 pub const DOWNLOADED: &str = "paquet.rustine";
 /// Origine des applis du magasin. Les autres viennent d'une adresse, qui commence par `https`.
@@ -90,6 +94,19 @@ pub enum Access {
     Allowed,
 }
 
+/// Ce qu'une appli fait entendre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Media {
+    /// Rien.
+    #[default]
+    Off,
+    /// De quoi reprendre : l'écran verrouillé montre son activité, et un bouton pour jouer.
+    Paused,
+    /// Elle joue, et l'écran verrouillé montre un bouton pause. Une appli qui jouait avant elle
+    /// se met en pause.
+    Playing,
+}
+
 /// Ce que l'interface dit à une appli.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToApp {
@@ -118,6 +135,11 @@ pub enum ToApp {
     /// Réponse à [`FromApp::Alarms`] : moment où un réveil repoussé sonnera de nouveau, en
     /// secondes depuis 1970.
     Snoozed(Option<i64>),
+    /// Jouer, ou se mettre en pause : le bouton de l'écran verrouillé, ou une autre appli qui
+    /// joue.
+    Play(bool),
+    /// Volume du téléphone, de 0 à 10. Il est déjà appliqué au son de l'appli.
+    Volume(u8),
 }
 
 /// Ce qu'une appli dit à l'interface.
@@ -164,6 +186,11 @@ pub enum FromApp {
     Alarms(Vec<Alarm>),
     /// Oublier le réveil repoussé.
     Unsnooze,
+    /// Ce que l'appli fait entendre.
+    Media(Media),
+    /// Changer le volume du téléphone, de 0 à 10. Vrai quand le doigt se lève : il est alors
+    /// gardé. Sans effet si l'appli est cachée.
+    Volume(u8, bool),
 }
 
 /// Un travail qui continue même si l'appli est cachée. Sa tuile porte alors une pastille.
@@ -292,6 +319,8 @@ impl Message for ToApp {
                 bytes.extend(at.unwrap_or(0).to_le_bytes());
                 bytes
             }
+            Self::Play(play) => vec![12, (*play).into()],
+            Self::Volume(volume) => vec![13, *volume],
             Self::Look(look) => {
                 let size = Size::ALL.iter().position(|size| *size == look.size);
                 let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
@@ -338,6 +367,8 @@ impl Message for ToApp {
                 let at = i64::from_le_bytes(at.try_into().ok()?);
                 Self::Snoozed(Some(at).filter(|at| *at != 0))
             }
+            [12, play] => Self::Play(*play != 0),
+            [13, volume] => Self::Volume(*volume),
             [6, day, size] => Self::Look(Look {
                 day: *day != 0,
                 size: *Size::ALL.get(usize::from(*size))?,
@@ -436,6 +467,15 @@ impl Message for FromApp {
                 bytes
             }
             Self::Unsnooze => vec![18],
+            Self::Media(media) => {
+                let number = match media {
+                    Media::Off => 0,
+                    Media::Paused => 1,
+                    Media::Playing => 2,
+                };
+                vec![19, number]
+            }
+            Self::Volume(volume, kept) => vec![20, *volume, (*kept).into()],
         }
     }
 
@@ -510,6 +550,10 @@ impl Message for FromApp {
             [16, id @ ..] => Self::About(str::from_utf8(id).ok()?.to_owned()),
             [17, alarms @ ..] => Self::Alarms(Alarm::decode_all(alarms)?),
             [18] => Self::Unsnooze,
+            [19, 0] => Self::Media(Media::Off),
+            [19, 1] => Self::Media(Media::Paused),
+            [19, 2] => Self::Media(Media::Playing),
+            [20, volume, kept] => Self::Volume(*volume, *kept != 0),
             _ => return None,
         })
     }
@@ -597,6 +641,8 @@ mod tests {
                 size: Size::Largest,
             }),
             ToApp::Snoozed(None),
+            ToApp::Play(true),
+            ToApp::Volume(7),
             ToApp::Snoozed(Some(1_798_830_779)),
             ToApp::Touch(touch),
         ] {
@@ -635,6 +681,10 @@ mod tests {
             FromApp::Alarms(vec![alarm; MOST]),
             FromApp::Alarms(Vec::new()),
             FromApp::Unsnooze,
+            FromApp::Media(Media::Off),
+            FromApp::Media(Media::Paused),
+            FromApp::Media(Media::Playing),
+            FromApp::Volume(4, true),
             FromApp::Ring,
             FromApp::Forward,
             FromApp::Home,

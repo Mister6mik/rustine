@@ -10,7 +10,7 @@ use appli::{
     clock::Clock,
     dialog::{Answer, Dialog},
     icons,
-    protocol::{ALARMS, About, Access, Activity, Header, Needs, Outcome, STORE, Wanted},
+    protocol::{ALARMS, About, Access, Activity, Header, Media, Needs, Outcome, STORE, Wanted},
     theme, units,
     widgets::{Kind, Phase, Press, Touch},
 };
@@ -196,6 +196,8 @@ pub struct Ui {
     locked: bool,
     alerts: Alerts,
     watch: Watch,
+    /// Identifiant de l'appli qu'on entend.
+    heard: Option<String>,
     /// Changement d'écran en cours, et le doigt qui le mène.
     motion: Option<(Motion, Live)>,
     lead: Option<(Lead, Ending)>,
@@ -253,6 +255,7 @@ impl Ui {
             locked,
             alerts: Alerts::default(),
             watch: Watch::default(),
+            heard: None,
             motion: None,
             lead: None,
             banner: Banner::default(),
@@ -397,7 +400,6 @@ impl Ui {
                     Request::Vibrate(time) => self.phone.vibrate(time),
                     Request::Ring => self.phone.play(Sound::Ring),
                     Request::Home if self.current == Some(index) => self.show_screen(None),
-                    Request::Home => {}
                     Request::Forward => self.bring_forward(index),
                     Request::Crashed(busy) => self.crashed(index, busy),
                     Request::Network(reason) => self.ask_network(index, &reason),
@@ -409,11 +411,46 @@ impl Ui {
                         self.phone.alarms.set(alarms, now());
                         self.tell_snooze(index);
                     }
+                    Request::Volume(volume, kept) if self.current == Some(index) => {
+                        self.phone.set_volume(volume);
+                        if kept {
+                            self.phone.keep_volume();
+                        }
+                    }
+                    Request::Home | Request::Volume(..) => {}
                     Request::Unsnooze => {
                         self.phone.alarms.forget_snooze();
                         self.tell_snooze(index);
                     }
                 }
+            }
+        }
+    }
+
+    /// Écoute l'appli qui joue. Une seule à la fois : la dernière venue.
+    fn follow_media(&mut self) {
+        let volume = self.phone.preferences().volume;
+        if let Some(app) = self.shown_app() {
+            app.set_volume(volume);
+        }
+        let plays = |app: &dyn App| app.media() == Media::Playing;
+        let heard = self.heard.clone();
+        let is_heard = |app: &dyn App| heard.as_deref() == app.package().map(|p| p.id.as_str());
+        let mut players = self.apps.iter().filter(|app| plays(app.as_ref()));
+        let newest = players.find(|app| !is_heard(app.as_ref()));
+        if let Some(app) = newest {
+            self.heard = app.package().map(|package| package.id.clone());
+            log(&format!("{} joue", app.name()));
+            self.phone.listen(app.sound());
+            for app in self.apps.iter_mut().filter(|app| is_heard(app.as_ref())) {
+                app.set_playing(false);
+            }
+        } else if heard.is_some() {
+            let mut apps = self.apps.iter().map(AsRef::as_ref);
+            if !apps.any(|app| plays(app) && is_heard(app)) {
+                log("plus rien ne joue");
+                self.heard = None;
+                self.phone.listen(None);
             }
         }
     }
@@ -992,6 +1029,7 @@ impl Ui {
             app.tick();
         }
         self.serve_requests();
+        self.follow_media();
         self.change_apps();
         self.refresh_apps(Path::new(packages::INSTALLED));
         self.share_access();
@@ -1656,7 +1694,11 @@ impl Ui {
     fn touch_cover(&mut self, touch: Touch) {
         match &mut self.cover {
             Some(Cover::Lock(lock)) => {
-                lock.touch(touch);
+                let chosen = lock.touch(touch);
+                if let Some(app) = chosen.and_then(|index| self.apps.get_mut(index)) {
+                    let play = app.media() != Media::Playing;
+                    app.set_playing(play);
+                }
             }
             Some(Cover::Alarm) => {
                 let answer = (self.ringing.as_mut())
@@ -2198,13 +2240,20 @@ impl Ui {
                 keypad.draw(canvas, BAR, full);
             }
             Some(Cover::Lock(lock)) => {
-                let activities = self.apps.iter().filter_map(|app| {
+                let quiet = self.apps.iter().filter(|app| app.media() == Media::Off);
+                let activities = quiet.filter_map(|app| {
                     let activity = app.activity()?;
                     Some((app.icon(), activity))
+                });
+                let media = self.apps.iter().enumerate().filter_map(|(index, app)| {
+                    let playing = app.media() == Media::Playing;
+                    let activity = app.activity().filter(|_| app.media() != Media::Off)?;
+                    Some((app.icon(), activity, index, playing))
                 });
                 let content = lock::Content {
                     clock: phone.status.clock,
                     activities: activities.chain(alarm).collect(),
+                    media: media.collect(),
                     unread: self.alerts.unread(),
                 };
                 lock.draw(canvas, content, full);
@@ -2278,7 +2327,7 @@ fn fraction(part: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, path::PathBuf};
+    use std::{cell::Cell, env, path::PathBuf, rc::Rc};
 
     use commun::Reading;
 
@@ -2655,6 +2704,7 @@ mod tests {
     /// Une appli du genre du minuteur, qui note ce qu'on lui fait.
     #[derive(Default)]
     struct Busy {
+        media: Rc<Cell<Media>>,
         loss: &'static str,
         needs: Needs,
         running: bool,
@@ -2674,6 +2724,13 @@ mod tests {
         }
         fn set_access(&mut self, access: Access) {
             self.access.set(access);
+        }
+        fn media(&self) -> Media {
+            self.media.get()
+        }
+        fn set_playing(&mut self, play: bool) {
+            self.media
+                .set(if play { Media::Playing } else { Media::Paused });
         }
         fn packages_changed(&mut self, outcome: Outcome) {
             self.outcome.set(Some(outcome));
@@ -2926,6 +2983,52 @@ mod tests {
         slide(&mut ui, at(180.0, 700.0), at(180.0, 500.0));
         assert!(ui.cover.is_none());
         assert_eq!(ui.current, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn one_app_plays_and_the_lock_screen_pauses_it() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let (radio, music) = (Rc::new(Cell::default()), Rc::new(Cell::default()));
+        for (id, media) in [("radio", &radio), ("musique", &music)] {
+            ui.apps.push(Box::new(Busy {
+                media: Rc::clone(media),
+                running: true,
+                package: Some(Package::invented(id, id)),
+                ..Busy::default()
+            }));
+        }
+        radio.set(Media::Playing);
+        ui.follow_media();
+        assert_eq!(ui.heard.as_deref(), Some("radio"));
+        music.set(Media::Playing);
+        ui.follow_media();
+        ui.follow_media();
+        assert_eq!(ui.heard.as_deref(), Some("musique"));
+        assert_eq!((radio.get(), music.get()), (Media::Paused, Media::Playing));
+        radio.set(Media::Off);
+
+        ui.fall_asleep();
+        ui.toggle_screen();
+        capture(&mut ui, "verrou-musique");
+        let row = (0..780_u16)
+            .map(|y| at(308.0, f32::from(y)))
+            .find(|p| p.y > 200.0 && pixel(&ui, p.x, p.y) == Some(theme::SURFACE_HIGH.rgb(false)))
+            .ok_or("pas de bouton")?;
+        // Glisser depuis le bouton ouvre, et ne met rien en pause.
+        slide(&mut ui, row, at(row.x, row.y - 120.0));
+        assert!(ui.cover.is_none());
+        assert_eq!(music.get(), Media::Playing);
+        ui.fall_asleep();
+        ui.toggle_screen();
+        tap(&mut ui, row.x, row.y + 20.0);
+        assert_eq!(music.get(), Media::Paused);
+        ui.follow_media();
+        assert_eq!(ui.heard, None);
+        capture(&mut ui, "verrou-musique-pause");
+        tap(&mut ui, row.x, row.y + 20.0);
+        assert_eq!(music.get(), Media::Playing);
+        assert!(ui.cover.is_some());
         Ok(())
     }
 

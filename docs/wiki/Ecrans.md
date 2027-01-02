@@ -68,6 +68,14 @@ Des pièces de tissu tombent, et un rang plein est recousu. Deux pièces de la m
 | :---: | :---: | :---: | :---: |
 | <img src="images/rapiece-regle.png" width="200" alt="Deux pièces jaunes cousues, et la règle en trois phrases"> | <img src="images/rapiece-jeu.png" width="200" alt="Une pièce avec sa pastille, la pile et quatre boutons"> | <img src="images/rapiece-couture.png" width="200" alt="Un fil passe dans le rang plein"> | <img src="images/rapiece-record.png" width="200" alt="Une affiche bleue avec le score"> |
 
+### Radio
+
+Un vieux poste : chaque station gardée a son trait sur la réglette, et on glisse la pastille de l'une à l'autre. Elle continue écran éteint. L'appli est dans le magasin, et les stations montrées ici sont inventées.
+
+| Elle joue | Mes postes | Chercher | Écran verrouillé |
+| :---: | :---: | :---: | :---: |
+| <img src="images/radio-joue.png" width="200" alt="Un haut-parleur clair, une réglette et trois boutons ronds"> | <img src="images/radio-postes.png" width="200" alt="Cinq postes, celui qui joue porte une pastille"> | <img src="images/radio-chercher.png" width="200" alt="Un nom à taper et les postes trouvés"> | <img src="images/radio-verrou.png" width="200" alt="Le poste et ce qu'il joue, avec un bouton pause"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.

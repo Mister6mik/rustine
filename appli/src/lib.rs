@@ -25,6 +25,7 @@
 //! ```
 
 pub mod alarm;
+pub mod audio;
 pub mod canvas;
 pub mod clock;
 pub mod dial;

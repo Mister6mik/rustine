@@ -17,7 +17,9 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
-pub use crate::protocol::{About, Access, Action, Activity, Header, Needs, Outcome, Sign, Wanted};
+pub use crate::protocol::{
+    About, Access, Action, Activity, Header, Media, Needs, Outcome, Sign, Wanted,
+};
 use crate::{
     alarm::Alarm,
     canvas::Canvas,
@@ -49,6 +51,11 @@ pub enum Event {
     /// Réponse à [`System::set_alarms`] et à [`System::forget_snooze`] : moment où un réveil
     /// repoussé sonnera de nouveau.
     Snoozed(Option<i64>),
+    /// Jouer, ou se mettre en pause : le bouton de l'écran verrouillé, ou une autre appli qui
+    /// joue.
+    Play(bool),
+    /// Volume du téléphone, de 0 à 10. Il est déjà appliqué au son de l'appli.
+    Volume(u8),
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -99,6 +106,15 @@ pub struct System {
 }
 
 impl System {
+    /// Un téléphone qui a déjà répondu, pour essayer une appli sans lui.
+    #[must_use]
+    pub fn with_access(access: Access) -> Self {
+        Self {
+            access,
+            ..Self::default()
+        }
+    }
+
     /// Fait vibrer le téléphone, une seconde au plus.
     pub fn vibrate(&mut self, milliseconds: u16) {
         self.requests.push(FromApp::Vibrate(milliseconds));
@@ -176,6 +192,18 @@ impl System {
     /// Oublie le réveil repoussé.
     pub fn forget_snooze(&mut self) {
         self.requests.push(FromApp::Unsnooze);
+    }
+
+    /// Dit ce que l'appli fait entendre. Le son lui-même passe par [`audio`](crate::audio), et
+    /// l'écran verrouillé montre [`Program::activity`] avec un bouton. La réponse, quand on
+    /// l'utilise, est [`Event::Play`].
+    pub fn set_media(&mut self, media: Media) {
+        self.requests.push(FromApp::Media(media));
+    }
+
+    /// Change le volume du téléphone, de 0 à 10. `kept` est vrai quand le doigt se lève.
+    pub fn set_volume(&mut self, volume: u8, kept: bool) {
+        self.requests.push(FromApp::Volume(volume, kept));
     }
 
     /// Ramène à l'accueil.
@@ -262,6 +290,8 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                 }
                 ToApp::About(about) => program.event(Event::About(about), &mut system),
                 ToApp::Snoozed(at) => program.event(Event::Snoozed(at), &mut system),
+                ToApp::Play(play) => program.event(Event::Play(play), &mut system),
+                ToApp::Volume(volume) => program.event(Event::Volume(volume), &mut system),
                 ToApp::Touch(touch) => {
                     // Une appli apprend la place de ses boutons en se dessinant : un appui
                     // arrivé avant serait perdu.
