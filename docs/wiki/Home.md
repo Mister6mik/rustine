@@ -8,7 +8,8 @@
 | --- | --- |
 | [Les écrans](Ecrans.md) | Ce qui marche aujourd'hui : l'accueil, les réglages, les applis, le magasin |
 | [Le design system](Design-system.md) | Le logo, les couleurs, les polices, les icônes, les composants et les principes |
-| [Les maquettes](Maquettes.md) | Ce qui vient : la mise à jour de Rustine et dix nouvelles applis |
+| [Les maquettes](Maquettes.md) | Ce qui vient : dix nouvelles applis, codées une par une |
+| [Le réseau mobile](Reseau-mobile.md) | Plus tard : Messages, Téléphone, les contacts et la carte SIM |
 
 Pour compiler Rustine ou écrire une appli, tout est dans le [README du dépôt](https://github.com/Mister6mik/rustine#readme).
 
@@ -16,7 +17,7 @@ Pour compiler Rustine ou écrire une appli, tout est dans le [README du dépôt]
 
 | État | Quoi |
 | --- | --- |
-| **Essayé sur le Wiko** | Interface tactile, gestes, volet et alertes, code de verrouillage, son, Wi-Fi, applis, magasin |
-| **Dessiné, pas encore codé** | Mise à jour de Rustine par le Wi-Fi, dix nouvelles applis |
-| **Plus tard** | Un navigateur internet |
-| **Hors du projet** | Appels, 4G, photo |
+| **Essayé sur le Wiko** | Interface tactile, gestes, volet et alertes, code de verrouillage, son, Wi-Fi, applis, magasin, mise à jour de Rustine par le Wi-Fi |
+| **Dessiné, pas encore codé** | La suite des dix nouvelles applis, puis Messages, Téléphone et les contacts |
+| **Plus tard** | Un navigateur internet, le réseau mobile |
+| **Hors du projet** | Photo |
