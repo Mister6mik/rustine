@@ -5,6 +5,7 @@
 //!
 //! L'init lance ce programme et le relance s'il s'arrête.
 
+mod access;
 mod alerts;
 mod app;
 mod banner;

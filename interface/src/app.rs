@@ -8,7 +8,7 @@ use std::{os::fd::BorrowedFd, time::Instant};
 use appli::{
     canvas::Canvas,
     icons::Icon,
-    protocol::{Activity, Header, Needs},
+    protocol::{Access, Activity, Header, Needs},
     theme::Look,
     widgets::Touch,
 };
@@ -27,7 +27,7 @@ pub const BAR: f32 = NOTCH_HEIGHT.max(32.0);
 pub const TOP: f32 = BAR + 56.0;
 
 /// Ce qu'une appli demande à l'interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Dire que l'appli s'est arrêtée sans qu'on le lui demande. Vrai si elle travaillait.
     Crashed(bool),
@@ -37,6 +37,8 @@ pub enum Request {
     Forward,
     /// Revenir à l'accueil, si l'appli est affichée.
     Home,
+    /// Accéder à internet, pour cette raison.
+    Network(String),
 }
 
 /// Un écran des réglages, ouvert depuis un autre endroit.
@@ -96,6 +98,14 @@ pub trait App {
     fn set_look(&mut self, look: Look, height: f32) {
         let _ = (look, height);
     }
+
+    /// Dit à l'appli si elle peut aller sur internet. Elle redémarre si cela change ses droits.
+    fn set_access(&mut self, access: Access) {
+        let _ = access;
+    }
+
+    /// Redit un refus à une appli qui demande encore.
+    fn refuse_network(&mut self) {}
 
     /// L'appli va être affichée.
     fn open(&mut self) {}

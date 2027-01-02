@@ -48,6 +48,21 @@ pub struct Package {
     modified: Option<SystemTime>,
 }
 
+#[cfg(test)]
+impl Package {
+    /// Un paquet inventé, sans fichiers.
+    pub fn invented(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            icon: appli::icons::WEATHER,
+            program: PathBuf::new(),
+            modified: None,
+        }
+    }
+}
+
 /// Applis d'un dossier, par ordre alphabétique d'identifiant.
 pub fn list(folder: &Path) -> Vec<Package> {
     let mut packages: Vec<_> = entries(folder)

@@ -9,7 +9,7 @@ use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     dialog::{Answer, Dialog},
     icons,
-    protocol::{Header, Needs},
+    protocol::{Access, Header, Needs},
     theme,
     widgets::{Kind, Phase, Press, Touch},
 };
@@ -133,6 +133,8 @@ enum Deed {
     Stop(Stop),
     Reopen(usize),
     Close(usize),
+    /// Donner internet à cette appli, ou le lui refuser.
+    Network(usize, bool),
 }
 
 /// Ce qui recouvre l'accueil et les applis.
@@ -349,7 +351,58 @@ impl Ui {
                     Request::Home => {}
                     Request::Forward => self.bring_forward(index),
                     Request::Crashed(busy) => self.crashed(index, busy),
+                    Request::Network(reason) => self.ask_network(index, &reason),
                 }
+            }
+        }
+    }
+
+    /// Une appli veut aller sur internet. On ne pose la question qu'une fois, et seulement
+    /// quand elle est affichée : sinon, on ne saurait pas de quoi il s'agit.
+    fn ask_network(&mut self, index: usize, reason: &str) {
+        let Some(app) = self.apps.get_mut(index) else {
+            return;
+        };
+        let Some(id) = app.package().map(|package| package.id.as_str()) else {
+            return;
+        };
+        if self.phone.grants().access(id) != Access::Unknown {
+            app.refuse_network();
+            return;
+        }
+        let covered = self.cover.is_some() || self.dialog.is_some() || self.phone.is_asleep();
+        if self.current != Some(index) || covered || self.stopping {
+            return;
+        }
+        let question = format!("{} veut aller sur internet", app.name());
+        // La raison vient de l'appli, et reste courte pour que les réponses se voient.
+        let reason: String = reason
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect();
+        let detail = format!("{reason} Tu pourras changer d'avis dans les Réglages.");
+        // Aucune des deux réponses n'est mise en avant.
+        let answers = [Answer::new("Refuser"), Answer::new("Autoriser")];
+        let deeds = [false, true].map(|allowed| Deed::Network(index, allowed));
+        self.pose(Dialog::new(&question, detail.trim(), answers), deeds.into());
+    }
+
+    fn grant_network(&mut self, index: usize, allowed: bool) {
+        let app = self.apps.get(index);
+        let known = app.and_then(|app| Some((app.package()?.id.clone(), app.name().to_owned())));
+        if let Some((id, name)) = known {
+            self.phone.grant(&id, &name, allowed);
+            self.share_access();
+        }
+    }
+
+    /// Dit à chaque appli si elle peut aller sur internet.
+    fn share_access(&mut self) {
+        for app in &mut self.apps {
+            if let Some(package) = app.package() {
+                let access = self.phone.grants().access(&package.id);
+                app.set_access(access);
             }
         }
     }
@@ -515,6 +568,7 @@ impl Ui {
         }
         self.serve_requests();
         self.refresh_apps(Path::new(packages::INSTALLED));
+        self.share_access();
         if self.logo_until.is_some_and(|until| until <= Instant::now()) {
             self.logo_until = None;
             self.redraw = true;
@@ -1196,6 +1250,10 @@ impl Ui {
                         self.close_for_good(index);
                         self.redraw = true;
                     }
+                    Deed::Network(index, allowed) => {
+                        self.grant_network(index, allowed);
+                        self.resume();
+                    }
                     Deed::Nothing | Deed::Stop(_) => self.resume(),
                 }
             }
@@ -1697,12 +1755,12 @@ mod tests {
         tap(&mut ui, 265.0, 700.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
-        tap(&mut ui, 180.0, 578.0);
+        tap(&mut ui, 180.0, 642.0);
         assert!(ui.dialog.is_some(), "installer une version");
         capture(&mut ui, "installer");
         tap(&mut ui, 90.0, 740.0);
         assert!(ui.dialog.is_none());
-        tap(&mut ui, 180.0, 513.0);
+        tap(&mut ui, 180.0, 578.0);
         assert!(!ui.phone.preferences().vibration);
         tap(&mut ui, 180.0, 385.0);
         capture(&mut ui, "mise-en-veille");
@@ -1839,11 +1897,19 @@ mod tests {
         running: bool,
         touches: std::rc::Rc<std::cell::RefCell<Vec<Phase>>>,
         requests: Vec<Request>,
+        package: Option<Package>,
+        access: std::rc::Rc<std::cell::Cell<Access>>,
     }
 
     impl App for Busy {
         fn name(&self) -> &'static str {
             "Horloge"
+        }
+        fn package(&self) -> Option<&Package> {
+            self.package.as_ref()
+        }
+        fn set_access(&mut self, access: Access) {
+            self.access.set(access);
         }
         fn icon(&self) -> icons::Icon {
             icons::BATTERY
@@ -2342,6 +2408,41 @@ mod tests {
         ui.cover = ui.under_lock();
         ui.redraw = true;
         capture(&mut ui, "code-attente");
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_asks_once_before_reaching_the_internet() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let access = std::rc::Rc::default();
+        let ask = || Request::Network("Pour recevoir la météo de tes villes.".to_owned());
+        ui.apps.push(Box::new(Busy {
+            package: Some(Package::invented("meteo", "Météo")),
+            access: std::rc::Rc::clone(&access),
+            requests: vec![ask()],
+            ..Busy::default()
+        }));
+        // Cachée, elle n'obtient même pas la question.
+        ui.serve_requests();
+        assert!(ui.dialog.is_none());
+        ui.show_screen(Some(4));
+        ui.ask_network(4, "Pour recevoir la météo de tes villes.");
+        sizes(&mut ui, "internet-question");
+        // « Refuser ».
+        tap(&mut ui, 90.0, 740.0);
+        assert!(ui.dialog.is_none());
+        assert_eq!(access.get(), Access::Refused);
+        ui.ask_network(4, "Encore");
+        assert!(ui.dialog.is_none(), "la question ne revient pas");
+        // L'accès se change dans les réglages : « Accès à internet », puis l'interrupteur.
+        tap(&mut ui, 24.0, 60.0);
+        ui.show_screen(Some(3));
+        tap(&mut ui, 180.0, 513.0);
+        assert_eq!(ui.header.title, "Accès à internet");
+        tap(&mut ui, 180.0, 130.0);
+        sizes(&mut ui, "internet-reglages");
+        ui.share_access();
+        assert_eq!(access.get(), Access::Allowed);
         Ok(())
     }
 }

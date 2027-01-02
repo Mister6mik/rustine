@@ -6,6 +6,7 @@ use commun::wifi::{self, Name};
 use nix::sys::statvfs::statvfs;
 
 use crate::{
+    access::is_enforced,
     app::{App, Place, TOP},
     code_panel::CodePanel,
     packages::data_is_mounted,
@@ -30,6 +31,9 @@ enum Action {
     OpenDisplay,
     OpenSleep,
     OpenCode,
+    OpenNetwork,
+    /// Donner ou retirer internet à l'appli de ce rang.
+    Network(usize),
     Sleep(Sleep),
     ToggleVibration,
     Stop(Stop),
@@ -46,6 +50,7 @@ enum Inner {
     Display,
     Sleep,
     Code(Box<CodePanel>),
+    Network,
 }
 
 /// L'écran des réglages.
@@ -76,6 +81,12 @@ impl Settings {
             Action::OpenDisplay => self.show(Inner::Display),
             Action::OpenSleep => self.show(Inner::Sleep),
             Action::OpenCode => self.show(Inner::Code(Box::default())),
+            Action::OpenNetwork => self.show(Inner::Network),
+            Action::Network(index) => {
+                if let Some(grant) = phone.grants().all().get(index).cloned() {
+                    phone.grant(&grant.id, &grant.name, !grant.allowed);
+                }
+            }
             Action::Sleep(sleep) => phone.set_preferences(Preferences {
                 sleep,
                 ..preferences
@@ -119,6 +130,10 @@ impl App for Settings {
                 back: true,
                 ..Header::new("Affichage")
             },
+            Inner::Network => Header {
+                back: true,
+                ..Header::new("Accès à internet")
+            },
             Inner::Sleep => Header {
                 back: true,
                 ..Header::new("Mise en veille")
@@ -131,7 +146,7 @@ impl App for Settings {
             Inner::Nothing => return false,
             Inner::Wifi(panel) => panel.back(),
             Inner::Code(panel) => panel.back(),
-            Inner::Display | Inner::Sleep => false,
+            Inner::Display | Inner::Sleep | Inner::Network => false,
         };
         if !stays && self.direct {
             return false;
@@ -228,6 +243,7 @@ impl App for Settings {
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Display => display_items(phone),
             Inner::Sleep => sleep_items(phone),
+            Inner::Network => network_items(phone),
         };
         self.page.set(items);
         self.page.draw(canvas, (TOP, self.height), full);
@@ -257,6 +273,47 @@ fn sleep_items(phone: &Phone) -> Vec<Item<Action>> {
         Item::Rows(rows.into()),
         Item::Text(explanation.to_owned(), theme::TEXT_SOFT),
     ]
+}
+
+fn network_items(phone: &Phone) -> Vec<Item<Action>> {
+    let soft = theme::TEXT_SOFT;
+    let grants = phone.grants().all();
+    let mut items = Vec::new();
+    if grants.is_empty() {
+        items.push(Item::Text(
+            "Aucune appli ne l'a demandé.".to_owned(),
+            theme::TEXT,
+        ));
+    } else {
+        let rows = grants.iter().enumerate().map(|(index, grant)| {
+            let state = if grant.allowed {
+                "Autorisé"
+            } else {
+                "Refusé"
+            };
+            Row::new(&grant.name, state, Action::Network(index)).end(End::Switch(grant.allowed))
+        });
+        items.push(Item::Rows(rows.collect()));
+    }
+    let explanation = if is_enforced() {
+        "Une appli demande la première fois qu'elle en a besoin. Sans ton accord, elle ne peut \
+         pas se connecter. Changer d'avis la relance si elle est ouverte."
+    } else {
+        "Le noyau de ce téléphone ne sait pas bloquer internet pour une seule appli. Une appli \
+         qui n'attend pas ton accord pourrait se connecter."
+    };
+    items.push(Item::Text(explanation.to_owned(), soft));
+    items
+}
+
+/// Qui a internet, en une phrase.
+fn network_state(phone: &Phone) -> String {
+    let mut allowed = phone.grants().all().iter().filter(|grant| grant.allowed);
+    match (allowed.next(), allowed.count()) {
+        (None, _) => "Aucune appli".to_owned(),
+        (Some(only), 0) => only.name.clone(),
+        (Some(_), others) => format!("{} applis", others + 1),
+    }
 }
 
 fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
@@ -325,6 +382,13 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             Row::new("Code de verrouillage", code, Action::OpenCode)
                 .icon(icons::LOCK)
                 .end(End::Open),
+            Row::new(
+                "Accès à internet",
+                network_state(phone),
+                Action::OpenNetwork,
+            )
+            .icon(icons::GLOBE)
+            .end(End::Open),
             Row::new("Vibration", vibration, Action::ToggleVibration)
                 .icon(icons::VIBRATION)
                 .end(End::Switch(preferences.vibration)),

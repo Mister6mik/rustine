@@ -163,6 +163,13 @@ pub const LOCK: Icon = icon(
     15.5,
     2.0,
 );
+/// Internet. Absente du design system, dessinée selon ses règles.
+pub const GLOBE: Icon = icon(
+    "M20.5 9a9 9 0 1 0-8.5 12M3 12h17M12 3c-5 5-5 13 0 18M12 3c2.5 2.5 3.7 5.7 3.7 9",
+    18.0,
+    18.0,
+    2.5,
+);
 /// Applis ouvertes. Absente du design system, dessinée selon ses règles.
 pub const WINDOWS: Icon = icon(
     "M8 4h11a1 1 0 0 1 1 1v11M4 8h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z",

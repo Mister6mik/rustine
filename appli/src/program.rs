@@ -17,10 +17,10 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
-pub use crate::protocol::{Action, Activity, Header, Needs, Sign};
+pub use crate::protocol::{Access, Action, Activity, Header, Needs, Sign};
 use crate::{
     canvas::Canvas,
-    protocol::{FromApp, SIZE, ToApp, post, receive},
+    protocol::{FromApp, INTERNET, SIZE, ToApp, post, receive},
     theme,
     widgets::Touch,
 };
@@ -38,6 +38,9 @@ pub enum Event {
     Action,
     /// L'utilisateur ferme l'appli, et sait ce qu'il perd. Elle s'arrête juste après.
     Close,
+    /// L'accès à internet est refusé. Accordé, l'appli est relancée, et
+    /// [`System::access`] le dit.
+    Refused,
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -84,6 +87,7 @@ pub trait Program {
 #[derive(Debug, Default)]
 pub struct System {
     requests: Vec<FromApp>,
+    access: Access,
 }
 
 impl System {
@@ -100,6 +104,19 @@ impl System {
     /// Dit ce qui est enregistré, en une phrase courte, pour rassurer après un plantage.
     pub fn kept(&mut self, sentence: &str) {
         self.requests.push(FromApp::Kept(sentence.to_owned()));
+    }
+
+    /// Ce que l'utilisateur a répondu sur l'accès à internet.
+    #[must_use]
+    pub fn access(&self) -> Access {
+        self.access
+    }
+
+    /// Demande l'accès à internet, avec sa raison en une phrase : « Pour recevoir la météo. »
+    /// À faire quand l'appli en a besoin, et qu'elle est affichée. La question n'est posée
+    /// qu'une fois : après un refus, la réponse est [`Event::Refused`], tout de suite.
+    pub fn ask_network(&mut self, reason: &str) {
+        self.requests.push(FromApp::AskNetwork(reason.to_owned()));
     }
 
     /// Ramène à l'accueil.
@@ -134,7 +151,14 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
     let socket = input.as_fd();
     let image = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let mut canvas = Canvas::new(width, height).map_err(io::Error::other)?;
-    let mut system = System::default();
+    let mut system = System {
+        access: match env::var(INTERNET).as_deref() {
+            Ok("oui") => Access::Allowed,
+            Ok(_) => Access::Refused,
+            Err(_) => Access::Unknown,
+        },
+        ..System::default()
+    };
     let (mut visible, mut full, mut waiting) = (false, false, false);
     let mut header = None;
     let mut activity = None;
@@ -162,6 +186,14 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                 ToApp::Close => {
                     program.event(Event::Close, &mut system);
                     return Ok(());
+                }
+                ToApp::Network(allowed) => {
+                    if allowed {
+                        system.access = Access::Allowed;
+                    } else {
+                        system.access = Access::Refused;
+                        program.event(Event::Refused, &mut system);
+                    }
                 }
                 ToApp::Touch(touch) => program.touch(touch, &mut system),
             }

@@ -13,6 +13,7 @@ use nix::{
 };
 
 use crate::{
+    access::{self, Grants},
     code::{self, Code, Tries},
     log::log,
     packages::data_is_mounted,
@@ -70,6 +71,8 @@ pub struct Phone {
     /// Code de verrouillage, s'il y en a un, et essais ratés.
     code: Option<Code>,
     tries: Tries,
+    /// Applis qui ont demandé internet, et réponses.
+    grants: Grants,
 }
 
 impl Phone {
@@ -93,6 +96,7 @@ impl Phone {
             self.loaded = true;
             self.lasting = true;
             self.code = Code::read(Path::new(code::FILE));
+            self.grants = Grants::read(Path::new(access::FILE)).unwrap_or_default();
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
             } else if self.preferences != Preferences::default() {
@@ -127,6 +131,22 @@ impl Phone {
             && let Err(e) = wanted.save(Path::new(preferences::FILE))
         {
             log(&format!("reglages : {e}"));
+        }
+    }
+
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    /// Donne ou retire internet à une appli, et garde la réponse.
+    pub fn grant(&mut self, id: &str, name: &str, allowed: bool) {
+        let answer = if allowed { "oui" } else { "non" };
+        log(&format!("internet pour {id} : {answer}"));
+        self.grants.set(id, name, allowed);
+        if data_is_mounted()
+            && let Err(e) = self.grants.save(Path::new(access::FILE))
+        {
+            log(&format!("autorisations : {e}"));
         }
     }
 

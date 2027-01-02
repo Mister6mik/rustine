@@ -29,6 +29,21 @@ use crate::{
 pub const SIZE: &str = "RUSTINE_ECRAN";
 /// Taille maximale d'un message, en octets.
 const LIMIT: usize = 256;
+/// Variable d'environnement qui dit si l'appli peut aller sur internet : `oui` ou `non`.
+/// Absente, la question n'a pas encore été posée.
+pub const INTERNET: &str = "RUSTINE_INTERNET";
+
+/// Ce que l'utilisateur a répondu à une appli qui veut aller sur internet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// La question n'a pas été posée, ou reste sans réponse.
+    #[default]
+    Unknown,
+    /// Non. La réponse se change dans les Réglages.
+    Refused,
+    /// Oui.
+    Allowed,
+}
 
 /// Ce que l'interface dit à une appli.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +64,8 @@ pub enum ToApp {
     Touch(Touch),
     /// L'utilisateur ferme l'appli : ce qui est en cours est perdu, et elle s'arrête.
     Close,
+    /// Réponse à [`FromApp::AskNetwork`]. Un accès accordé relance l'appli.
+    Network(bool),
 }
 
 /// Ce qu'une appli dit à l'interface.
@@ -72,6 +89,8 @@ pub enum FromApp {
     Forward,
     /// Revenir à l'accueil.
     Home,
+    /// Demander l'accès à internet, avec sa raison en une phrase.
+    AskNetwork(String),
 }
 
 /// Un travail qui continue même si l'appli est cachée. Sa tuile porte alors une pastille.
@@ -175,6 +194,7 @@ impl Message for ToApp {
             Self::Back => vec![3],
             Self::Action => vec![4],
             Self::Close => vec![7],
+            Self::Network(allowed) => vec![8, (*allowed).into()],
             Self::Look(look) => {
                 let size = Size::ALL.iter().position(|size| *size == look.size);
                 let size = size.and_then(|size| u8::try_from(size).ok()).unwrap_or(0);
@@ -203,6 +223,7 @@ impl Message for ToApp {
             [3] => Self::Back,
             [4] => Self::Action,
             [7] => Self::Close,
+            [8, allowed] => Self::Network(*allowed != 0),
             [6, day, size] => Self::Look(Look {
                 day: *day != 0,
                 size: *Size::ALL.get(usize::from(*size))?,
@@ -284,6 +305,11 @@ impl Message for FromApp {
             }
             Self::Forward => vec![5],
             Self::Home => vec![6],
+            Self::AskNetwork(reason) => {
+                let mut bytes = vec![9];
+                bytes.extend(reason.bytes());
+                bytes
+            }
         }
     }
 
@@ -339,6 +365,7 @@ impl Message for FromApp {
             [4, low, high] => Self::Vibrate(u16::from_le_bytes([*low, *high])),
             [5] => Self::Forward,
             [6] => Self::Home,
+            [9, reason @ ..] => Self::AskNetwork(str::from_utf8(reason).ok()?.to_owned()),
             _ => return None,
         })
     }
@@ -404,6 +431,7 @@ mod tests {
             ToApp::Back,
             ToApp::Action,
             ToApp::Close,
+            ToApp::Network(true),
             ToApp::Look(Look {
                 day: true,
                 size: Size::Largest,
@@ -439,6 +467,7 @@ mod tests {
             FromApp::Vibrate(500),
             FromApp::Forward,
             FromApp::Home,
+            FromApp::AskNetwork("Pour recevoir la météo.".into()),
         ] {
             assert_eq!(FromApp::decode(&message.encode()), Some(message));
         }
@@ -448,7 +477,8 @@ mod tests {
     fn malformed_messages_are_rejected() {
         for bytes in [
             &[][..],
-            &[9],
+            &[10],
+            &[9, 0xff],
             &[0],
             &[0, 1, 0, b'a'],
             &[0, 7, 0, 0],
