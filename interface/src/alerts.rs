@@ -16,6 +16,10 @@ pub enum Remedy {
     Dim,
     /// Voir la nouvelle version de Rustine.
     See,
+    /// Lire les messages.
+    Read,
+    /// Taper le code de la carte SIM.
+    Code,
 }
 
 /// Une alerte.

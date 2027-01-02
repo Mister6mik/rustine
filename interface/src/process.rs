@@ -10,6 +10,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+use commun::{contacts, messages};
 use nix::{
     fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
     libc::STDIN_FILENO,
@@ -50,6 +51,8 @@ pub fn confine(command: &mut Command, user: u32, rights: Rights) {
         (given.internet, INTERNET_GROUP),
         (given.reads, files::READERS),
         (given.writes, files::WRITERS),
+        (given.messages, messages::GROUP),
+        (given.messages, contacts::GROUP),
     ]
     .into_iter()
     .filter_map(|(given, group)| given.then_some(Gid::from_raw(group)))

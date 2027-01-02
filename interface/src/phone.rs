@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use commun::{Reading, backlights, battery, modem, wifi};
+use commun::{Reading, backlights, battery, contacts, modem, wifi};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -37,6 +37,17 @@ use son::{LOUDEST, Player, Sound};
 /// Luminosité la plus basse au réglage : l'écran doit rester lisible.
 pub const BRIGHTNESS_MIN: u8 = 16;
 
+/// Ce que fait l'antenne du réseau mobile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Antenna {
+    #[default]
+    Off,
+    /// Allumée, mais sans réseau ou sans carte.
+    Alone,
+    /// Un réseau, et la force de son signal, de 0 à 4.
+    Found(u8),
+}
+
 /// Ce que montre la barre d'état.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -46,6 +57,7 @@ pub struct Status {
     pub usb: bool,
     /// Vrai si le Wi-Fi est connecté.
     pub wifi: bool,
+    pub mobile: Antenna,
     /// Vrai si une appli écoute le micro.
     pub microphone: bool,
 }
@@ -157,6 +169,9 @@ impl Phone {
             if let Err(e) = files::prepare(Path::new(RECEIVED)) {
                 log(&format!("fichiers recus : {e}"));
             }
+            if let Err(e) = files::prepare_book(Path::new(contacts::FOLDER)) {
+                log(&format!("carnet : {e}"));
+            }
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
             } else if self.preferences != Preferences::default() {
@@ -175,6 +190,12 @@ impl Phone {
             }),
             usb: usb_connected(),
             microphone: self.status.microphone,
+            mobile: (self.modem.as_ref())
+                .filter(|state| state.phase == modem::Phase::On)
+                .map_or(Antenna::Off, |state| {
+                    let signal = state.network.as_ref().map(|network| network.signal);
+                    signal.map_or(Antenna::Alone, Antenna::Found)
+                }),
             wifi: (self.wifi.as_ref()).is_some_and(|state| state.phase == wifi::Phase::Connected),
         };
         self.updates.tick(status.wifi, version_page::now());

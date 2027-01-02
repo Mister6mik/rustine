@@ -2,17 +2,22 @@
 //!
 //! Sous Android, trois programmes du fabricant s'en chargent. Ici, un seul les remplace : il
 //! démarre la puce, lui sert ses fichiers et répond à ses questions. Il ne modifie jamais les
-//! partitions d'usine, et n'allume pas encore l'antenne.
+//! partitions d'usine, et n'allume l'antenne que lorsque la carte SIM est prête.
 
 mod at;
 mod drives;
 mod failure;
 mod files;
+mod link;
 mod monitor;
+mod operators;
+mod pdu;
 mod properties;
 mod report;
 mod service;
 mod session;
+mod store;
+mod talk;
 mod wire;
 
 use std::{
@@ -39,7 +44,13 @@ fn main() -> ExitCode {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments.as_slice() {
         ["--service"] => service::run(),
-        ["--reveil"] => wake(),
+        // Sa sortie est lue par le service, et il a déjà tout raconté.
+        ["--reveil"] => {
+            return match wake() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         [] => look(),
         ["--non"] => Order::TurnOff.send(),
         _ => return fail(&format!("commandes possibles :\n{USAGE}")),
@@ -73,7 +84,13 @@ fn look() -> io::Result<()> {
     let end = Instant::now() + PATIENCE;
     loop {
         thread::sleep(Duration::from_millis(500));
-        let state = State::read().unwrap_or_default();
+        // Juste après un démarrage, le service n'a encore rien publié.
+        let Some(state) = State::read() else {
+            if Instant::now() > end {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            continue;
+        };
         let waiting = state.phase == Phase::Starting
             || state.phase == Phase::On && state.card == commun::modem::Card::Unknown;
         if !waiting || Instant::now() > end {

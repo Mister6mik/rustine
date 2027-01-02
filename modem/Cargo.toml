@@ -11,5 +11,5 @@ workspace = true
 
 [dependencies]
 commun = { path = "../commun" }
-nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "poll", "process", "signal", "user"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "poll", "process", "signal", "term", "user"] }
 puces = { path = "../puces" }

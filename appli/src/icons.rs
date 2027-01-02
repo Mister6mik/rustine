@@ -72,6 +72,13 @@ pub const SIM: Icon = icon(
     14.5,
     2.5,
 );
+/// Un message. Absente du design system, dessinée selon ses règles.
+pub const MESSAGE: Icon = icon(
+    "M5 4h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-8l-4 4v-4H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 9h8",
+    15.0,
+    13.0,
+    2.0,
+);
 /// Attention.
 pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 /// Éteindre.

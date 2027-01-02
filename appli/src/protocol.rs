@@ -60,6 +60,8 @@ pub const ALARMS: &str = "reveil";
 /// Identifiant de l'appli Dépôt, la seule qui écrit dans [`RECEIVED`], et que toutes peuvent
 /// ouvrir.
 pub const DEPOT: &str = "depot";
+/// Identifiant de l'appli Messages, la seule qui lit les SMS et le carnet de contacts.
+pub const MESSAGES: &str = "messages";
 /// Longueur maximale d'une origine, en octets : elle doit tenir dans un message.
 pub const LONGEST_ORIGIN: usize = 200;
 

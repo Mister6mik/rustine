@@ -8,9 +8,9 @@ use std::{
 };
 
 use appli::{icons, protocol::RECEIVED, theme, widgets::Kind};
-use commun::modem::{Card, Order, Phase, State};
+use commun::modem::{Card, Network, Order, Phase, State};
 
-use crate::page::{Button, End, Item, Row};
+use crate::page::{Button, End, Item, Lead, Row};
 
 /// Ce que le service raconte d'un réveil, et les messages du noyau.
 const REPORTS: [&str; 2] = ["/data/modem.txt", "/data/modem-noyau.txt"];
@@ -39,10 +39,11 @@ pub fn summary(state: Option<&State>) -> String {
     let Some(state) = state else {
         return "Indisponible".to_owned();
     };
-    match state.phase {
-        Phase::Off => "Désactivé".to_owned(),
-        Phase::Starting => "La puce se réveille".to_owned(),
-        Phase::On => format!("Puce réveillée, {}", card(state.card).to_lowercase()),
+    match (state.phase, &state.network) {
+        (Phase::Off, _) => "Désactivé".to_owned(),
+        (Phase::Starting, _) => "La puce se réveille".to_owned(),
+        (Phase::On, Some(network)) => name(network).to_owned(),
+        (Phase::On, None) => card(state.card).to_owned(),
     }
 }
 
@@ -50,24 +51,81 @@ fn card(card: Card) -> &'static str {
     match card {
         Card::Unknown => "Lecture de la carte",
         Card::Absent => "Pas de carte SIM",
-        Card::Ready => "Carte reconnue",
-        Card::Pin => "Carte avec un code PIN",
-        Card::Puk => "Carte bloquée, code PUK",
+        Card::Ready => "Recherche du réseau",
+        Card::Pin => "La carte attend son code",
+        Card::Puk => "Carte SIM bloquée",
         Card::Broken => "Carte illisible",
     }
 }
 
-/// La page : `toggle` agit sur la puce, `copy` donne le compte rendu à Dépôt.
-pub fn items<A: Copy>(state: Option<&State>, copied: Copied, toggle: A, copy: A) -> Vec<Item<A>> {
+fn name(network: &Network) -> &str {
+    if network.name.is_empty() {
+        "Réseau trouvé"
+    } else {
+        &network.name
+    }
+}
+
+/// Ce qu'on peut faire sur la page : agir sur la puce, taper le code de la carte, donner le
+/// compte rendu à Dépôt.
+#[derive(Clone, Copy, Debug)]
+pub struct Actions<A> {
+    pub toggle: A,
+    pub code: A,
+    pub copy: A,
+}
+
+/// Ce que dit la page quand la puce répond.
+fn awake<A: Copy>(state: &State, code: A) -> Vec<Item<A>> {
+    let explain = |title: &str, text: &str| Item::Notice(icons::SIM, title.into(), text.into());
+    match (state.card, &state.network) {
+        (Card::Ready, Some(network)) => {
+            let signal = match network.signal {
+                0 | 1 => "signal faible",
+                2 | 3 => "signal moyen",
+                _ => "bon signal",
+            };
+            let detail = match network.kind.as_str() {
+                "" => signal.to_owned(),
+                kind => format!("{kind}, {signal}"),
+            };
+            let row = Row {
+                lead: Lead::Choice(true),
+                ..Row::reading(name(network), detail).end(End::Signal(network.signal))
+            };
+            vec![Item::Heading("Connecté".to_owned()), Item::Rows(vec![row])]
+        }
+        (Card::Pin | Card::Puk, _) => {
+            let row = Row::new(card(state.card), "Appuie pour le taper", code);
+            let row = row.dot(true).end(End::Open);
+            vec![Item::Rows(vec![row.icon(icons::SIM)])]
+        }
+        (Card::Absent, _) => vec![explain(
+            card(state.card),
+            "Éteins le téléphone, glisse la carte dans son tiroir, puis rallume-le.",
+        )],
+        (Card::Ready, None) => vec![explain(
+            card(state.card),
+            "La première fois, cela peut prendre quelques minutes.",
+        )],
+        (Card::Unknown, _) => vec![explain(card(state.card), "Un instant.")],
+        (Card::Broken, _) => vec![explain(
+            card(state.card),
+            "Éteins le téléphone et remets la carte en place.",
+        )],
+    }
+}
+
+/// La page.
+pub fn items<A: Copy>(state: Option<&State>, copied: Copied, actions: Actions<A>) -> Vec<Item<A>> {
     let phase = state.map_or(Phase::Off, |state| state.phase);
-    let detail = match state {
-        None => "Indisponible",
-        Some(_) => match phase {
-            Phase::Off => "Désactivé",
-            Phase::Starting => "La puce se réveille",
-            Phase::On => "La puce est réveillée",
-        },
+    let detail = match (state, phase) {
+        (None, _) => "Indisponible",
+        (_, Phase::Off) => "Désactivé",
+        (_, Phase::Starting) => "La puce se réveille",
+        (_, Phase::On) => "Activé",
     };
+    let toggle = actions.toggle;
     let switch = Row {
         switch: state.map(|_| toggle),
         ..Row::new("Réseau mobile", detail, toggle).end(End::Switch(phase != Phase::Off))
@@ -86,15 +144,20 @@ pub fn items<A: Copy>(state: Option<&State>, copied: Copied, toggle: A, copy: A)
         items.push(notice("Le réveil n'a pas marché", problem));
     }
     if let Some(state) = state.filter(|state| state.phase == Phase::On) {
+        items.extend(awake(state, actions.code));
         let version = state.version.as_deref().unwrap_or("Inconnue");
-        items.push(Item::Heading("La puce répond".to_owned()));
-        items.push(Item::Rows(vec![
-            Row::reading("Carte SIM", card(state.card)),
-            Row::reading("Programme de la puce", version),
-        ]));
+        items.push(Item::Rows(vec![Row::reading(
+            "Programme de la puce",
+            version,
+        )]));
     }
-    let text = "L'antenne reste éteinte pour l'instant : ni SMS, ni appels, ni internet mobile.";
+    let text = "Les SMS seulement, pour l'instant : ni appels, ni internet mobile. Allumé, le \
+                réseau mobile se rallume avec le téléphone, et use un peu plus la batterie.";
     items.push(Item::Text(text.to_owned(), theme::TEXT_SOFT));
+    items.push(notice(
+        "Rustine n'est pas fiable pour les urgences",
+        "Garde un autre téléphone.",
+    ));
     match copied {
         Copied::No => {}
         Copied::Done => items.push(Item::Notice(
@@ -109,7 +172,7 @@ pub fn items<A: Copy>(state: Option<&State>, copied: Copied, toggle: A, copy: A)
             label: "Copier le compte rendu",
             icon: None,
             kind: Kind::Secondary,
-            action: copy,
+            action: actions.copy,
         }]));
     }
     items
