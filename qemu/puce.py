@@ -43,11 +43,13 @@ class Chip:
     def __init__(self, path, pin="", puk="87654321"):
         self.path, self.pin, self.puk = path, pin, puk
         self.locked, self.tries, self.puk_tries = bool(pin), 3, 10
-        self.antenna = self.covered = False
+        self.antenna = self.covered = self.wide = False
         self.commands, self.sent, self.stored, self.place = [], [], {}, 0
         self.link = None
         # Le réseau refuse tout envoi vers ce numéro.
         self.refused = ""
+        # Les contacts de la carte : un numéro et un nom par place.
+        self.people = {1: ("0639980110", "Zoé"), 2: ("33639980131", "Loïc Marée"), 77: ("*123#", "Répondeur")}
 
     def start(self):
         self.link = socket.socket(socket.AF_UNIX)
@@ -97,12 +99,24 @@ class Chip:
         if words == "AT+CMGL=4":
             lists = [f"+CMGL: {place},0,,{len(sms) // 2 - 1}\r\n{sms}" for place, sms in self.stored.items()]
             return self.say(*lists, "OK")
+        if words.startswith("AT+CSCS="):
+            self.wide = "UCS2" in words
+        if words == "AT+CPBR=?":
+            return self.say("+CPBR: (1-250),40,16", "OK")
+        if words.startswith("AT+CPBR="):
+            low, high = map(int, words[8:].split(","))
+            found = [(place, *who) for place, who in self.people.items() if low <= place <= high]
+            if not found or not self.wide:
+                return self.say("+CME ERROR: 22")
+            lists = [f'+CPBR: {place},"{number}",{145 if number.startswith("33") else 129},"{name.encode("utf-16-be").hex().upper()}"' for place, number, name in found]
+            return self.say(*lists, "OK")
         if words.startswith("AT+CMGD="):
             self.stored.pop(int(words[8:]), None)
         if words.startswith("AT+CFUN="):
             self.antenna = words.endswith("=1")
         on = self.antenna and self.covered
         answers = {
+            "AT+CSCS?": ['+CSCS: "IRA"'],
             "AT+CGMR": ["+CGMR: FAUSSE.PUCE.1"],
             "AT+CIMI": ["001010000000000"],
             "AT+CREG?": [f"+CREG: 0,{int(on)}"],

@@ -30,6 +30,7 @@ pub mod canvas;
 pub mod clock;
 pub mod dial;
 pub mod dialog;
+mod emoji;
 pub mod file;
 pub mod icons;
 pub mod keyboard;

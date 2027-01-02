@@ -8,7 +8,7 @@ use appli::{
     widgets::{self, Kind, TOUCH},
 };
 use commun::{
-    messages::{self, Message, Status, dialled, national},
+    messages::{Message, Status, dialled, national},
     sms::{self, MOST_PARTS},
 };
 
@@ -110,7 +110,7 @@ impl Talk {
                 self.push(small, 10.0, Piece::Day(today.clone()));
                 day = today;
             }
-            let text = messages::plain(&message.text);
+            let text = &message.text;
             let room = BUBBLE - 2.0 * PADDING.0;
             let mut lines = Vec::new();
             for paragraph in text.trim_end().split('\n') {

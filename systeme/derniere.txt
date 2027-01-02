@@ -1,7 +1,6 @@
-version 28
-taille 7417308
-sha256 42d23feb4d1c09cbcacb084cf0ed4777734c7a279d42536993f55c828083253e
-nouveau Messages : écris et reçois des SMS, avec ton carnet de contacts
-nouveau Le code de la carte SIM se tape dans les Réglages, Réseau mobile
-nouveau La force du signal mobile s'affiche en haut de l'écran
-nouveau Un SMS qui arrive s'annonce en haut de l'écran
+version 29
+taille 8743140
+sha256 9545100308e25377700d55324f383886c21c7ab651644926ac698626880dd9b9
+nouveau Les émojis s'affichent en couleur, dans tout le téléphone
+nouveau Le carnet de Messages copie les contacts de ta carte SIM
+nouveau Dépôt ne coupe plus la parole à l'ordinateur quand il refuse un envoi

@@ -35,6 +35,8 @@ pub struct Book {
     messages_path: PathBuf,
     contacts_path: PathBuf,
     state_path: PathBuf,
+    /// Les contacts lus dans la carte SIM.
+    pub copy_path: PathBuf,
     send: Sender,
     stamps: [Option<SystemTime>; 3],
     pub messages: Vec<Message>,
@@ -55,7 +57,9 @@ impl Book {
     }
 
     pub fn new([messages_path, contacts_path, state_path]: [PathBuf; 3], send: Sender) -> Self {
+        let copy_path = state_path.with_file_name("carte");
         let mut book = Self {
+            copy_path,
             messages_path,
             contacts_path,
             state_path,

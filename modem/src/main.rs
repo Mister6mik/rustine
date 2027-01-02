@@ -12,6 +12,7 @@ mod link;
 mod monitor;
 mod operators;
 mod pdu;
+mod phonebook;
 mod properties;
 mod report;
 mod service;

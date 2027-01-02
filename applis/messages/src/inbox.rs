@@ -6,7 +6,7 @@ use appli::{
     icons, text,
     theme::{self, MARGIN},
 };
-use commun::messages::{self, dialled, readable};
+use commun::messages::{dialled, readable};
 
 use crate::{
     Action, Focus,
@@ -80,7 +80,7 @@ pub fn list(canvas: &mut Canvas, pad: &mut Pad<Action>, book: &Book, bottom: f32
             let name = book.name(&thread.number);
             let name = canvas.shortened(strong, &name, right - width - 10.0 - left);
             canvas.text(at(left, line), strong, theme::TEXT, &name);
-            let mut words = messages::plain(&thread.last.text).replace('\n', " ");
+            let mut words = thread.last.text.replace('\n', " ");
             if !thread.last.is_received() {
                 words.insert_str(0, "Toi : ");
             }

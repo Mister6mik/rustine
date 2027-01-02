@@ -276,7 +276,7 @@ Rustine réveille la puce mobile, tape le code de la carte SIM, cherche le rése
 
 L'antenne ne s'allume qu'avec une carte SIM prête. Un code n'est donné qu'une fois à la carte, qui se bloque après trois erreurs. Il n'est jamais gardé.
 
-Le service garde les SMS dans `/data/messages/messages.txt`. Il n'efface un message de la puce qu'une fois écrit. L'appli Messages lit ce fichier sans pouvoir le changer, et envoie ses demandes par une prise que les autres applis ne peuvent pas ouvrir. Le carnet est à part, dans `/data/carnet/contacts.txt`. Un message qui attend depuis plus d'un jour ne part plus tout seul. Ni code, ni numéro, ni texte ne vont dans les journaux.
+Le service garde les SMS dans `/data/messages/messages.txt`. Il n'efface un message de la puce qu'une fois écrit. L'appli Messages lit ce fichier sans pouvoir le changer, et envoie ses demandes par une prise que les autres applis ne peuvent pas ouvrir. Le carnet est à part, dans `/data/carnet/contacts.txt`. Un message qui attend depuis plus d'un jour ne part plus tout seul. À la demande de l'appli, le service lit les contacts de la carte SIM sans la changer, et l'appli ajoute au carnet ceux qui n'y sont pas. Ni code, ni numéro, ni texte, ni nom ne vont dans les journaux.
 
 Sous Android, trois programmes du fabricant servent la puce : elle n'a pas de mémoire à elle, et leur demande ses fichiers un par un. Ici, un seul les remplace. La puce lit et écrit dans une **copie** de ses réglages d'usine, dans `/data/modem`, lisible par root seulement. Les partitions d'usine sont montées en lecture seule.
 
@@ -320,4 +320,4 @@ Le micro suit le chemin décrit par le fabricant, lu dans `/vendor` quand il est
 
 ## Licence
 
-Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `appli/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](appli/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2). Les images publiées dans `systeme/` contiennent BusyBox, dont les sources sont dans `systeme/sources`.
+Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `appli/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](appli/polices). Les émojis de `appli/emojis` viennent de [Noto Color Emoji](https://github.com/googlefonts/noto-emoji), réduits à 48 pixels, sous licence [OFL](appli/emojis/OFL-Noto-Emoji.txt) ; `appli/emojis/fabriquer.py` les refait. Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2). Les images publiées dans `systeme/` contiennent BusyBox, dont les sources sont dans `systeme/sources`.

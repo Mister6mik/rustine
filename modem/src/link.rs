@@ -18,7 +18,7 @@ use nix::{
 };
 
 /// Une ligne plus longue est abîmée.
-const LONGEST: usize = 64 << 10;
+const LONGEST: usize = 256 << 10;
 
 /// Ce que le service demande.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub enum Demand {
     },
     /// Le message reçu est à l'abri : la puce peut l'oublier.
     Kept,
+    /// Lire les contacts de la carte SIM, pour cette demande de l'appli.
+    Copy(u32),
 }
 
 impl Demand {
@@ -47,6 +49,7 @@ impl Demand {
                 format!("envoyer\t{id}\t{number}\t{}\n", fold(text))
             }
             Self::Kept => "garde\n".to_owned(),
+            Self::Copy(id) => format!("carte\t{id}\n"),
         }
     }
 
@@ -61,6 +64,9 @@ impl Demand {
                 number: words.next()?.to_owned(),
                 text: unfold(words.next()?),
             });
+        }
+        if let Some(id) = line.strip_prefix("carte\t") {
+            return Some(Self::Copy(id.parse().ok()?));
         }
         Order::parse(line).map(Self::Code)
     }
@@ -82,6 +88,8 @@ pub enum News {
     Sent(u32),
     /// Celui-ci n'est pas parti.
     Failed(u32),
+    /// Les contacts de la carte SIM en toutes lettres, ou rien si elle n'a pas pu être lue.
+    Copied(u32, Option<String>),
 }
 
 impl News {
@@ -93,6 +101,8 @@ impl News {
             }
             Self::Sent(id) => format!("parti\t{id}\n"),
             Self::Failed(id) => format!("rate\t{id}\n"),
+            Self::Copied(id, None) => format!("carte\t{id}\n"),
+            Self::Copied(id, Some(contacts)) => format!("carte\t{id}\t{}\n", fold(contacts)),
         }
     }
 
@@ -110,6 +120,10 @@ impl News {
             }
             "parti" => Self::Sent(rest.parse().ok()?),
             "rate" => Self::Failed(rest.parse().ok()?),
+            "carte" => match rest.split_once('\t') {
+                Some((id, contacts)) => Self::Copied(id.parse().ok()?, Some(unfold(contacts))),
+                None => Self::Copied(rest.parse().ok()?, None),
+            },
             _ => return None,
         })
     }
@@ -205,6 +219,7 @@ mod tests {
     fn lines_survive_a_round_trip() {
         for demand in [
             Demand::Kept,
+            Demand::Copy(3),
             Demand::Code(Order::Pin(Code("1234".to_owned()))),
             Demand::Send {
                 id: 7,
@@ -218,6 +233,9 @@ mod tests {
         for news in [
             News::Sent(1),
             News::Failed(2),
+            News::Copied(3, None),
+            News::Copied(4, Some(String::new())),
+            News::Copied(5, Some("# 0 Lou\n36105\n".to_owned())),
             News::Received {
                 at: 5,
                 number: String::new(),

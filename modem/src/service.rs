@@ -136,7 +136,7 @@ pub fn run() -> io::Result<()> {
         }
         for text in heard(&app) {
             if let Some(order) = messages::Order::parse(&text) {
-                service.keep(|store| store.obey(order, now()));
+                service.ask(order);
             }
         }
         service.listen();
@@ -202,6 +202,15 @@ impl Service {
         }
     }
 
+    /// Fait ce que demande l'appli Messages.
+    fn ask(&mut self, order: messages::Order) {
+        match (order, self.session.as_mut()) {
+            (messages::Order::Copy(id), Some(session)) => session.tell(&Demand::Copy(id)),
+            (messages::Order::Copy(id), None) => copied(id, None),
+            (order, _) => drop(self.keep(|store| store.obey(order, now()))),
+        }
+    }
+
     /// Change les messages gardés, et dit vrai si c'est écrit.
     fn keep(&mut self, change: impl FnOnce(&mut Store) -> io::Result<()>) -> bool {
         let Some(store) = &mut self.store else {
@@ -236,6 +245,7 @@ impl Service {
                 Some(News::Failed(id)) => {
                     self.keep(|store| store.sent(id, false));
                 }
+                Some(News::Copied(id, contacts)) => copied(id, contacts.as_deref()),
                 None => say("une nouvelle mal formée"),
             }
         }
@@ -290,6 +300,14 @@ impl Service {
             Ok(_) | Err(Errno::EINTR) => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+/// Donne à l'appli les contacts de la carte SIM.
+fn copied(id: u32, contacts: Option<&str>) {
+    let text = messages::copy_text(id, contacts);
+    if let Err(e) = replace(&messages::copy_path(), &text) {
+        say(&format!("contacts : {e}"));
     }
 }
 

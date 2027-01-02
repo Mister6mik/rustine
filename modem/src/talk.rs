@@ -7,13 +7,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use commun::modem::{Card, Check, Network, Order, State};
+use commun::{
+    contacts,
+    modem::{Card, Check, Network, Order, State},
+};
 
 use crate::{
     at::{Line, Reply},
     link::{Demand, Event, Lines, News, demand},
     operators,
     pdu::{self, Incoming},
+    phonebook,
     report::say,
 };
 
@@ -235,6 +239,18 @@ impl<'a, T: Read + Write + AsFd, P: Read + AsFd, W: Write> Talk<'a, T, P, W> {
                 } else {
                     News::Failed(id)
                 };
+                self.news.write_all(news.to_line().as_bytes())
+            }
+            Demand::Copy(id) => {
+                let found = if self.state.card == Card::Ready {
+                    phonebook::read(&mut self.line)?
+                } else {
+                    None
+                };
+                let count = found.as_ref().map(Vec::len);
+                say(&format!("contacts de la carte : {count:?}"));
+                let text = found.map(|found| contacts::to_text(&found));
+                let news = News::Copied(id, text);
                 self.news.write_all(news.to_line().as_bytes())
             }
             // Arrivé trop tard : le message sera redonné, et reconnu.

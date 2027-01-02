@@ -1,6 +1,6 @@
 **Les SMS sont écrits, mais pas encore essayés avec une vraie carte SIM.** La puce du Wiko se réveille du premier coup et répond. Depuis la version 28, Rustine tape le code de la carte, cherche le réseau, envoie et reçoit des SMS, et l'appli Messages les montre. Tout cela marche dans un simulateur, avec une fausse puce. Ni appels ni internet mobile pour l'instant, et rien ne dit encore que les appels marcheront. Les noms sont inventés et les numéros sont réservés à la fiction.
 
-Les dessins ci-dessous ont guidé le code. Les [vrais écrans](Ecrans.md) en diffèrent un peu : pas encore de copie des contacts de la carte SIM, de nom donné à chaque numéro, ni de photos reçues par MMS, qu'un message signale sans les ouvrir.
+Les dessins ci-dessous ont guidé le code. Les [vrais écrans](Ecrans.md) en diffèrent un peu : pas encore de nom donné à chaque numéro, ni de photos reçues par MMS, qu'un message signale sans les ouvrir.
 
 ## Messages
 

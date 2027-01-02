@@ -3,6 +3,7 @@
 //! Le système envoie, reçoit et garde les messages. L'appli les montre, et tient le carnet.
 
 mod book;
+mod card;
 mod inbox;
 mod pad;
 mod paint;
@@ -29,6 +30,7 @@ use book::Book;
 use commun::{
     contacts::{LONGEST_NAME, MOST, MOST_NUMBERS, next_color},
     messages::{Order, dialled, national},
+    modem::Card,
 };
 use pad::Pad;
 use paint::ROOM;
@@ -97,6 +99,9 @@ enum Deed {
     AskToForget,
     Forget,
     EraseContact,
+    /// Copier les contacts de la carte SIM, ou ne plus attendre leur copie.
+    Copy,
+    StopCopy,
 }
 
 /// Un message confié au système, qui ne l'a pas encore écrit.
@@ -129,6 +134,7 @@ struct App {
     /// Ce qui est commencé, par numéro.
     drafts: HashMap<String, String>,
     pending: Vec<Pending>,
+    copy: Option<card::Copy>,
     dialog: Option<(Dialog, Vec<Deed>)>,
     visible: bool,
     /// Prochain regard, et jusqu'à quand regarder souvent.
@@ -152,6 +158,7 @@ impl App {
             to: String::new(),
             drafts: HashMap::new(),
             pending: Vec::new(),
+            copy: None,
             dialog: None,
             visible: false,
             look_at: Instant::now(),
@@ -412,6 +419,54 @@ impl App {
         }
     }
 
+    fn say(&mut self, dialog: Dialog) {
+        self.dialog = Some((dialog, vec![Deed::Nothing]));
+        self.due.page = true;
+    }
+
+    /// Demande au système les contacts de la carte SIM.
+    fn copy(&mut self) {
+        self.due.page = true;
+        let id = u32::try_from(clock::seconds()).unwrap_or(0);
+        if self.book.state.card != Card::Ready {
+            let detail = "Allume le réseau mobile dans les Réglages, et tape le code de la carte si elle en a un.";
+            self.say(card::told("La carte SIM n'est pas prête", detail));
+        } else if self.ask(&Order::Copy(id)) {
+            self.copy = Some(card::Copy::new(id));
+            let wait = [Answer::new("Ne plus attendre")];
+            let dialog = Dialog::new("Lecture de la carte SIM…", "", wait);
+            self.dialog = Some((dialog, vec![Deed::StopCopy]));
+        } else {
+            self.card_failed();
+        }
+    }
+
+    fn card_failed(&mut self) {
+        let detail = "Ton carnet n'a pas changé. Réessaie dans un instant.";
+        self.say(card::told("La carte SIM n'a pas répondu", detail));
+    }
+
+    /// Regarde si les contacts de la carte sont arrivés.
+    fn check_copy(&mut self) {
+        let Some(copy) = &self.copy else {
+            return;
+        };
+        let progress = copy.check(&self.book.copy_path);
+        if progress == card::Progress::Waiting {
+            return;
+        }
+        self.copy = None;
+        let card::Progress::Done(people) = progress else {
+            self.card_failed();
+            return;
+        };
+        let found = people.len();
+        let (contacts, added) = card::merged(&self.book.contacts, people);
+        if added == 0 || self.keep_book(contacts) {
+            self.say(card::result(found, added));
+        }
+    }
+
     fn add(&mut self, mut numbers: Vec<String>) {
         if self.book.contacts.len() >= MOST {
             return;
@@ -455,6 +510,10 @@ impl App {
             contacts.remove(index);
         }
         contacts.extend(contact);
+        self.keep_book(contacts)
+    }
+
+    fn keep_book(&mut self, contacts: Vec<commun::contacts::Contact>) -> bool {
         if let Err(e) = self.book.keep_contacts(contacts) {
             eprintln!("carnet : {e}");
             let detail = "La mémoire du téléphone est peut-être pleine.";
@@ -560,6 +619,8 @@ impl App {
                     }
                 }
             }
+            (Deed::Copy, _) => self.copy(),
+            (Deed::StopCopy, _) => self.copy = None,
             _ => {}
         }
     }
@@ -568,6 +629,7 @@ impl App {
         self.due.page = true;
         self.due.keys = true;
         if self.dialog.take().is_some() {
+            self.copy = None;
             return;
         }
         let typed = self.typing.take().map(|(focus, _)| focus);
@@ -591,8 +653,7 @@ impl App {
             inbox::list(canvas, &mut self.pad, &self.book, end, now);
         } else if self.book.contacts.is_empty() {
             canvas.fill(Rect::new(0.0, 0.0, 360.0, end), theme::BACKGROUND);
-            let detail =
-                "Ajoute les gens à qui tu écris : leur nom s'affichera à la place de leur numéro.";
+            let detail = "Ajoute les gens à qui tu écris : leur nom s'affichera à la place de leur numéro. Tu peux aussi copier ceux de ta carte SIM, en haut.";
             paint::empty(canvas, &icons::PERSON, "Personne pour l'instant", detail);
         } else {
             let search = (self.search.as_str(), typing);
@@ -659,6 +720,7 @@ impl Program for App {
             None => {
                 let mut header = Header::new("Messages");
                 header.back = self.typing.is_some();
+                header.action = word("Carte SIM").filter(|_| self.tab == 1 && !header.back);
                 return header;
             }
             Some(Screen::Talk(number)) => {
@@ -736,6 +798,10 @@ impl Program for App {
                 Some(Screen::Talk(_)) => self.ask_what(),
                 Some(Screen::Person(index)) => self.edit(*index),
                 Some(Screen::Edit(_)) => self.keep(),
+                None if self.tab == 1 => {
+                    self.dialog = Some((card::question(), vec![Deed::Nothing, Deed::Copy]));
+                    self.due.page = true;
+                }
                 _ => {}
             },
             _ => {}
@@ -767,6 +833,7 @@ impl Program for App {
         if (self.visible || !self.pending.is_empty()) && self.look_at <= Instant::now() {
             self.refresh();
             self.check_pending();
+            self.check_copy();
         }
     }
 
@@ -872,7 +939,7 @@ mod tests {
                 Read,
                 88_000,
                 CAMILLE,
-                "Parfait ! J'apporte le café et de quoi manger pour tout le monde.",
+                "Parfait ! J'apporte le café ☕ et de quoi manger pour tout le monde 🥐👍🏽",
             ),
             message(
                 6,
@@ -1072,7 +1139,7 @@ mod tests {
             Status::Read,
             60,
             "COLIS",
-            "Ton colis est là 📦👍🏽 ! Œuf, ça coûte 3 € « net » ❤️…",
+            "Ton colis est là 📦👍🏽 ! Œuf, ça coûte 3 € « net » ❤️… 👨‍👩‍👧 🇫🇷 😂😂 1️⃣",
         )];
         let mut bench = Bench::new("robot", &parcel, "", ON)?;
         bench.act(Action::Open("COLIS".to_owned()));
@@ -1135,6 +1202,37 @@ mod tests {
         bench.app.carry_out(Deed::EraseContact);
         assert_eq!(fs::read_to_string(&file)?, "");
         assert!(bench.app.screens.is_empty());
+        fs::remove_dir_all(&bench.folder)
+    }
+
+    #[test]
+    fn copies_the_card() -> io::Result<()> {
+        let mut bench = Bench::new("carte", &[], "# 1 Zoé\n0639980130\n", ON)?;
+        bench.press(&Action::Tab(1));
+        bench.event(Event::Action);
+        bench.looks("carte")?;
+        bench.app.dialog = None;
+        bench.app.carry_out(Deed::Copy);
+        bench.app.draw(&mut bench.canvas, false);
+        bench.looks("carte-lecture")?;
+        let orders = bench.orders.take();
+        let Some(Order::Copy(id)) = orders.first() else {
+            panic!("la copie est demandée");
+        };
+        bench.app.check_copy();
+        assert!(bench.app.copy.is_some());
+        let card = commun::messages::copy_text(*id, Some("# 0 Lou\n0639980131\n"));
+        fs::write(bench.folder.join("carte"), card)?;
+        bench.app.check_copy();
+        bench.app.draw(&mut bench.canvas, false);
+        bench.looks("carte-copiee")?;
+        assert!(bench.app.copy.is_none());
+        assert_eq!(bench.app.book.contacts.len(), 2);
+        bench.app.dialog = None;
+        bench.app.book.state = commun::modem::State::default();
+        bench.app.carry_out(Deed::Copy);
+        assert_eq!(bench.orders.take(), []);
+        assert!(bench.app.dialog.is_some());
         fs::remove_dir_all(&bench.folder)
     }
 

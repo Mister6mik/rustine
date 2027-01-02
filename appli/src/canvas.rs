@@ -14,12 +14,17 @@
 use std::{collections::HashMap, ops::Range};
 
 use crate::{
+    emoji::{Emojis, Piece},
     text::{Fonts, Style},
     theme::{Color, Look, Rgb},
 };
 
 /// Largeur de l'écran en unités logiques.
 pub const WIDTH: f32 = 360.0;
+
+/// Place d'un émoji, son côté, et sa hauteur au-dessus de la ligne de base, en fraction de la
+/// taille des lettres.
+const EMOJI: (f32, f32, f32) = (1.3, 1.2, 0.98);
 
 /// Un point, en unités logiques.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -92,6 +97,7 @@ pub struct Canvas {
     /// Lignes modifiées depuis le dernier envoi à l'écran.
     dirty: Range<usize>,
     fonts: Fonts,
+    emojis: Emojis,
     /// Formes déjà calculées, par nom et par taille en pixels.
     stamps: HashMap<(String, usize), Vec<u8>>,
     look: Look,
@@ -155,6 +161,7 @@ impl Canvas {
             clip: 0..height,
             dirty: 0..height,
             fonts: Fonts::load()?,
+            emojis: Emojis::default(),
             stamps: HashMap::new(),
             look: Look::default(),
         })
@@ -494,13 +501,56 @@ impl Canvas {
         });
     }
 
+    /// Détache le premier morceau d'un texte.
+    fn next(&mut self, style: Style, rest: &mut &str) -> Option<Piece> {
+        let fonts = &self.fonts;
+        let (piece, length) = self.emojis.first(rest, |c| fonts.has(style.face, c))?;
+        *rest = rest.get(length..).unwrap_or_default();
+        Some(piece)
+    }
+
+    /// Pose un émoji sur la ligne de base, en pixels. Il garde ses couleurs.
+    fn emoji(&mut self, (x, baseline): (f32, f32), place: usize, px: f32) {
+        let side = (EMOJI.1 * px).round() as usize;
+        let left = (x + (EMOJI.0 - EMOJI.1) * px / 2.0).round() as i64;
+        let top = (baseline - EMOJI.2 * px).round();
+        let drawing = self.emojis.drawing(place, side);
+        for (row, line) in (top as i64..).zip(drawing.chunks_exact(side.max(1))) {
+            let Some(row) = usize::try_from(row).ok().filter(|r| self.clip.contains(r)) else {
+                continue;
+            };
+            let start = row * self.width;
+            let Some(pixels) = self.pixels.get_mut(start..start + self.width) else {
+                continue;
+            };
+            for (column, [red, green, blue, alpha]) in (left..).zip(line) {
+                let pixel = usize::try_from(column).ok().and_then(|c| pixels.get_mut(c));
+                if let Some(pixel) = pixel {
+                    *pixel = mix(*pixel, [*red, *green, *blue], *alpha);
+                }
+            }
+        }
+        let rows = top.max(0.0) as usize..(top + side as f32).max(0.0) as usize;
+        self.touch(&rows);
+    }
+
     /// Texte, dont `origin` est le coin haut gauche de la ligne. Renvoie sa largeur.
     pub fn text(&mut self, origin: Point, style: Style, color: Color, text: &str) -> f32 {
         let style = self.sized(style);
         let px = style.size * self.scale;
         let baseline = (origin.y * self.scale + self.fonts.baseline(style, self.scale)).round();
         let mut pen = origin.x * self.scale;
-        for c in text.chars() {
+        let mut rest = text;
+        while let Some(piece) = self.next(style, &mut rest) {
+            let c = match piece {
+                Piece::Letter(c) => c,
+                Piece::Nothing => continue,
+                Piece::Emoji(place) => {
+                    self.emoji((pen, baseline), place, px);
+                    pen += EMOJI.0 * px;
+                    continue;
+                }
+            };
             let (advance, left, top, width) = {
                 let glyph = self.fonts.glyph(style.face, c, px);
                 (glyph.advance, glyph.left, glyph.top, glyph.width)
@@ -585,8 +635,17 @@ impl Canvas {
     pub fn measure(&mut self, style: Style, text: &str) -> f32 {
         let style = self.sized(style);
         let px = style.size * self.scale;
-        let advance = |c| self.fonts.glyph(style.face, c, px).advance + style.spacing * px;
-        text.chars().map(advance).sum::<f32>() / self.scale
+        let (mut width, mut rest) = (0.0, text);
+        while let Some(piece) = self.next(style, &mut rest) {
+            width += match piece {
+                Piece::Letter(c) => {
+                    self.fonts.glyph(style.face, c, px).advance + style.spacing * px
+                }
+                Piece::Emoji(_) => EMOJI.0 * px,
+                Piece::Nothing => 0.0,
+            };
+        }
+        width / self.scale
     }
 
     /// Texte centré dans un rectangle, pour les libellés de boutons et de touches.

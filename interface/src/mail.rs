@@ -85,7 +85,7 @@ impl Mail {
         };
         let alert = alert(phone, MAIL, icons::MESSAGE, &name, detail);
         if fresh {
-            let text = messages::plain(&message.text);
+            let text = &message.text;
             let cut = text.chars().count() > GLIMPSE;
             let text: String = text.chars().take(GLIMPSE).collect();
             let advice = text.replace('\n', " ") + if cut { "…" } else { "" };

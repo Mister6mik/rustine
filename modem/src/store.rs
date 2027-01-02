@@ -181,6 +181,8 @@ impl Store {
                     }
                 })
             }
+            // Le service s'en charge : les messages n'y sont pour rien.
+            Order::Copy(_) => Ok(()),
         }
     }
 }
