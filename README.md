@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -105,7 +105,7 @@ L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et d'une 
 
 L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Les Réglages permettent d'y ajouter un code de 4 à 8 chiffres. Après cinq erreurs, il faut attendre, de plus en plus longtemps. Ce code n'arrête pas quelqu'un qui branche un ordinateur : le shell par USB reste ouvert, et c'est aussi le moyen de s'en sortir si on l'oublie, avec `rm /data/code` puis un redémarrage. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
-Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, seul un réveil s'entend. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+Les boutons de volume règlent celui de la musique, de la sonnerie et des alertes. À zéro, seul un réveil s'entend. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
@@ -140,6 +140,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Calculatrice** (dans le magasin) : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
 - **Météo** (dans le magasin) : le temps des villes qu'on ajoute, cinq au plus, avec les données d'[Open-Meteo.com](https://open-meteo.com/). Elle ne localise pas le téléphone. Seuls partent le nom cherché et les coordonnées de la ville affichée.
 - **Rapièce** (dans le magasin) : des pièces de tissu tombent, et un rang plein est recousu. Poser une pièce dont la pastille touche la même couleur les coud ensemble, et compte double.
+- **Radio** (dans le magasin, à partir de Rustine 23) : douze postes au plus sur une vieille réglette. Ils viennent de l'annuaire libre [radio-browser.info](https://www.radio-browser.info/), qui ne reçoit que le nom cherché. Elle joue le MP3, en `https` seulement. Si le signal se coupe, elle le cherche et reprend toute seule.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
@@ -151,6 +152,10 @@ L'appli Réveil ne sonne pas : elle confie ses heures à l'interface, qui les ga
 Le son monte pendant 30 secondes, avec la vibration. Il s'entend même si les sons sont coupés. « Encore 10 minutes », Power et les boutons de volume le repoussent. Sans réponse pendant cinq minutes, il se repousse tout seul, puis abandonne à la troisième fois et le dit dans le volet.
 
 Un téléphone éteint ne sonne pas. Rallumé moins d'une demi-heure trop tard, il sonne aussitôt ; plus tard, il dit que le réveil est manqué. Éteindre le téléphone prévient qu'un réveil est prévu. Le soir, un bandeau prévient si la batterie risque de ne pas tenir : Rustine compte 4 % par heure, une estimation à revoir après une vraie nuit de mesure.
+
+### La musique
+
+Une appli peut jouer un son continu, même cachée et écran éteint. Elle l'envoie à l'interface par un tuyau, et c'est l'interface qui tient la carte son : elle règle le volume, et baisse la musique pendant une sonnerie ou une alerte. Une seule appli joue à la fois, la dernière qui a commencé. L'écran verrouillé dit ce qui joue, avec un bouton pause.
 
 ### Accès à internet
 
@@ -181,6 +186,8 @@ Une appli utilise la bibliothèque `appli` : dessin, texte, boutons, clavier, et
 Une appli peut aussi dire ce qu'elle fait quand elle est cachée (`Program::activity`), demander à garder l'écran allumé ou tout entier (`Program::needs`), et annoncer ce qu'elle a enregistré (`System::kept`), ce qui rassure si elle plante. Elle peut être arrêtée à tout moment : elle enregistre son travail dès que l'événement « caché » arrive.
 
 Pour aller sur internet, elle appelle `System::ask_network` avec une raison courte, et regarde `System::access`. Un accord la relance, un refus lui envoie l'événement `Refused`. La bibliothèque `reseau` télécharge une adresse `https`.
+
+Pour jouer un son continu, elle prend `audio::Output`, y écrit 48 000 trames par seconde depuis un autre fil que celui de l'écran, et le dit avec `System::set_media`. L'événement `Play` lui demande de s'arrêter ou de reprendre.
 
 `sudo -E qemu/build-initramfs.sh` la livre alors avec Rustine. Pour l'ajouter à un téléphone sans changer d'image, fabrique son paquet :
 

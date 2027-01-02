@@ -5,6 +5,7 @@ use std::{
     error::Error,
     fmt::{self, Write},
     io::Read,
+    num::NonZeroUsize,
     sync::Arc,
     time::Duration,
 };
@@ -16,6 +17,8 @@ use ureq::{config::ConfigBuilder, tls::TlsConfig, typestate::AgentScope};
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Un gros fichier a tout son temps, mais pas un silence plus long que cela.
 const SILENCE: Duration = Duration::from_secs(20);
+/// Une radio qui se tait aussi longtemps est coupée.
+const DROPPED: Duration = Duration::from_secs(10);
 
 /// Pourquoi un téléchargement a échoué.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +90,41 @@ pub fn resume(
         .timeout_per_read(Some(SILENCE))
         .build();
     stream(&config.new_agent(), address, from, most, receive)
+}
+
+/// Une radio en direct : elle ne finit que si la connexion se coupe.
+pub struct Live {
+    /// Le son, et des titres glissés dedans si `every` le dit.
+    pub sound: Box<dyn Read + Send>,
+    /// Nombre d'octets de son entre deux titres.
+    pub every: Option<NonZeroUsize>,
+}
+
+/// Se branche sur une radio. Attend la réponse, puis chaque lecture attend la suite, mais pas
+/// un silence plus long que dix secondes.
+///
+/// # Errors
+///
+/// Voir [`Trouble`].
+pub fn listen(address: &str) -> Result<Live, Trouble> {
+    let config = secure()
+        .timeout_connect(Some(DROPPED))
+        .timeout_recv_response(Some(DROPPED))
+        .timeout_per_read(Some(DROPPED))
+        .build();
+    tune(&config.new_agent(), address)
+}
+
+fn tune(agent: &ureq::Agent, address: &str) -> Result<Live, Trouble> {
+    let request = agent.get(address).header("Icy-MetaData", "1");
+    let response = request.call().map_err(trouble)?;
+    let every = response.headers().get("icy-metaint");
+    let every = every.and_then(|every| every.to_str().ok()?.trim().parse().ok());
+    let body = response.into_body().into_with_config().limit(u64::MAX);
+    Ok(Live {
+        sound: Box::new(body.reader()),
+        every,
+    })
 }
 
 /// Réglages communs : `https` seulement, même après une redirection.
@@ -266,6 +304,24 @@ mod tests {
         // Jamais sans chiffrement.
         let done = download(&serve(fine)?, 7, |_, _| true);
         assert!(matches!(done, Err(Trouble::Unreachable(_))), "{done:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_radio_says_where_its_titles_are() -> io::Result<()> {
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .build()
+            .new_agent();
+        let titled = "HTTP/1.0 200 OK\r\nicy-metaint: 4\r\n\r\nbonjour";
+        let plain = "HTTP/1.0 200 OK\r\n\r\nbonjour";
+        for (answer, every) in [(titled, NonZeroUsize::new(4)), (plain, None)] {
+            let mut live = tune(&agent, &serve(answer)?).map_err(io::Error::other)?;
+            assert_eq!(live.every, every);
+            let mut heard = String::new();
+            live.sound.read_to_string(&mut heard)?;
+            assert_eq!(heard, "bonjour");
+        }
         Ok(())
     }
 

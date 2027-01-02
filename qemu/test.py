@@ -928,6 +928,100 @@ def patchwork():
         m.finish(b"reboot: Power down")
 
 
+def radio():
+    """Une fausse station, écoutée écran éteint sur une fausse carte son, puis mise en pause depuis l'écran verrouillé."""
+    print("--- radio", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "radio", here("radio.rustine")], check=True,
+                       env={**os.environ, "RUSTINE_FONCTIONS": "essai"})
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        with open(here("postes.json"), "w") as file:
+            json.dump([{"name": name, "url_resolved": f"https://{name}.example", "codec": "MP3", "tags": "essai"}
+                       for name in ("Jazz du port", "Onde bleue")], file)
+        # Deux minutes de la, avec un titre tous les 8000 octets, comme une vraie radio.
+        with open(os.path.join(HERE, "..", "applis", "radio", "samples", "la.mp3"), "rb") as file:
+            tone = file.read() * 30
+        title = "StreamTitle='Quartet de minuit - Quai 7';".encode().ljust(64, b"\0")
+        with open(here("poste.mp3"), "wb") as file:
+            for start in range(0, len(tone), 8000):
+                piece = tone[start:start + 8000]
+                file.write(piece + (b"\x04" + title if len(piece) == 8000 else b""))
+        for command in ("mkdir applis", "mkdir essai", f"write {here('reglages')} reglages",
+                        f"write {here('radio.rustine')} applis/radio.rustine", f"write {here('postes.json')} essai/postes.json",
+                        f"write {here('poste.mp3')} essai/poste.mp3"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli radio installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+
+        def place():
+            """Heure, et endroit du fichier où en est l'appli : elle n'avance qu'au rythme de la carte son."""
+            out = said(m, "cat /proc/uptime; p=$(pidof appli); ls -l /proc/$p/fd | grep -q poste.mp3 && grep -h pos "
+                          "$(ls -l /proc/$p/fd | grep poste.mp3 | sed \"s|.* \\([0-9]*\\) ->.*|/proc/$p/fdinfo/\\1|\")")
+            read = re.search(r"pos:\s*(\d+)", out)
+            return float(out.split()[0]), int(read[1]) if read else None
+
+        def plays():
+            """Vrai si la carte reçoit 8000 octets de MP3 par seconde, ni plus ni moins."""
+            (start, first), _, (end, last) = place(), pause(6), place()
+            if None in (first, last):
+                return False, (first, last)
+            speed = (last - first) / (end - start)
+            return 7000 < speed < 9200, f"{speed:.0f} octets par seconde"
+
+        MORE_TILES["Radio"] = (265, 692)
+        open_app(m, "Radio")
+        pause(2)
+        tap(m, 265, 740)  # « Autoriser »
+        m.expect(b"interface: internet pour radio : oui")
+        pause(1)
+        check("sans poste, elle propose d'en chercher", shows(m, unit(28, 110), "eef2f4") and shows(m, unit(40, 740), "ff6b2c"))
+        tap(m, 180, 740)  # « Chercher un poste »
+        pause(2)
+        tap(m, 180, 198)  # le premier
+        m.expect(b"interface: Radio joue")
+        pause(4)
+        m.screenshot()
+        check("le son sort de la carte", *plays())
+        def times():
+            """Centièmes de seconde de processeur pris par l'interface et l'appli."""
+            out = said(m, "cut -d' ' -f14,15 $(pidof interface appli | sed 's|[0-9]*|/proc/&/stat|g')")
+            return sum(int(n) for line in re.findall(r"^\d+ \d+\s*$", out, re.M) for n in line.split())
+
+        m.press("power")
+        pause(2)
+        before = times()
+        good = plays()
+        check("il continue écran éteint", *good)
+        print(f"    processeur pendant ces secondes : {times() - before} centièmes")
+        m.press("power")
+        pause(1)
+        seen = m.screenshot()
+        button = next((y for y in range(210, 500) if seen(*unit(296, y)) == "2a3036"), None)
+        check("l'écran verrouillé a un bouton pause", button, button)
+        tap(m, 308, button + 4)
+        m.expect(b"interface: plus rien ne joue")
+        pause(1)
+        check("en pause, la station est quittée", place()[1] is None)
+        tap(m, 308, button + 4)
+        m.expect(b"interface: Radio joue")
+        unlock(m)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        pause(4)
+        check("le même bouton la relance, et elle joue encore depuis l'accueil", *plays())
+        kept = json.loads(said(m, "cat /data/donnees/radio/postes.json"))
+        check("le poste est gardé", [s["name"] for s in kept["stations"]] == ["Jazz du port"], kept)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def store():
     """Le magasin, avec deux applis de la vraie liste du dépôt, lues sur le disque au lieu de GitHub."""
     print("--- magasin", flush=True)
@@ -1247,6 +1341,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

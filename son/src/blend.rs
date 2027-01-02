@@ -95,6 +95,19 @@ impl Flow {
     }
 }
 
+/// Vide le tuyau, pour que l'appli ne reste pas bloquée dessus, et que la prochaine écoute ne
+/// commence pas par la fin de celle-ci.
+impl Drop for Flow {
+    fn drop(&mut self) {
+        // Une appli plus rapide que nous ne doit pas nous retenir.
+        for _ in 0..32 {
+            if !matches!(self.pipe.read(&mut self.bytes), Ok(1..)) {
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{io::Write, os::fd::OwnedFd};
@@ -158,6 +171,11 @@ mod tests {
         let mut block = [0; BLOCK];
         assert!(!flow.add(&mut block, 10, false));
         assert_eq!(block.last(), Some(&0), "il finit en silence");
+        app.write_all(&steady(3))?;
+        let mut left = flow.pipe.try_clone()?;
+        drop(flow);
+        let left = left.read(&mut [0]).map_err(|e| e.kind());
+        assert_eq!(left, Err(io::ErrorKind::WouldBlock), "rien ne reste");
         Ok(())
     }
 }

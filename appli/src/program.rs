@@ -106,6 +106,15 @@ pub struct System {
 }
 
 impl System {
+    /// Un téléphone qui a déjà répondu, pour essayer une appli sans lui.
+    #[must_use]
+    pub fn with_access(access: Access) -> Self {
+        Self {
+            access,
+            ..Self::default()
+        }
+    }
+
     /// Fait vibrer le téléphone, une seconde au plus.
     pub fn vibrate(&mut self, milliseconds: u16) {
         self.requests.push(FromApp::Vibrate(milliseconds));

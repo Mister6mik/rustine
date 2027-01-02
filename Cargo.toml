@@ -19,6 +19,10 @@ strip = true
 [profile.release.package.appli]
 opt-level = 3
 
+# Le son aussi : la radio joue des heures, et la batterie compte.
+[profile.release.package.nanomp3-core]
+opt-level = 3
+
 [profile.release.package.interface]
 opt-level = 3
 
