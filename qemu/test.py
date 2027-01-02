@@ -1256,6 +1256,81 @@ def music():
         m.finish(b"reboot: Power down")
 
 
+def dictaphone():
+    """Le micro : un accord, un témoin à l'écran, un enregistrement gardé, même écran éteint."""
+    print("--- dictaphone", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "dictaphone", here("dictaphone.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        for command in ("mkdir applis", f"write {here('reglages')} reglages",
+                        f"write {here('dictaphone.rustine')} applis/dictaphone.rustine"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli dictaphone installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        # Le micro du Wiko est la deuxième entrée de sa carte. Celle d'ici n'en a qu'une.
+        said(m, "ln -s pcmC0D0c /dev/snd/pcmC0D1c")
+        held = lambda: "pcmC0D0c" in said(m, "ls -l /proc/[0-9]*/fd | grep snd")
+
+        def lit():
+            """Le micro orange, à droite de l'heure."""
+            seen = m.screenshot()
+            return any(seen(*unit(x, y)) == "ff6b2c" for x in range(60, 134) for y in range(6, 26))
+
+        def size():
+            out = said(m, "cat /data/donnees/dictaphone/voix/* | wc -c")
+            return int(re.search(r"\d+", out)[0])
+
+        MORE_TILES["Dictaphone"] = (95, 692)
+        open_app(m, "Dictaphone")
+        pause(1)
+        tap(m, 180, 692)  # le micro
+        pause(1)
+        check("sans accord, rien n'écoute", not held() and not lit())
+        tap(m, 265, 740)  # « Autoriser »
+        m.expect(b"interface: micro pour dictaphone : oui")
+        pause(1)  # elle redémarre
+        groups, filtered = status_of(m, "/data/applis/dictaphone/appli")
+        check("elle n'a ni internet ni la carte son", groups == "" and filtered == "2", (groups, filtered))
+        tap(m, 180, 692)
+        m.expect(b"interface: dictaphone ecoute le micro")
+        pause(4)
+        check("le micro est allumé", held(), m.tail())
+        check("l'écran le montre", lit())
+        m.press("power")
+        pause(7)
+        first = size()
+        pause(8)
+        last = size()
+        # 48 000 octets par seconde, écrits toutes les cinq secondes.
+        check("il enregistre écran éteint", last - first > 200_000, (first, last))
+        m.press("power")
+        pause(1)
+        check("l'écran verrouillé le montre aussi", lit())
+        unlock(m)
+        pause(1)
+        tap(m, 276, 684)  # pause
+        m.expect(b"interface: dictaphone n'ecoute plus")
+        pause(1)
+        check("en pause, le micro est éteint", not held() and not lit())
+        tap(m, 180, 684)  # garder
+        pause(1)
+        name = said(m, "ls /data/donnees/dictaphone/voix")
+        head = said(m, "head -c 12 /data/donnees/dictaphone/voix/*.wav")
+        check("l'enregistrement est gardé", re.fullmatch(r"\d+\.wav", name) and head.startswith("RIFF"), (name, head))
+        tap(m, 312, 128)  # écouter
+        m.expect(b"interface: Dictaphone joue")
+        m.screenshot()
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def write_book(path):
     """Un livre EPUB inventé : quarante chapitres, neuf cent mille lettres."""
     line = "Le gardien montait chaque soir les deux cents marches, et il allumait la lampe. "
@@ -1749,6 +1824,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "dictaphone": dictaphone, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `rythme`, `demineur`, `lecture`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `rythme`, `demineur`, `lecture`, `dictaphone`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -146,6 +146,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Rythme** (dans le magasin, à partir de Rustine 23) : une boîte à rythme de huit cases et quatre sons, calculés par l'appli. On pose les sons sur la grille, ou on joue par-dessus à deux doigts. Entre le doigt et le son, il y a un peu plus d'un dixième de seconde.
 - **Démineur** (dans le magasin) : deux tailles de terrain, et un record pour chacune. Le premier coup ne tombe jamais sur une mine, et un appui long fait l'autre geste.
 - **Lecture** (dans le magasin) : les livres reçus par Dépôt, en EPUB sans verrou ou en texte. Elle retient la page de chacun, et apprend à quelle vitesse on lit.
+- **Dictaphone** (dans le magasin) : un appui, et ça enregistre, même écran éteint. Les enregistrements sont des fichiers WAV dans ses données.
 - **Dépôt** : les fichiers d'un ordinateur arrivent par le Wi-Fi, sans rien y installer. Voir plus bas.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
@@ -179,6 +180,10 @@ Sans accord, c'est le noyau qui refuse : un filtre `seccomp`, posé avant le lan
 
 Une appli qui n'a pas `internet = "oui"` dans son `appli.toml` ne peut pas le demander.
 
+### Accès au micro
+
+Une appli n'entend rien sans accord, demandé une fois comme pour internet, et qui se change dans Réglages, « Accès au micro ». La carte son reste à l'interface : elle écoute, et envoie le son à l'appli par un tuyau que seule une appli autorisée reçoit. Une seule écoute à la fois. Tant que ça dure, un micro orange reste en haut de l'écran, et l'écran verrouillé nomme l'appli.
+
 ### Le magasin
 
 Le magasin lit `magasin/liste.json` sur la branche `main` de ce dépôt, et télécharge les paquets rangés à côté. Il vérifie la taille et l'empreinte SHA-256 de chacun. « Ajouter par adresse » accepte aussi un paquet venu d'ailleurs, en `https` seulement : Rustine prévient alors que personne ne l'a vérifié.
@@ -202,6 +207,8 @@ Une appli peut aussi dire ce qu'elle fait quand elle est cachée (`Program::acti
 Pour aller sur internet, elle appelle `System::ask_network` avec une raison courte, et regarde `System::access`. Un accord la relance, un refus lui envoie l'événement `Refused`. La bibliothèque `reseau` télécharge une adresse `https`.
 
 Pour lire les fichiers reçus, elle écrit `fichiers = "lire"` dans son `appli.toml`, appelle `System::ask_files` et regarde `System::files`. `System::open_depot` ouvre Dépôt, pour en recevoir.
+
+Pour écouter le micro, elle écrit `micro = "oui"`, appelle `System::ask_microphone`, puis `System::listen`. Le son arrive dans `audio::Input`.
 
 Pour jouer un son continu, elle prend `audio::Output`, y écrit 48 000 trames par seconde depuis un autre fil que celui de l'écran, et le dit avec `System::set_media`. L'événement `Play` lui demande de s'arrêter ou de reprendre.
 
@@ -263,6 +270,8 @@ La puce du Wiko a trois sorties, et un amplificateur à part pour le haut-parleu
 - `son essai` joue la sonnerie par chaque chemin connu, en disant son numéro ;
 - `son choisir 2` retient le chemin numéro 2, dans `/data/haut-parleur` ;
 - `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
+
+Le micro suit le chemin décrit par le fabricant, lu dans `/vendor` quand il est ouvert, ou un chemin écrit dans `son/src/microphone.rs`. Le Dictaphone propose d'en essayer un autre s'il n'entend rien, et le choix reste dans `/data/micro`. `son micro` les essaie tous, et dit ce que chacun entend.
 
 ## Limites
 

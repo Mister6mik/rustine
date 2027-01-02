@@ -24,7 +24,7 @@ pub const STROKES: usize = 27;
 /// Un enregistrement oublié s'arrête après trois heures.
 const LONGEST: u64 = 3 * 3600 * RATE as u64;
 /// Place laissée au reste du téléphone.
-const SPARE: u64 = 200 << 20;
+const SPARE: u64 = 16 << 20;
 
 /// Pourquoi l'enregistrement s'est arrêté tout seul.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

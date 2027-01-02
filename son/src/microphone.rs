@@ -150,7 +150,9 @@ impl Microphone {
     /// Si la carte son est absente, occupée, ou refuse un réglage.
     pub fn open(path: Trail) -> io::Result<Self> {
         let mixer = Mixer::open(Path::new(MIXER))?;
-        let input = Input::open(Path::new(INPUT))?;
+        // Un refus du micro ne se voit que dans le Journal : il doit dire d'où il vient.
+        let told = |e: io::Error| io::Error::new(e.kind(), format!("entree son : {e}"));
+        let input = Input::open(Path::new(INPUT)).map_err(told)?;
         let microphone = Self {
             input,
             mixer,
@@ -163,7 +165,8 @@ impl Microphone {
         microphone.mixer.choose("Audio_PGA1_Setting", "24Db")?;
         microphone.mixer.choose("Audio_PGA2_Setting", "24Db")?;
         for (name, value) in &microphone.path.steps {
-            microphone.mixer.choose(name, value)?;
+            let told = |e: io::Error| io::Error::new(e.kind(), format!("{name} = {value} : {e}"));
+            microphone.mixer.choose(name, value).map_err(told)?;
         }
         Ok(microphone)
     }
