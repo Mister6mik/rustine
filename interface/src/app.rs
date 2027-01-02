@@ -6,6 +6,7 @@
 use std::{os::fd::BorrowedFd, time::Instant};
 
 use appli::{
+    alarm::Alarm,
     canvas::Canvas,
     icons::Icon,
     protocol::{About, Access, Activity, Header, Needs, Outcome, Wanted},
@@ -43,6 +44,10 @@ pub enum Request {
     Network(String),
     /// Une demande du magasin.
     Store(Order),
+    /// Les réveils qui doivent sonner.
+    Alarms(Vec<Alarm>),
+    /// Oublier le réveil repoussé.
+    Unsnooze,
 }
 
 /// Ce que demande le magasin.
@@ -136,6 +141,11 @@ pub trait App {
     /// Répond au magasin sur une appli.
     fn describe(&mut self, about: About) {
         let _ = about;
+    }
+
+    /// Dit à l'appli Réveil quand un réveil repoussé sonnera de nouveau.
+    fn snoozed(&mut self, at: Option<i64>) {
+        let _ = at;
     }
 
     /// L'appli va être affichée.

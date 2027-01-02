@@ -12,9 +12,9 @@ use crate::app::BAR;
 
 /// Encre des affiches, de nuit comme de jour.
 pub const INK: Color = Color::Exact([0x14, 0x17, 0x1a]);
-const PALE: Color = Color::Exact([0xee, 0xf2, 0xf4]);
+pub const PALE: Color = Color::Exact([0xee, 0xf2, 0xf4]);
 /// La pastille, à sa teinte vive.
-const PATCH: Color = Color::Exact([0xff, 0x6b, 0x2c]);
+pub const PATCH: Color = Color::Exact([0xff, 0x6b, 0x2c]);
 
 /// Hauteur d'une affiche dans une page.
 pub const HEIGHT: f32 = 200.0;

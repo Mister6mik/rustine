@@ -14,6 +14,7 @@ use nix::{
 
 use crate::{
     access::{self, Grants},
+    alarms::{self, Alarms},
     code::{self, Code, Tries},
     log::log,
     packages::data_is_mounted,
@@ -67,6 +68,8 @@ pub struct Phone {
     pub status: Status,
     pub errand: Option<Errand>,
     pub updates: Updates,
+    /// Les réveils, confiés par leur appli.
+    pub alarms: Alarms,
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
@@ -113,6 +116,7 @@ impl Phone {
             self.lasting = true;
             self.code = Code::read(Path::new(code::FILE));
             self.updates.open(Path::new(versions::FOLDER));
+            self.alarms.open(Path::new(alarms::FILE));
             self.grants = Grants::read(Path::new(access::FILE)).unwrap_or_default();
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
@@ -236,14 +240,28 @@ impl Phone {
     /// Fait vibrer le téléphone, si l'utilisateur le veut bien.
     pub fn vibrate(&self, milliseconds: u16) {
         if self.preferences.vibration {
+            log(&format!("vibration {milliseconds} ms"));
+            vibrate(milliseconds);
+        }
+    }
+
+    /// La même chaque seconde, pour un réveil : sans une ligne au journal à chaque fois.
+    pub fn throb(&self, milliseconds: u16) {
+        if self.preferences.vibration {
             vibrate(milliseconds);
         }
     }
 
     /// Joue un son au volume choisi.
     pub fn play(&mut self, sound: Sound) {
-        let volume = self.preferences.volume;
-        if volume == 0 || !self.lasting {
+        if self.lasting {
+            self.play_at(sound, self.preferences.volume);
+        }
+    }
+
+    /// Joue un son à ce volume, même si l'utilisateur a coupé les sons.
+    pub fn play_at(&mut self, sound: Sound, volume: u8) {
+        if volume == 0 {
             return;
         }
         if self.player.is_none() {
@@ -384,7 +402,6 @@ pub fn stop(stop: Stop) {
 fn vibrate(milliseconds: u16) {
     let time = milliseconds.min(1000).to_string();
     let led = Path::new("/sys/class/leds/vibrator");
-    log(&format!("vibration {time} ms"));
     // Rien de mieux à faire qu'ignorer un téléphone sans vibreur.
     let _ = fs::write(led.join("state"), "1")
         .and_then(|()| fs::write(led.join("duration"), &time))

@@ -6,6 +6,7 @@
 //! L'init lance ce programme et le relance s'il s'arrête.
 
 mod access;
+mod alarms;
 mod alerts;
 mod app;
 mod banner;
@@ -29,6 +30,7 @@ mod phone;
 mod poster;
 mod preferences;
 mod process;
+mod ringing;
 mod settings;
 mod shade;
 mod store;
@@ -90,8 +92,8 @@ fn apps() -> Vec<Box<dyn App>> {
     vec![
         Box::new(Drawing::default()),
         Box::new(Terminal::shell()),
-        Box::new(Terminal::journal()),
         Box::new(Settings::default()),
+        Box::new(Terminal::journal()),
     ]
 }
 

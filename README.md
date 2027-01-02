@@ -105,7 +105,7 @@ L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et d'une 
 
 L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Les Réglages permettent d'y ajouter un code de 4 à 8 chiffres. Après cinq erreurs, il faut attendre, de plus en plus longtemps. Ce code n'arrête pas quelqu'un qui branche un ordinateur : le shell par USB reste ouvert, et c'est aussi le moyen de s'en sortir si on l'oublie, avec `rm /data/code` puis un redémarrage. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
-Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le téléphone est muet. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, seul un réveil s'entend. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
@@ -114,6 +114,7 @@ Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le
 | `bars.rs`, `gesture.rs`, `motion.rs` | barre d'état et en-tête, gestes depuis les bords, écrans qui suivent le doigt |
 | `shade.rs`, `lock.rs`, `welcome.rs` | volet, écran verrouillé, premier démarrage |
 | `alerts.rs`, `watch.rs`, `banner.rs` | alertes : la liste, ce qui les déclenche, leur bandeau |
+| `alarms.rs`, `ringing.rs` | les réveils gardés par le système, et l'écran qui sonne |
 | `switcher.rs` | les applis ouvertes |
 | `code.rs`, `keypad.rs`, `code_panel.rs` | code de verrouillage : vérification, clavier, réglage |
 | `access.rs` | accès à internet de chaque appli : réponses gardées, et filtre qui coupe le réseau |
@@ -130,9 +131,10 @@ Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test` y e
 
 ## Les applis
 
-Cinq applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
+Ces applis sont dans le dossier `applis` du dépôt :
 
 - **Horloge** : l'heure, un minuteur et un chronomètre avec des tours. Le minuteur continue en arrière-plan, et revient à l'écran quand il sonne.
+- **Réveil** : le temps qu'il reste à dormir, et jusqu'à vingt réveils. C'est le système qui sonne, voir plus bas.
 - **Bloc-notes** : des notes enregistrées toutes seules.
 - **Magasin** : voir plus bas.
 - **Calculatrice** (dans le magasin) : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
@@ -140,6 +142,14 @@ Cinq applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
+
+### Les réveils
+
+L'appli Réveil ne sonne pas : elle confie ses heures à l'interface, qui les garde dans `/data/reveils`. Un réveil sonne donc écran éteint, appli fermée ou plantée, et après un redémarrage. Il passe devant l'écran verrouillé, sans rien montrer d'autre.
+
+Le son monte pendant 30 secondes, avec la vibration. Il s'entend même si les sons sont coupés. « Encore 10 minutes », Power et les boutons de volume le repoussent. Sans réponse pendant cinq minutes, il se repousse tout seul, puis abandonne à la troisième fois et le dit dans le volet.
+
+Un téléphone éteint ne sonne pas. Rallumé moins d'une demi-heure trop tard, il sonne aussitôt ; plus tard, il dit que le réveil est manqué. Éteindre le téléphone prévient qu'un réveil est prévu. Le soir, un bandeau prévient si la batterie risque de ne pas tenir : Rustine compte 4 % par heure, une estimation à revoir après une vraie nuit de mesure.
 
 ### Accès à internet
 

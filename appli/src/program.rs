@@ -19,6 +19,7 @@ use nix::{
 
 pub use crate::protocol::{About, Access, Action, Activity, Header, Needs, Outcome, Sign, Wanted};
 use crate::{
+    alarm::Alarm,
     canvas::Canvas,
     protocol::{FromApp, INTERNET, SIZE, ToApp, post, receive},
     theme,
@@ -45,6 +46,9 @@ pub enum Event {
     Packages(Outcome),
     /// Réponse à [`System::about`].
     About(About),
+    /// Réponse à [`System::set_alarms`] et à [`System::forget_snooze`] : moment où un réveil
+    /// repoussé sonnera de nouveau.
+    Snoozed(Option<i64>),
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -162,6 +166,18 @@ impl System {
         self.requests.push(FromApp::About(id.to_owned()));
     }
 
+    /// Confie au téléphone les réveils qui doivent sonner, à la place des précédents : il s'en
+    /// charge même si l'appli est fermée. La réponse est [`Event::Snoozed`]. Cette fonction et
+    /// la suivante sont réservées au Réveil livré avec Rustine.
+    pub fn set_alarms(&mut self, alarms: Vec<Alarm>) {
+        self.requests.push(FromApp::Alarms(alarms));
+    }
+
+    /// Oublie le réveil repoussé.
+    pub fn forget_snooze(&mut self) {
+        self.requests.push(FromApp::Unsnooze);
+    }
+
     /// Ramène à l'accueil.
     pub fn go_home(&mut self) {
         self.requests.push(FromApp::Home);
@@ -245,6 +261,7 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                     program.event(Event::Packages(outcome), &mut system);
                 }
                 ToApp::About(about) => program.event(Event::About(about), &mut system),
+                ToApp::Snoozed(at) => program.event(Event::Snoozed(at), &mut system),
                 ToApp::Touch(touch) => {
                     // Une appli apprend la place de ses boutons en se dessinant : un appui
                     // arrivé avant serait perdu.

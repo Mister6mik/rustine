@@ -2,12 +2,16 @@
 
 use std::time::{Duration, Instant};
 
-use appli::icons::{self, Icon};
+use appli::{
+    clock::Clock,
+    icons::{self, Icon},
+};
 use commun::wifi;
 
 use crate::{
     alerts::{Alert, Alerts, Remedy},
     phone::Phone,
+    version_page::now,
 };
 
 /// Charge qui déclenche l'alerte, et charge qui la fait oublier.
@@ -20,6 +24,13 @@ pub const THRIFTY: u8 = 64;
 
 const BATTERY: &str = "batterie";
 const WIFI: &str = "wifi";
+const ALARM: &str = "charge";
+/// Un réveil dans moins de temps que cela a besoin d'une batterie qui tienne jusque-là.
+const NIGHT: i64 = 10;
+/// Charge prudente pour tenir jusqu'au réveil : une marge, et tant par heure. À ajuster quand
+/// une vraie nuit aura été mesurée.
+const SPARE: i64 = 10;
+const HOURLY: i64 = 4;
 
 /// Mémoire de ce qui est déjà dit.
 #[derive(Debug, Default)]
@@ -31,13 +42,43 @@ pub struct Watch {
     lost: Option<Instant>,
     /// La perte du Wi-Fi est dite.
     told: bool,
+    /// Réveil dont on a déjà dit que la batterie ne l'atteindrait peut-être pas.
+    doubtful: Option<i64>,
 }
 
 impl Watch {
     /// À appeler après chaque relevé. Renvoie vrai si un bandeau apparaît.
     pub fn look(&mut self, phone: &Phone, alerts: &mut Alerts) -> bool {
         self.wifi(phone, alerts);
-        self.battery(phone, alerts)
+        // Les deux ne font qu'un bandeau : le second remplace le premier.
+        self.alarm(phone, alerts, now()) | self.battery(phone, alerts)
+    }
+
+    /// Prévient le soir, écran allumé, que la batterie ne tiendra peut-être pas la nuit.
+    fn alarm(&mut self, phone: &Phone, alerts: &mut Alerts, now: i64) -> bool {
+        let Some(battery) = &phone.status.battery else {
+            return false;
+        };
+        if battery.charging {
+            alerts.clear(ALARM);
+            self.doubtful = None;
+            return false;
+        }
+        let Some(ring) = phone.alarms.next() else {
+            alerts.clear(ALARM);
+            return false;
+        };
+        let hours = (ring.at - now + 3599) / 3600;
+        let enough = i64::from(battery.percent) >= SPARE + HOURLY * hours;
+        if enough || hours > NIGHT || self.doubtful == Some(ring.at) || phone.is_asleep() {
+            return false;
+        }
+        self.doubtful = Some(ring.at);
+        let detail = format!("{}\u{a0}%", battery.percent);
+        let alert = alert(phone, ALARM, icons::BATTERY, "Batterie", detail);
+        let hour = Clock::at(ring.at).time();
+        alerts.announce(alert, &format!("À brancher, pour sonner à {hour}"), None);
+        true
     }
 
     fn battery(&mut self, phone: &Phone, alerts: &mut Alerts) -> bool {
@@ -70,6 +111,7 @@ impl Watch {
                 *self = Self {
                     connected: true,
                     low: self.low,
+                    doubtful: self.doubtful,
                     ..Self::default()
                 };
                 alerts.clear(WIFI);
@@ -136,6 +178,33 @@ mod tests {
         assert!(tell(&mut alerts, 13, false));
         assert!(!tell(&mut alerts, 13, true));
         assert!(alerts.banner().is_none(), "la cause a disparu");
+    }
+
+    #[test]
+    fn a_night_too_long_for_the_battery_is_told_once() {
+        use appli::alarm::Alarm;
+        const MORNING: i64 = 1_798_870_500; // samedi 2 janvier 2027, 07:15
+        let (mut watch, mut alerts) = (Watch::default(), Alerts::default());
+        let mut phone = Phone::default();
+        let alarm = Alarm {
+            once: MORNING,
+            ..Alarm::default()
+        };
+        phone.alarms.set(vec![alarm], 0);
+        let mut tell = |hours: i64, percent, charging| {
+            phone.status.battery = Some(Reading {
+                percent,
+                estimated: false,
+                charging,
+                microvolts: None,
+            });
+            watch.alarm(&phone, &mut alerts, MORNING - hours * 3600)
+        };
+        assert!(!tell(12, 20, false), "trop tôt");
+        assert!(!tell(8, 42, false), "elle tiendra");
+        assert!(!tell(8, 30, true));
+        assert!(tell(8, 41, false));
+        assert!(!tell(7, 30, false), "déjà dit");
     }
 
     #[test]

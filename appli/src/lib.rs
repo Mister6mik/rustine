@@ -24,6 +24,7 @@
 //! }
 //! ```
 
+pub mod alarm;
 pub mod canvas;
 pub mod clock;
 pub mod dial;
