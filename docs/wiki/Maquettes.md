@@ -2,7 +2,7 @@
 
 ## Dix applis à venir
 
-Elles sont codées une par une, dans cet ordre. Le Réveil est fait : ses vrais écrans sont sur la page [Écrans](Ecrans).
+Elles sont codées une par une, dans cet ordre. Le Réveil est fait : ses vrais écrans sont sur la page [Écrans](Ecrans.md).
 
 <img src="images/top10-1.png" width="900" alt="Réveil, Rapièce, Radio, Dépôt et Musique">
 
