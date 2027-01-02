@@ -29,6 +29,8 @@ const ROOM: f32 = WIDTH - 2.0 * MARGIN;
 /// Côté de l'icône d'une ligne, et du signe qui l'ouvre.
 const ICON: f32 = 24.0;
 const OPEN: f32 = 20.0;
+/// Côté du bouton pause d'une ligne.
+const PLAY: f32 = 44.0;
 /// Début du texte d'un avis, après son icône.
 const NOTICE: f32 = 36.0;
 /// Espace entre deux étapes.
@@ -57,6 +59,8 @@ pub enum End {
     /// Un appui ouvre un écran.
     Open,
     Switch(bool),
+    /// Un appui met en pause, ou fait jouer si c'est faux.
+    Pause(bool),
 }
 
 /// Une ligne d'une liste.
@@ -505,6 +509,7 @@ fn text_span<A>(canvas: &mut Canvas, row: &Row<A>) -> (f32, f32) {
         End::Nothing => 0.0,
         End::Open => OPEN + 12.0,
         End::Switch(_) => SWITCH.0 + 12.0,
+        End::Pause(_) => PLAY + 12.0,
     };
     if row.dot {
         right -= 22.0;
@@ -704,6 +709,15 @@ fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f3
         End::Switch(on) => {
             right -= SWITCH.0;
             widgets::switch(canvas, at(right, middle - SWITCH.1 / 2.0), on);
+            right -= 12.0;
+        }
+        End::Pause(playing) => {
+            right -= PLAY;
+            let center = at(right + PLAY / 2.0, middle);
+            canvas.disc(center, PLAY / 2.0, theme::SURFACE_HIGH);
+            let icon = if playing { icons::PAUSE } else { icons::PLAY };
+            let corner = at(center.x - ICON / 2.0, center.y - ICON / 2.0);
+            icons::draw(canvas, &icon, corner, ICON, theme::TEXT);
             right -= 12.0;
         }
     }

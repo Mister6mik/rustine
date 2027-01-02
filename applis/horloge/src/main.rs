@@ -375,7 +375,9 @@ impl Program for App {
             | Event::Refused
             | Event::Packages(_)
             | Event::About(_)
-            | Event::Snoozed(_) => {}
+            | Event::Snoozed(_)
+            | Event::Play(_)
+            | Event::Volume(_) => {}
         }
     }
 

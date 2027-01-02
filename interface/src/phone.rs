@@ -1,7 +1,8 @@
 //! État du téléphone : heure, batterie, USB et luminosité.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -62,6 +63,14 @@ pub enum Errand {
     GoBack(u32),
 }
 
+/// Ce qu'on entend en continu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Playing {
+    #[default]
+    Nothing,
+    App,
+}
+
 /// Le téléphone, tel que l'interface le voit.
 #[derive(Debug, Default)]
 pub struct Phone {
@@ -91,6 +100,8 @@ pub struct Phone {
     grants: Grants,
     /// Joue les sons. `None` tant que rien n'a sonné.
     player: Option<Player>,
+    /// Ce qu'on entend en continu.
+    playing: Playing,
 }
 
 impl Phone {
@@ -259,17 +270,35 @@ impl Phone {
         }
     }
 
-    /// Joue un son à ce volume, même si l'utilisateur a coupé les sons.
-    pub fn play_at(&mut self, sound: Sound, volume: u8) {
-        if volume == 0 {
-            return;
-        }
+    fn player(&mut self) -> Option<&Player> {
         if self.player.is_none() {
             // Une carte absente ou occupée n'empêche rien d'autre.
             let started = Player::start(|e| log(&format!("son : {e}")));
             self.player = started.inspect_err(|e| log(&format!("son : {e}"))).ok();
         }
-        if let Some(player) = &self.player {
+        self.player.as_ref()
+    }
+
+    /// Fait entendre ce qu'une appli envoie dans ce tuyau, ou plus rien.
+    pub fn listen(&mut self, pipe: Option<File>) {
+        self.playing = if pipe.is_some() {
+            Playing::App
+        } else {
+            Playing::Nothing
+        };
+        let volume = self.preferences.volume;
+        if let Some(player) = self.player() {
+            player.set_volume(volume);
+            player.listen(pipe);
+        }
+    }
+
+    /// Joue un son à ce volume, même si l'utilisateur a coupé les sons.
+    pub fn play_at(&mut self, sound: Sound, volume: u8) {
+        if volume == 0 {
+            return;
+        }
+        if let Some(player) = self.player() {
             player.play(sound, volume);
         }
     }
@@ -277,13 +306,19 @@ impl Phone {
     /// Change le volume, sans encore le garder : un curseur en demande beaucoup de suite.
     pub fn set_volume(&mut self, volume: u8) {
         self.preferences.volume = volume.min(LOUDEST);
+        if let Some(player) = &self.player {
+            player.set_volume(self.preferences.volume);
+        }
     }
 
     /// Garde le volume choisi, et le fait entendre.
     pub fn keep_volume(&mut self) {
         self.set_preferences(self.preferences);
         log(&format!("volume {}", self.preferences.volume));
-        self.play(Sound::Blip);
+        // Ce qu'une appli joue dit déjà si c'est fort.
+        if self.playing == Playing::Nothing {
+            self.play(Sound::Blip);
+        }
     }
 
     /// Un cran de plus ou de moins, pour les boutons de volume.
