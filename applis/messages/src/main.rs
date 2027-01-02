@@ -39,6 +39,8 @@ use talk::Talk;
 const LOOK: Duration = Duration::from_secs(1);
 /// Juste après une demande, la réponse ne tarde pas.
 const SOON: Duration = Duration::from_millis(150);
+/// Le système a ce temps pour écrire un message qu'on lui confie.
+const TAKEN: Duration = Duration::from_secs(4);
 /// Lettres d'un message, au plus : de quoi remplir tous ses morceaux.
 const LONGEST: usize = 918;
 
@@ -97,6 +99,15 @@ enum Deed {
     EraseContact,
 }
 
+/// Un message confié au système, qui ne l'a pas encore écrit.
+struct Pending {
+    number: String,
+    text: String,
+    /// Les messages pareils qui existaient déjà.
+    before: Vec<(u32, i64)>,
+    end: Instant,
+}
+
 /// Ce qui est à refaire au prochain dessin.
 #[derive(Default)]
 struct Due {
@@ -117,6 +128,7 @@ struct App {
     to: String,
     /// Ce qui est commencé, par numéro.
     drafts: HashMap<String, String>,
+    pending: Vec<Pending>,
     dialog: Option<(Dialog, Vec<Deed>)>,
     visible: bool,
     /// Prochain regard, et jusqu'à quand regarder souvent.
@@ -139,6 +151,7 @@ impl App {
             search: String::new(),
             to: String::new(),
             drafts: HashMap::new(),
+            pending: Vec::new(),
             dialog: None,
             visible: false,
             look_at: Instant::now(),
@@ -350,17 +363,52 @@ impl App {
             return;
         }
         let text = draft.trim().to_owned();
-        if self.ask(&Order::Send(number.clone(), text)) {
+        let before = self.book.outgoing(&number, &text);
+        if self.ask(&Order::Send(number.clone(), text.clone())) {
             self.drafts.remove(&number);
+            self.pending.push(Pending {
+                number,
+                text,
+                before,
+                end: Instant::now() + TAKEN,
+            });
             self.due.end = true;
         } else {
-            let detail = "Le système n'a pas pris le message. Il reste là où tu l'as écrit.";
-            let dialog = Dialog::new(
-                "Le message n'est pas parti",
-                detail,
-                [Answer::new("Compris")],
-            );
-            self.dialog = Some((dialog, vec![Deed::Nothing]));
+            self.not_taken();
+        }
+    }
+
+    fn not_taken(&mut self) {
+        let detail = "Le système n'a pas pu le garder. Il reste là où tu l'as écrit.";
+        let dialog = Dialog::new(
+            "Le message n'est pas parti",
+            detail,
+            [Answer::new("Compris")],
+        );
+        self.dialog = Some((dialog, vec![Deed::Nothing]));
+        self.due.page = true;
+    }
+
+    /// Un message n'est confié qu'une fois écrit par le système : sinon, il revient dans son champ.
+    fn check_pending(&mut self) {
+        let now = Instant::now();
+        let book = &self.book;
+        self.pending.retain(|sent| {
+            let all = book.outgoing(&sent.number, &sent.text);
+            all.iter().all(|message| sent.before.contains(message))
+        });
+        let (late, waiting) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|sent| sent.end <= now);
+        self.pending = waiting;
+        let late: Vec<Pending> = late;
+        for sent in late {
+            let draft = self.drafts.entry(sent.number).or_default();
+            if !draft.is_empty() {
+                draft.insert(0, '\n');
+            }
+            draft.insert_str(0, &sent.text);
+            self.not_taken();
         }
     }
 
@@ -706,7 +754,8 @@ impl Program for App {
             .typing
             .as_ref()
             .and_then(|(_, keyboard)| keyboard.deadline());
-        let look = self.visible.then_some(self.look_at);
+        let waiting = self.visible || !self.pending.is_empty();
+        let look = waiting.then_some(self.look_at);
         [keys, look].into_iter().flatten().min()
     }
 
@@ -715,8 +764,9 @@ impl Program for App {
             let keys = keyboard.tick();
             self.type_keys(&keys);
         }
-        if self.visible && self.look_at <= Instant::now() {
+        if (self.visible || !self.pending.is_empty()) && self.look_at <= Instant::now() {
             self.refresh();
+            self.check_pending();
         }
     }
 
@@ -945,6 +995,38 @@ mod tests {
         bench.app.carry_out(Deed::Forget);
         assert_eq!(bench.orders.take(), [Order::Forget(CAMILLE.to_owned())]);
         assert!(bench.app.screens.is_empty());
+        fs::remove_dir_all(&bench.folder)
+    }
+
+    #[test]
+    fn a_message_nobody_wrote_comes_back() -> io::Result<()> {
+        let mut messages = sample();
+        let mut bench = Bench::new("perdu", &messages, BOOK, ON)?;
+        bench.act(Action::Write(CAMILLE.to_owned()));
+        bench.write("Je pars");
+        bench.press(&Action::Send);
+        // Le système l'écrit : tout va bien.
+        messages.push(message(8, Status::Waiting, 0, CAMILLE, "Je pars"));
+        fs::write(bench.folder.join("messages.txt"), to_text(&messages))?;
+        bench.app.refresh();
+        bench.app.check_pending();
+        assert!(bench.app.pending.is_empty());
+        // Le même encore une fois, mais la mémoire est pleine.
+        bench.write("Je pars");
+        bench.press(&Action::Send);
+        bench.app.check_pending();
+        assert!(bench.app.dialog.is_none());
+        for sent in &mut bench.app.pending {
+            sent.end = Instant::now();
+        }
+        bench.app.check_pending();
+        bench.app.draw(&mut bench.canvas, false);
+        bench.looks("pas-garde")?;
+        assert!(bench.app.dialog.is_some());
+        assert_eq!(
+            bench.app.drafts.get(CAMILLE).map(String::as_str),
+            Some("Je pars")
+        );
         fs::remove_dir_all(&bench.folder)
     }
 

@@ -38,6 +38,9 @@ const GOODBYE: Duration = Duration::from_secs(12);
 /// Le téléphone qui tient si longtemps ne redémarrera pas à cause de la puce.
 const TRIAL: Duration = Duration::from_secs(60);
 
+/// Entre deux essais quand rien ne peut s'écrire.
+const FULL: Duration = Duration::from_secs(30);
+
 /// Un réveil en cours.
 #[derive(Debug)]
 struct Session {
@@ -63,6 +66,8 @@ struct Service {
     session: Option<Session>,
     /// Absent tant que la mémoire du téléphone n'est pas prête.
     store: Option<Store>,
+    /// Après un échec d'écriture, pas d'envoi avant cet instant.
+    later: Option<Instant>,
     /// L'état déjà recopié pour l'appli Messages.
     shown: String,
 }
@@ -241,6 +246,9 @@ impl Service {
         let (Some(session), Some(store)) = (&mut self.session, &mut self.store) else {
             return;
         };
+        if self.later.is_some_and(|later| Instant::now() < later) {
+            return;
+        }
         if State::read().is_none_or(|state| state.network.is_none()) {
             return;
         }
@@ -251,7 +259,10 @@ impl Service {
                 text: message.text,
             }),
             Ok(None) => {}
-            Err(e) => say(&format!("messages : {e}")),
+            Err(e) => {
+                say(&format!("messages : {e}"));
+                self.later = Some(Instant::now() + FULL);
+            }
         }
     }
 

@@ -54,18 +54,31 @@ impl Store {
         replace(&self.path, &messages::to_text(&self.messages))
     }
 
+    /// Change les messages, et les remet comme avant si cela ne peut pas s'écrire : ce qui n'est
+    /// qu'en mémoire serait perdu au prochain arrêt, alors qu'on l'aurait dit gardé.
+    fn write<T>(&mut self, change: impl FnOnce(&mut Vec<Message>) -> T) -> io::Result<T> {
+        let before = self.messages.clone();
+        let result = change(&mut self.messages);
+        if let Err(e) = self.save() {
+            self.messages = before;
+            return Err(e);
+        }
+        Ok(result)
+    }
+
     fn add(&mut self, status: Status, at: i64, number: String, text: String) -> io::Result<()> {
-        let last = self.messages.iter().map(|message| message.id).max();
-        self.messages.push(Message {
-            id: last.unwrap_or(0).wrapping_add(1),
-            status,
-            at,
-            number,
-            text,
-        });
-        let extra = self.messages.len().saturating_sub(MOST);
-        self.messages.drain(..extra);
-        self.save()
+        self.write(|messages| {
+            let last = messages.iter().map(|message| message.id).max();
+            messages.push(Message {
+                id: last.unwrap_or(0).wrapping_add(1),
+                status,
+                at,
+                number,
+                text,
+            });
+            let extra = messages.len().saturating_sub(MOST);
+            messages.drain(..extra);
+        })
     }
 
     /// Garde un message reçu. La puce peut le redonner si elle n'a pas pu l'oublier.
@@ -86,6 +99,7 @@ impl Store {
         let found = self.messages.iter_mut().find(|message| message.id == id);
         match found {
             Some(message) if from.contains(&message.status) => {
+                // Même si cela ne s'écrit pas : le message est bel et bien parti, ou non.
                 message.status = to;
                 self.save()
             }
@@ -118,58 +132,54 @@ impl Store {
         if self.sending().is_some() {
             return Ok(None);
         }
-        let mut waiting = self.messages.iter_mut();
-        let Some(message) = waiting.find(|message| message.status == Status::Waiting) else {
+        let waiting = |message: &Message| message.status == Status::Waiting;
+        if !self.messages.iter().any(waiting) {
             return Ok(None);
-        };
-        let stale = now.saturating_sub(message.at) > STALE;
-        message.status = if stale {
-            Status::Failed
-        } else {
-            Status::Sending
-        };
-        let message = (!stale).then(|| message.clone());
-        self.save()?;
-        Ok(message)
+        }
+        self.write(|messages| {
+            let message = messages.iter_mut().find(|message| waiting(message))?;
+            let stale = now.saturating_sub(message.at) > STALE;
+            message.status = if stale {
+                Status::Failed
+            } else {
+                Status::Sending
+            };
+            (!stale).then(|| message.clone())
+        })
     }
 
     /// Fait ce que l'appli Messages demande.
     pub fn obey(&mut self, order: Order, now: i64) -> io::Result<()> {
         match order {
             Order::Send(number, text) => self.add(Status::Waiting, now, number, text),
-            Order::Retry(id) => {
-                let found = self.messages.iter_mut().find(|message| message.id == id);
-                if let Some(message) = found
-                    && message.status == Status::Failed
-                {
+            Order::Retry(id) => self.write(|messages| {
+                let wanted = |m: &&mut Message| m.id == id && m.status == Status::Failed;
+                if let Some(message) = messages.iter_mut().find(wanted) {
                     message.at = now;
                     message.status = Status::Waiting;
-                    return self.save();
                 }
-                Ok(())
-            }
+            }),
             Order::Erase(id) => {
                 let gone = |m: &Message| m.id == id && m.status != Status::Sending;
-                self.messages.retain(|message| !gone(message));
-                self.save()
+                self.write(|messages| messages.retain(|message| !gone(message)))
             }
             Order::Forget(number) => {
                 let wanted = national(&number);
                 let gone =
                     |m: &Message| national(&m.number) == wanted && m.status != Status::Sending;
-                self.messages.retain(|message| !gone(message));
-                self.save()
+                self.write(|messages| messages.retain(|message| !gone(message)))
             }
             Order::Seen(number) => {
                 let wanted = national(&number);
-                let mut changed = false;
-                for message in &mut self.messages {
-                    if message.status == Status::New && national(&message.number) == wanted {
-                        message.status = Status::Read;
-                        changed = true;
-                    }
+                let fresh = |m: &Message| m.status == Status::New && national(&m.number) == wanted;
+                if !self.messages.iter().any(fresh) {
+                    return Ok(());
                 }
-                if changed { self.save() } else { Ok(()) }
+                self.write(|messages| {
+                    for message in messages.iter_mut().filter(|message| fresh(message)) {
+                        message.status = Status::Read;
+                    }
+                })
             }
         }
     }
@@ -189,6 +199,31 @@ mod tests {
             .iter()
             .map(|message| message.status)
             .collect()
+    }
+
+    #[test]
+    fn nothing_stays_only_in_memory() -> io::Result<()> {
+        let folder = Folder::new("messages-pleins")?;
+        let inside = folder.0.join("dossier");
+        fs::create_dir(&inside)?;
+        let mut store = Store::open(inside.join("messages.txt"))?;
+        // Sans son dossier, rien ne s'écrit, comme quand la mémoire est pleine.
+        fs::remove_dir(&inside)?;
+        let receive = |store: &mut Store| store.receive(NOW, LOU.to_owned(), "Salut".to_owned());
+        let order = Order::Send(LOU.to_owned(), "Oui".to_owned());
+        for _ in 0..2 {
+            assert!(receive(&mut store).is_err());
+            assert!(store.obey(order.clone(), NOW).is_err());
+        }
+        assert_eq!(statuses(&store), []);
+        fs::create_dir(&inside)?;
+        receive(&mut store)?;
+        store.obey(order, NOW)?;
+        fs::remove_dir_all(&inside)?;
+        // Il ne part pas non plus tant que son départ ne peut pas s'écrire.
+        assert!(store.next(NOW).is_err());
+        assert_eq!(statuses(&store), [Status::New, Status::Waiting]);
+        Ok(())
     }
 
     #[test]

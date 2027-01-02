@@ -132,6 +132,15 @@ impl Book {
         )
     }
 
+    /// Les messages écrits à ce numéro avec ce texte : leur rang et leur heure.
+    pub fn outgoing(&self, number: &str, text: &str) -> Vec<(u32, i64)> {
+        let number = national(number);
+        let same =
+            |m: &&Message| !m.is_received() && m.text == text && national(&m.number) == number;
+        let found = self.messages.iter().filter(same);
+        found.map(|message| (message.id, message.at)).collect()
+    }
+
     /// Demande quelque chose au système. Renvoie faux s'il ne répond pas.
     pub fn ask(&mut self, order: &Order) -> bool {
         let sent = (self.send)(order);
