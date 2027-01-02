@@ -230,7 +230,8 @@ fn files(folder: &Path) -> Vec<(String, u64, u64)> {
         let info = entry.metadata().ok()?;
         let at = info.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         let good = KINDS.contains(&&*kind.to_ascii_lowercase()) && !name.starts_with('.');
-        (good && info.is_file()).then_some((name, info.len(), at.as_secs()))
+        let at = u64::try_from(at.as_nanos()).ok()?;
+        (good && info.is_file()).then_some((name, info.len(), at))
     };
     entries.flatten().filter_map(file).collect()
 }

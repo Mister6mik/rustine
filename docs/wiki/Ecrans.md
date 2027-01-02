@@ -96,6 +96,14 @@ Le disque sort de sa pochette, et son étiquette devient orange quand il joue. S
 | :---: | :---: | :---: | :---: |
 | <img src="images/musique-ecoute.png" width="200" alt="Une pochette jaune, un disque noir et trois boutons ronds"> | <img src="images/musique-disques.png" width="200" alt="Huit pochettes de couleur, une pastille sur celle qui joue"> | <img src="images/musique-titres.png" width="200" alt="Quatre titres et leur durée"> | <img src="images/musique-pochette.png" width="200" alt="Une image sur la pochette, et le disque en pause"> |
 
+### Listes
+
+Le grand chiffre dit ce qui reste, pas le total. Un appui n'importe où sur la ligne la coche : elle descend sous les autres, et la pastille avance d'un point. L'appli est dans le magasin.
+
+| Les cartes | Une liste | Tout est fait | Modifier |
+| :---: | :---: | :---: | :---: |
+| <img src="images/listes-cartes.png" width="200" alt="Quatre cartes de couleur, avec un grand chiffre ou une coche"> | <img src="images/listes-courses.png" width="200" alt="Huit points, cinq lignes à faire et trois cochées"> | <img src="images/listes-fini.png" width="200" alt="Toutes les lignes cochées, et le bouton Recommencer"> | <img src="images/listes-supprime.png" width="200" alt="Une ligne supprimée, et le mot Annuler"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.

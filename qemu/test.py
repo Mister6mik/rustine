@@ -928,6 +928,58 @@ def patchwork():
         m.finish(b"reboot: Power down")
 
 
+def lists():
+    """Listes : une liste écrite au clavier, cochée jusqu'au bout, puis recommencée."""
+    print("--- listes", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "listes", here("listes.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        for command in ("mkdir applis", f"write {here('reglages')} reglages", f"write {here('listes.rustine')} applis/listes.rustine"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli listes installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        MORE_TILES["Listes"] = (95, 692)
+        open_app(m, "Listes")
+        pause(1)
+        tap(m, 180, 740)  # « Nouvelle liste »
+        pause(0.5)
+        # Les positions du clavier sont celles des essais de l'appli, sous l'en-tête.
+        letters = {"a": (20, 592), "z": (57, 592), "é": (20, 540)}
+        for name in ("a", "z", "é"):
+            tap(m, *letters[name])
+            tap(m, 320, 748)  # « Entrée »
+            pause(0.3)
+        tap(m, *BACK)
+        pause(1)
+        check("la liste a ses deux lignes, et la pastille sur la première", shows(m, unit(28, 108), "ff6b2c"))
+        tap(m, 150, 188)  # « Z »
+        pause(1.5)
+        check("la pastille avance", shows(m, unit(331, 108), "ff6b2c"))
+        file = "cat /data/donnees/listes/listes.txt"
+        kept = said(m, file).split()
+        check("la ligne cochée est gardée", kept == ["#", "0", "A", "[x]", "Z", "[", "]", "É"], kept)
+        tap(m, 150, 188)  # « É », maintenant en haut
+        pause(1.5)
+        tap(m, 260, 740)  # « Recommencer »
+        pause(1.5)
+        check("recommencer peut s'annuler", shows(m, unit(28, 108), "ff6b2c") and "x" not in said(m, file))
+        tap(m, 300, 680)  # « Annuler »
+        pause(1.5)
+        check("tout est coché de nouveau", said(m, file).count("[x]") == 2)
+        tap(m, *BACK)
+        pause(0.5)
+        check("la carte dit que tout est fait", shows(m, unit(150, 110), "ffd23f"))
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def radio():
     """Une fausse station, écoutée écran éteint sur une fausse carte son, puis mise en pause depuis l'écran verrouillé."""
     print("--- radio", flush=True)
@@ -1522,6 +1574,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()
