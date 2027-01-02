@@ -152,8 +152,10 @@ def unit(x, y):
     return round(x * 2), round(y * 2)
 
 
-TILES = {"Horloge": (95, 336), "Bloc-notes": (265, 336), "Snake": (95, 460), "Dessin": (265, 460),
-         "Terminal": (95, 584), "Journal": (265, 584), "Réglages": (95, 708)}
+# Première page de l'accueil, puis seconde.
+TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Calculatrice": (95, 444), "Météo": (265, 444),
+         "Snake": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Journal": (265, 692)}
+MORE_TILES = {"Réglages": (95, 692), "Essai": (265, 692)}
 BACK = (28, 60)
 
 
@@ -166,8 +168,15 @@ def unlock(m):
     time.sleep(1)
 
 
+def turn_page(m, second):
+    xs = (280, 180, 80) if second else (80, 180, 280)
+    m.swipe(0, *(unit(x, 250) for x in xs))
+    time.sleep(0.5)
+
+
 def open_app(m, name):
-    tap(m, *TILES[name])
+    turn_page(m, name in MORE_TILES)
+    tap(m, *(TILES | MORE_TILES)[name])
     m.expect(f"interface: ouvre {name}".encode())
 
 
@@ -222,7 +231,7 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     time.sleep(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 540)) == "ff6b2c")
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 648)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -293,7 +302,7 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    tap(m, 180, 512)  # « Installer une version »
+    tap(m, 180, 640)  # « Installer une version »
     time.sleep(1)
     tap(m, 265, 740)
     m.expect(b"interface: arret demande : Fastboot")
@@ -390,6 +399,14 @@ def user_of(m, program):
     return found and int(found[1])
 
 
+def status_of(m, program):
+    """Groupes et filtre d'un programme qui tourne, d'après le noyau."""
+    found = re.search(rf"^\s*(\d+)\s+{re.escape(program)}", m.sh("ps -o pid,args"), re.M)
+    out = m.sh(f"cat /proc/{found[1]}/status") if found else ""
+    fields = dict(re.findall(r"^(\w+):[ \t]*([^\r\n]*?)\s*$", out, re.M))
+    return fields.get("Groups"), fields.get("Seccomp")
+
+
 def apps():
     print("--- applis", flush=True)
     with tempfile.TemporaryDirectory() as folder:
@@ -427,8 +444,7 @@ def apps():
         time.sleep(1)
         tap(m, 180, 740)  # « Commencer »
         time.sleep(1)
-        tap(m, 265, 708)  # la huitième tuile
-        m.expect(b"interface: ouvre Essai")
+        open_app(m, "Essai")
         time.sleep(1)
         check("l'appli ajoutée s'ouvre", user_of(m, "/data/applis/essai/appli"), m.sh("ps -o user,args"))
         tap(m, *BACK)
@@ -446,7 +462,7 @@ def apps():
         tap(m, *BACK)
         m.expect(b"interface: accueil")
         time.sleep(1)
-        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 292)) == "ff6b2c")
+        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 276)) == "ff6b2c")
 
         open_app(m, "Bloc-notes")
         time.sleep(1)
@@ -462,6 +478,31 @@ def apps():
         out = m.sh("cd /data/donnees; ls -ld bloc-notes; cat bloc-notes/note-1; cd /")
         check("une note tapée est gardée dans un dossier privé", "drwx------" in out
               and "bonjour a tous" in out.lower(), out)
+
+        open_app(m, "Météo")
+        time.sleep(1)
+        seen = status_of(m, "/applis/meteo/appli")
+        check("sans accord, le noyau coupe internet à l'appli", seen == ("", "2"), seen)
+        tap(m, 90, 740)  # « Refuser »
+        m.expect(b"interface: internet pour meteo : non")
+        time.sleep(1)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        open_app(m, "Réglages")
+        time.sleep(1)
+        tap(m, 180, 512)  # « Accès à internet »
+        time.sleep(1)
+        tap(m, 180, 128)  # l'interrupteur de Météo
+        m.expect(b"interface: internet pour meteo : oui")
+        tap(m, *BACK)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        open_app(m, "Météo")
+        time.sleep(1)
+        seen = status_of(m, "/applis/meteo/appli"), m.sh("cat /data/autorisations").strip()
+        check("l'accord donné dans les réglages rend internet à l'appli", seen == (("3003", "0"), "meteo oui Météo"), seen)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
 
         open_app(m, "Snake")
         time.sleep(1)
@@ -483,7 +524,7 @@ def apps():
         check("une appli bloquée est arrêtée", True)
         time.sleep(2)
         color = m.screenshot()
-        check("le minuteur planté en arrière-plan repart", color(*unit(162, 292)) == "ff6b2c")
+        check("le minuteur planté en arrière-plan repart", color(*unit(162, 276)) == "ff6b2c")
         m.swipe(0, unit(60, 10), unit(60, 100), unit(60, 200))
         time.sleep(1)
         check("le volet s'ouvre depuis la barre d'état", m.screenshot()(*unit(300, 60)) != "14171a")
@@ -492,13 +533,14 @@ def apps():
         tap(m, 265, 240)  # « Accueil »
         m.expect(b"interface: accueil")
         time.sleep(1)
+        turn_page(m, False)
         m.swipe(0, unit(*TILES["Horloge"]), hold=0.8)
         time.sleep(1)
         check("fermer le minuteur demande confirmation", m.screenshot()(*unit(265, 717)) == "ffa3b1")
         tap(m, 265, 740)
         m.expect(b"interface: horloge fermee")
         time.sleep(1)
-        check("un appui long ferme l'appli", m.screenshot()(*unit(162, 292)) != "ff6b2c")
+        check("un appui long ferme l'appli", m.screenshot()(*unit(162, 276)) != "ff6b2c")
         open_app(m, "Réglages")
         tap(m, 180, 320)  # « Affichage »
         time.sleep(1)

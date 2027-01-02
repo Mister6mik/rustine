@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["appli", "applis/*", "commun", "init", "interface", "son", "wifi"]
+members = ["appli", "applis/*", "commun", "init", "interface", "reseau", "son", "wifi"]
 
 [workspace.package]
 version = "0.1.0"

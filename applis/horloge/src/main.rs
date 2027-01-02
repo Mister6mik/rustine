@@ -370,7 +370,7 @@ impl Program for App {
                 self.watch = Stopwatch::default();
                 self.save();
             }
-            Event::Back | Event::Action => {}
+            Event::Back | Event::Action | Event::Refused => {}
         }
     }
 
