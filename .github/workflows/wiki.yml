@@ -1,0 +1,43 @@
+# Recopie docs/wiki dans le wiki du dépôt à chaque changement sur main.
+# Les pages se modifient donc ici : une retouche faite sur le site serait remplacée.
+name: Wiki
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/wiki/**", ".github/workflows/wiki.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+
+jobs:
+  recopier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recopier les pages
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" clone --depth 1 "https://github.com/$GITHUB_REPOSITORY.wiki.git" ../wiki
+          cp -r docs/wiki/. ../wiki/
+          cd ../wiki
+          # Dans un wiki, les liens n'ont pas de « .md » et les images demandent une adresse complète.
+          sed -i -E \
+            -e 's#\]\(([A-Za-z-]+)\.md\)#](\1)#g' \
+            -e "s#src=\"images/#src=\"https://raw.githubusercontent.com/wiki/$GITHUB_REPOSITORY/images/#g" \
+            ./*.md
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki déjà à jour."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Recopier docs/wiki"
+          git -c http.extraheader="$auth" push

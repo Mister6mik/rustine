@@ -1,0 +1,67 @@
+Tous ces écrans existent et tournent sur le Wiko.
+
+Ce ne sont pas des photos : les images sont dessinées sur un ordinateur par le vrai code de Rustine, pendant ses tests. Les réseaux, les villes, les notes et les valeurs sont inventés. L'encoche du téléphone n'y figure pas. Les applis sont montrées sans la barre d'état ni l'en-tête, que le système dessine au-dessus d'elles.
+
+## Le système
+
+| Écran verrouillé | Accueil | Volet | Applis ouvertes |
+| :---: | :---: | :---: | :---: |
+| <img src="images/verrou.png" width="200" alt="Une grande heure, et une pastille à glisser vers le haut"> | <img src="images/accueil.png" width="200" alt="L'heure et les tuiles des applis intégrées"> | <img src="images/volet.png" width="200" alt="Wi-Fi, luminosité, volume et alertes"> | <img src="images/selecteur.png" width="200" alt="Une vignette par appli ouverte"> |
+
+| Premier démarrage | Une alerte | Fermer une appli | Une appli plante |
+| :---: | :---: | :---: | :---: |
+| <img src="images/bienvenue.png" width="200" alt="Bienvenue sur Rustine, avec deux réglages"> | <img src="images/bandeau.png" width="200" alt="Batterie faible, avec un bouton pour baisser la luminosité"> | <img src="images/fermer.png" width="200" alt="Une question, car le minuteur sera arrêté"> | <img src="images/plantage.png" width="200" alt="L'appli s'est arrêtée, on peut la relancer"> |
+
+L'écran suit le doigt pendant les gestes. Chaque geste garde un bouton équivalent.
+
+## Les réglages
+
+| Réglages | Affichage, en Jour | Son et vibration | Code de verrouillage |
+| :---: | :---: | :---: | :---: |
+| <img src="images/reglages.png" width="200" alt="Batterie, stockage et liste des réglages"> | <img src="images/affichage-jour.png" width="200" alt="Couleurs, taille du texte et luminosité"> | <img src="images/son.png" width="200" alt="Volume et vibration"> | <img src="images/code-faux.png" width="200" alt="Clavier à chiffres, après un mauvais code"> |
+
+| Wi-Fi | Connexion | Mot de passe refusé | Arrêter |
+| :---: | :---: | :---: | :---: |
+| <img src="images/wifi-connecte.png" width="200" alt="Le réseau connecté et ceux à portée"> | <img src="images/wifi-etapes.png" width="200" alt="Les trois étapes de la connexion"> | <img src="images/wifi-refus.png" width="200" alt="La saisie est gardée après un refus"> | <img src="images/eteindre.png" width="200" alt="Redémarrer, Éteindre ou Annuler"> |
+
+## Les applis
+
+### Horloge
+
+| Heure | Minuteur | Terminé | Chronomètre |
+| :---: | :---: | :---: | :---: |
+| <img src="images/horloge-heure.png" width="200" alt="Un cadran de soixante points"> | <img src="images/horloge-minuteur.png" width="200" alt="Le temps qui reste, avec une pastille sur le cadran"> | <img src="images/horloge-termine.png" width="200" alt="Un écran tout orange"> | <img src="images/horloge-chrono.png" width="200" alt="Le chronomètre et ses tours"> |
+
+### Bloc-notes, Snake, Dessin et Terminal
+
+| Bloc-notes | Snake | Dessin | Terminal |
+| :---: | :---: | :---: | :---: |
+| <img src="images/notes-liste.png" width="200" alt="La liste des notes"> | <img src="images/snake-jeu.png" width="200" alt="Le serpent et la pastille à manger"> | <img src="images/dessin.png" width="200" alt="Trois traits de couleur et la palette"> | <img src="images/terminal.png" width="200" alt="Un shell avec un clavier AZERTY"> |
+
+### Calculatrice
+
+| Calcul | Ruban | Jour, texte très grand |
+| :---: | :---: | :---: |
+| <img src="images/calcul-fini.png" width="200" alt="De grosses touches et un grand résultat"> | <img src="images/calcul-ruban.png" width="200" alt="Les calculs gardés"> | <img src="images/calcul-jour-grand.png" width="200" alt="La calculatrice en couleurs de jour"> |
+
+### Météo
+
+Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.
+
+| Éclaircies | Couvert | Neige, la nuit | Mes villes |
+| :---: | :---: | :---: | :---: |
+| <img src="images/meteo-ville.png" width="200" alt="Affiche jaune avec un nuage"> | <img src="images/meteo-ciel-13.png" width="200" alt="Affiche grise avec deux nuages"> | <img src="images/meteo-ciel-14-nuit.png" width="200" alt="Affiche bleu nuit avec des flocons"> | <img src="images/meteo-liste.png" width="200" alt="Trois villes inventées"> |
+
+### Magasin
+
+| La liste | Une fiche | Installation | Hors de la liste |
+| :---: | :---: | :---: | :---: |
+| <img src="images/magasin-liste.png" width="200" alt="Une affiche par appli"> | <img src="images/magasin-fiche.png" width="200" alt="La météo, sa version, sa taille et son accès à internet"> | <img src="images/magasin-cadran.png" width="200" alt="Un cadran de points qui avance"> | <img src="images/magasin-trouvee.png" width="200" alt="Un avertissement pour une appli non vérifiée"> |
+
+## Jour et grand texte
+
+Les couleurs de jour et les trois tailles de texte valent pour tout le système, applis comprises.
+
+| Volet, en Jour | Réglages, texte très grand |
+| :---: | :---: |
+| <img src="images/volet-jour.png" width="200" alt="Le volet en couleurs de jour"> | <img src="images/reglages-grand.png" width="200" alt="Les réglages en couleurs de jour, avec un texte très grand"> |

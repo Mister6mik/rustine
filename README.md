@@ -4,6 +4,10 @@ Rustine est un mini-OS pour un Wiko Y62 : noyau Linux + userspace dont le premie
 
 **État : démarre sur un vrai Wiko Y62, avec son noyau d'origine (4.19), un shell par USB, du stockage et une interface tactile. Les tests automatiques tournent dans QEMU (ARM 32 bits).**
 
+![Le logo de Rustine et cinq de ses écrans](docs/wiki/images/rustine.png)
+
+Plus d'images : [les écrans](docs/wiki/Ecrans.md), [le design system](docs/wiki/Design-system.md) et [les maquettes de la suite](docs/wiki/Maquettes.md). Ces pages sont aussi dans le [wiki](https://github.com/Mister6mik/rustine/wiki), recopiées depuis `docs/wiki`.
+
 ## Compiler
 
 Sous Ubuntu ou WSL, avec [rustup](https://rustup.rs) installé. Les binaires ne sont pas dans le dépôt : il faut les compiler une première fois.
