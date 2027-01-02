@@ -48,16 +48,23 @@ pub struct Package {
     modified: Option<SystemTime>,
 }
 
+impl Package {
+    /// Vrai si l'appli est livrée avec Rustine, dans l'image que personne d'autre ne modifie.
+    pub fn is_system(&self) -> bool {
+        self.program.starts_with(SYSTEM)
+    }
+}
+
 #[cfg(test)]
 impl Package {
-    /// Un paquet inventé, sans fichiers.
+    /// Un paquet inventé, livré avec Rustine, sans fichiers.
     pub fn invented(id: &str, name: &str) -> Self {
         Self {
             id: id.to_owned(),
             name: name.to_owned(),
             version: "1".to_owned(),
             icon: appli::icons::WEATHER,
-            program: PathBuf::new(),
+            program: Path::new(SYSTEM).join(id).join("appli"),
             modified: None,
         }
     }

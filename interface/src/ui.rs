@@ -309,7 +309,7 @@ impl Ui {
                     return true;
                 }
                 let replaced = found.iter().any(|new| new.id == old.id);
-                old.program.starts_with(packages::SYSTEM) && !replaced
+                old.is_system() && !replaced
             })
         });
         if !first {
@@ -651,7 +651,12 @@ impl Ui {
         if !self.locked || covered || self.logo_until.is_some() {
             return;
         }
-        if self.cover.is_none() && self.needs().alarm {
+        // N'importe quelle appli peut dire qu'elle sonne : on ne croit que celles de Rustine.
+        let app = self.current.and_then(|index| self.apps.get(index));
+        let trusted = app
+            .and_then(|app| app.package())
+            .is_some_and(Package::is_system);
+        if self.cover.is_none() && self.needs().alarm && trusted {
             return;
         }
         self.cut_motion();
@@ -2386,17 +2391,28 @@ mod tests {
         let mut ui = ui()?;
         let code = crate::code::Code::new("2580").map_err(|_| "hasard")?;
         ui.phone.set_code(Some(code)).map_err(|_| "disque")?;
-        ui.apps.push(Box::new(Busy {
-            needs: Needs {
-                alarm: true,
-                ..Needs::default()
-            },
-            ..Busy::default()
-        }));
+        let mut added = Package::invented("intrus", "Intrus");
+        added.program = PathBuf::from("/data/applis/intrus/appli");
+        for package in [Package::invented("horloge", "Horloge"), added] {
+            ui.apps.push(Box::new(Busy {
+                package: Some(package),
+                needs: Needs {
+                    alarm: true,
+                    ..Needs::default()
+                },
+                ..Busy::default()
+            }));
+        }
         ui.fall_asleep();
         ui.bring_forward(4);
         ui.keep_locked();
         assert!(ui.cover.is_none(), "l'alarme se voit");
+        // Une appli ajoutée peut se dire alarme, mais ne passe pas devant le code.
+        ui.bring_forward(5);
+        ui.keep_locked();
+        assert!(matches!(ui.cover, Some(Cover::Lock(_))));
+        ui.bring_forward(4);
+        assert!(ui.cover.is_none());
         // Une fois arrêtée, ou si une autre appli arrive, le code revient.
         ui.bring_forward(3);
         ui.keep_locked();
