@@ -56,14 +56,14 @@
     {
       "id": "musique",
       "nom": "Musique",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "internet": false,
       "phrase": "Ta musique, sortie de sa pochette.",
       "description": "Les disques de ton ordinateur, envoyés avec Dépôt. Elle lit le MP3, le FLAC, l'AAC, l'Ogg Vorbis et le WAV, montre les pochettes, et continue écran éteint. Il faut Rustine 24.",
       "couleur": "rose",
-      "nouveau": "Un titre remplacé par un autre du même nom est toujours relu.",
+      "nouveau": "Le disque sort de sa pochette et tourne quand la musique joue.",
       "taille": 2007040,
-      "sha256": "a89564811b019879bc8dfb2d027bed95c521ee725e79b0e47a064a244646aeca",
+      "sha256": "216f3fbc293737071a4b782a6a20f29b77c0b65e9401720c1753c1c410b64392",
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M13 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h9ZM13 4.1a8 8 0 0 1 0 15.8\"/>\n  <circle cx=\"14\" cy=\"12\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     },
     {

@@ -2,6 +2,7 @@
 
 mod engine;
 mod library;
+mod motion;
 mod player;
 mod record;
 mod shelf;
@@ -31,6 +32,8 @@ use shelf::{Shelf, Tracks};
 
 /// Temps entre deux regards sur la platine.
 const GLANCE: Duration = Duration::from_millis(250);
+/// Le même, quand le disque tourne à l'écran.
+const FRAME: Duration = Duration::from_millis(40);
 /// Le même, quand personne ne regarde.
 const DOZE: Duration = Duration::from_secs(2);
 /// « Précédent » revient d'abord au début du titre, passé ce nombre de secondes.
@@ -361,8 +364,16 @@ impl Program for App {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        let busy = self.media == Media::Playing || self.library.is_reading();
-        let pace = if self.visible { GLANCE } else { DOZE };
+        let playing = self.media == Media::Playing;
+        // Écran éteint ou ailleurs dans l'appli, rien ne tourne.
+        let on_deck = self.visible && self.disc.is_some() && matches!(self.screen, Screen::Player);
+        let turning = on_deck && self.player.is_moving(playing);
+        let busy = turning || playing || self.library.is_reading();
+        let pace = match (turning, self.visible) {
+            (true, _) => FRAME,
+            (false, true) => GLANCE,
+            (false, false) => DOZE,
+        };
         busy.then(|| Instant::now() + pace)
     }
 
@@ -560,6 +571,47 @@ mod tests {
         bench.until(|app| app.media == Media::Off);
         assert_eq!(bench.title(), "Premier train");
         assert!(bench.app.activity().is_none());
+        fs::remove_dir_all(bench.home)
+    }
+
+    #[test]
+    fn the_record_turns_only_while_it_is_seen_playing() -> io::Result<()> {
+        let mut bench = Bench::new("tourne", &ALL, Access::Allowed)?;
+        let near = |bench: &Bench| {
+            let next = bench.app.deadline();
+            next.is_some_and(|next| next <= Instant::now() + FRAME)
+        };
+        bench.looks("arret");
+        assert!(!near(&bench));
+        // Sans le son, pour que le disque ne finisse pas pendant l'essai.
+        bench.app.media = Media::Playing;
+        for frame in 0..30 {
+            thread::sleep(Duration::from_millis(20));
+            bench.settle();
+            if frame == 8 {
+                bench.looks("sort");
+            }
+        }
+        assert!(near(&bench));
+        let before = bench.canvas.snapshot();
+        thread::sleep(Duration::from_millis(40));
+        bench.app.draw(&mut bench.canvas, false);
+        assert_ne!(before, bench.canvas.snapshot());
+        bench.looks("tourne");
+        // Ailleurs dans l'appli, ou écran éteint, il ne coûte rien.
+        bench.event(Event::Action);
+        assert!(!near(&bench));
+        bench.event(Event::Back);
+        assert!(near(&bench));
+        bench.event(Event::Hide);
+        assert!(!near(&bench));
+        bench.app.visible = true;
+        bench.event(Event::Play(false));
+        for _ in 0..60 {
+            thread::sleep(Duration::from_millis(20));
+            bench.settle();
+        }
+        assert!(bench.app.deadline().is_none());
         fs::remove_dir_all(bench.home)
     }
 

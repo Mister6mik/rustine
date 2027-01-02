@@ -90,7 +90,7 @@ Et la page que l'ordinateur ouvre :
 
 ### Musique
 
-Le disque sort de sa pochette, et son étiquette devient orange quand il joue. Sans image dans les fichiers, l'appli dessine une pochette, toujours la même pour un même disque. Elle continue écran éteint. L'appli est dans le magasin, et les disques montrés ici sont inventés.
+Quand la musique joue, le disque sort de sa pochette et tourne, et son étiquette devient orange. En pause, il ralentit et rentre. Sans image dans les fichiers, l'appli dessine une pochette, toujours la même pour un même disque. Elle continue écran éteint. L'appli est dans le magasin, et les disques montrés ici sont inventés.
 
 | Il joue | La collection | Les titres | Une vraie pochette |
 | :---: | :---: | :---: | :---: |

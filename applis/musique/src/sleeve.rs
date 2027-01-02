@@ -9,6 +9,7 @@ use crate::library::Cover;
 
 const INK: Color = Color::Exact([0x14, 0x17, 0x1a]);
 const GROOVE: Color = Color::Exact([0x3a, 0x42, 0x49]);
+const GLINT: Color = Color::Exact([0x87, 0x92, 0x9a]);
 const ORANGE: Color = Color::Exact([0xff, 0x6b, 0x2c]);
 const PAPERS: [Color; 4] = [
     Color::Exact([0xff, 0xd2, 0x3f]),
@@ -120,6 +121,35 @@ pub fn draw_label(canvas: &mut Canvas, center: Point, title: &str, covered: bool
     canvas.disc(center, 36.0, INK);
     canvas.disc(center, 32.0, if playing { ORANGE } else { theme::OUTLINE });
     canvas.disc(center, 5.0, INK);
+}
+
+/// Les reflets du disque, tournés de `angle`. Ceux que cache la pochette, qui finit à `edge`,
+/// ne sont pas dessinés.
+pub fn draw_glints(canvas: &mut Canvas, center: Point, angle: f32, edge: f32) {
+    for (turn, radius) in [(0.0, 86.0), (2.3, 74.0), (4.2, 86.0)] {
+        let place = |step: u8| {
+            let angle = angle + turn + f32::from(step) * 0.07;
+            at(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            )
+        };
+        let arc: Vec<Point> = (0..9).map(place).filter(|p| p.x > edge + 4.0).collect();
+        if arc.len() > 1 {
+            canvas.stroke(&arc, 3.0, GLINT);
+        }
+    }
+}
+
+/// Une marque sur l'étiquette : sans elle, on ne la verrait pas tourner.
+pub fn draw_mark(canvas: &mut Canvas, center: Point, angle: f32) {
+    let place = |radius: f32| {
+        at(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        )
+    };
+    canvas.stroke(&[place(15.0), place(24.0)], 4.0, INK);
 }
 
 #[cfg(test)]
