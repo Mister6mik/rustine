@@ -17,6 +17,8 @@ install -m 755 "$bin/modem" "$root/bin/modem"
 install -m 755 "$bin/son" "$root/bin/son"
 install -m 644 "$here/../VERSION" "$root/etc/version"
 install -m 644 "$here/../NOUVEAUTES" "$root/etc/nouveautes"
+gunzip -c "$here/../appli/emojis/emojis.gz" > "$root/etc/emojis"
+chmod 644 "$root/etc/emojis"
 install -m 755 "$here/adresse.sh" "$root/etc/adresse.sh"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")

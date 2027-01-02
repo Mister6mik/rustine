@@ -164,6 +164,12 @@ impl Fonts {
         (style.line * scale - (ascent - descent)) / 2.0 + ascent
     }
 
+    /// Vrai si la police a une lettre pour ce signe.
+    #[must_use]
+    pub fn has(&self, face: Face, c: char) -> bool {
+        self.font(face).lookup_glyph_index(c) != 0
+    }
+
     /// Lettre à la taille `px`, en pixels.
     pub fn glyph(&mut self, face: Face, c: char, px: f32) -> &Glyph {
         let index = self.font(face).lookup_glyph_index(c);

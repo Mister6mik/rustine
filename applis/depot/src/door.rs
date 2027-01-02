@@ -6,7 +6,7 @@
 use std::{
     fs::File,
     io::{self, BufReader, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::fd::AsFd,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -32,6 +32,8 @@ const CROWD: usize = 8;
 const PATIENCE: Duration = Duration::from_secs(15);
 /// Temps laissé à l'ordinateur entre deux fichiers.
 const PAUSE: Duration = Duration::from_secs(10);
+/// Temps laissé à l'ordinateur pour lire une réponse arrivée avant la fin de sa demande.
+const GOODBYE: Duration = Duration::from_secs(2);
 /// Fichiers dans un même envoi.
 const MOST: u32 = 9999;
 
@@ -214,6 +216,17 @@ const FAILED: Answer = (
     "Le fichier n'a pas pu être gardé.",
 );
 
+/// Finit la conversation. Fermer alors qu'il reste à lire couperait la réponse en chemin : il
+/// faut d'abord laisser l'ordinateur finir sa phrase.
+fn part(mut stream: &TcpStream) -> io::Result<()> {
+    stream.shutdown(Shutdown::Write)?;
+    stream.set_read_timeout(Some(GOODBYE))?;
+    let end = Instant::now() + GOODBYE;
+    let mut rest = vec![0; 16 << 10];
+    while Instant::now() < end && matches!(stream.read(&mut rest), Ok(1..)) {}
+    Ok(())
+}
+
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -238,7 +251,7 @@ impl Shared {
             self.crowd.fetch_add(1, Relaxed);
             let shared = Arc::clone(self);
             thread::spawn(move || {
-                if let Err(e) = shared.serve(&stream) {
+                if let Err(e) = shared.serve(&stream).and_then(|()| part(&stream)) {
                     eprintln!("ordinateur : {e}");
                 }
                 shared.crowd.fetch_sub(1, Relaxed);

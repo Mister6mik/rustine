@@ -2003,10 +2003,29 @@ def sms():
         pause(1)
         tap(m, 180, 740)  # « Enregistrer »
         check("le carnet se garde", settled(lambda: "Zoe\r\n0639980110" in said(m, "cat /data/carnet/contacts.txt")), m.sh("ls -la /data/carnet"))
+        pause(2)
+        tap(m, 320, 60)  # « Carte SIM », dans l'en-tête
+        pause(1)
+        tap(m, 268, 740)  # « Copier »
+        found = settled(lambda: "Loïc Marée\r\n+33639980131" in said(m, "cat /data/carnet/contacts.txt"))
+        out = said(m, "cat /data/carnet/contacts.txt")
+        check("les contacts de la carte SIM rejoignent le carnet, sans doublon", found and out.count("0639980110") == 1, (out, chip.commands[-12:]))
+        check("et la puce retrouve son alphabet", not chip.wide, chip.commands[-12:])
+        tap(m, 180, 740)  # « Compris »
+        pause(1)
+        chip.receive("33639980131", "À demain 😀👍🏽")
+        settled(lambda: kept("demain"))
+        pause(4)
+        tap(m, 90, 748)  # « Messages »
+        pause(1)
+        color = m.screenshot()
+        points = [bytes.fromhex(color(x, y)) for x in range(180, 600, 3) for y in range(200, 300, 3)]
+        yellow = sum(r > 230 and g > 150 and b < 110 for r, g, b in points)
+        check("les émojis se dessinent en couleur", yellow > 20, yellow)
         out = m.sh("ls -l /data/carnet; ls -ld /data/messages /data/carnet; ls -l /data/messages /run/messages; ls -l /run/modem | grep etat; ps -o user,group,args")
-        check("les messages ne se lisent que par l'appli et le système", "drwxr-s---" in out and "drwxrws---" in out and out.count("-rw-r-----") == 2, out)
+        check("les messages ne se lisent que par l'appli et le système", "drwxr-s---" in out and "drwxrws---" in out and out.count("-rw-r-----") == 3, out)
         journal = m.sh("dmesg; cat /data/modem.txt /data/*journal* 2>/dev/null")
-        secrets = [word for word in ("1234\"", "retrouve", "Oui merci", "639980110") if word in journal]
+        secrets = [word for word in ("1234\"", "retrouve", "Oui merci", "639980110", "639980131", "Loïc") if word in journal]
         check("ni code, ni numéro, ni texte dans les journaux", "carte SIM" in journal and not secrets, secrets)
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")

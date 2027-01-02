@@ -110,7 +110,7 @@ Et la page que l'ordinateur ouvre :
 
 ### Messages
 
-Des SMS, et le carnet de contacts dans le second onglet. Une pastille orange marque ce qui n'est pas lu. Un message qui n'est pas parti n'a qu'un contour. Le compteur dit combien de SMS fera le texte : un « ê » suffit à réduire la place, car le réseau change alors d'alphabet. Les petits dessins reçus deviennent des lettres.
+Des SMS, et le carnet de contacts dans le second onglet. Une pastille orange marque ce qui n'est pas lu. Un message qui n'est pas parti n'a qu'un contour. Le compteur dit combien de SMS fera le texte : un « ê » suffit à réduire la place, car le réseau change alors d'alphabet. Les émojis reçus s'affichent en couleur, mais le clavier n'en écrit pas encore. « Carte SIM », en haut du carnet, y copie les contacts que garde la carte.
 
 | Les conversations | Une conversation | Écrire | Nouveau |
 | :---: | :---: | :---: | :---: |
