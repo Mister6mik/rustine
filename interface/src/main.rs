@@ -30,6 +30,7 @@ mod preferences;
 mod process;
 mod settings;
 mod shade;
+mod store;
 mod switcher;
 mod terminal;
 mod ui;

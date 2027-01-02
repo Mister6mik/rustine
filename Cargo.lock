@@ -280,6 +280,7 @@ dependencies = [
  "appli",
  "commun",
  "nix",
+ "paquet",
  "pbkdf2",
  "sha2",
  "son",
@@ -310,6 +311,19 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "magasin"
+version = "0.1.0"
+dependencies = [
+ "appli",
+ "nix",
+ "paquet",
+ "reseau",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "memchr"
@@ -354,6 +368,13 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "paquet"
+version = "0.1.0"
+dependencies = [
+ "appli",
+]
 
 [[package]]
 name = "pbkdf2"

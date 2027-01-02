@@ -158,9 +158,9 @@ def pause(seconds):
 
 
 # Première page de l'accueil, puis seconde.
-TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Calculatrice": (95, 444), "Météo": (265, 444),
-         "Snake": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Journal": (265, 692)}
-MORE_TILES = {"Réglages": (95, 692), "Essai": (265, 692)}
+TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Snake": (95, 444), "Magasin": (265, 444),
+         "Dessin": (95, 568), "Terminal": (265, 568), "Journal": (95, 692), "Réglages": (265, 692)}
+MORE_TILES = {"Essai": (95, 692), "Météo": (265, 692)}
 BACK = (28, 60)
 
 
@@ -236,7 +236,7 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     pause(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 648)) == "ff6b2c")
+    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(332, 540)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -416,6 +416,11 @@ def shows(m, at, wanted, seconds=8):
     return True
 
 
+def said(m, command):
+    """Comme `sh`, sans un message du noyau arrivé pendant qu'on tapait."""
+    return m.sh(command).split("F''IN")[-1].strip()
+
+
 def status_of(m, program):
     """Groupes et filtre d'un programme qui tourne, d'après le noyau."""
     found = re.search(rf"^\s*(\d+)\s+{re.escape(program)}", m.sh("ps -o pid,args"), re.M)
@@ -433,23 +438,28 @@ def apps():
         # Le même programme, sous un autre nom : une appli ajoutée par l'utilisateur.
         with open(package, "rb") as archive:
             added = archive.read().replace(b'id = "snake"\nnom = "Snake"', b'id = "essai"\nnom = "Essai"', 1)
+        weather = os.path.join(folder, "meteo")
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "meteo", weather], check=True)
         for name, data in (("essai", added), ("casse", added[:5000])):
             with open(os.path.join(folder, name), "wb") as archive:
                 archive.write(data)
         with open(os.path.join(folder, "reglages"), "w") as file:
             file.write("veille jamais\n")
-        commands = ["mkdir applis", f"write {folder}/reglages reglages", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse"))]
+        commands = ["mkdir applis", f"write {folder}/reglages reglages", *(f"write {folder}/{name} applis/{name}.rustine" for name in ("essai", "casse", "meteo"))]
         for command in commands:
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
         m = Machine(disk=disk)
-        m.expect(b"interface: appli essai installee")
+        # L'ordre des installations est celui du dossier.
+        for start, name in [(m.pos, name) for name in (b"essai", b"meteo")]:
+            m.pos = start
+            m.expect(b"interface: appli " + name + b" installee")
         check("un paquet posé dans /data/applis est installé", True)
         pause(2)
         m.send(b"\n")
         m.expect(PROMPT)
         out = m.sh("ls /data/applis")
-        check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
+        check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai", "meteo"], out)
         pause(3)
         check("le premier démarrage souhaite la bienvenue", m.screenshot()(*unit(40, 740)) == "ff6b2c")
         tap(m, 180, 370)  # « Affichage »
@@ -498,7 +508,7 @@ def apps():
 
         open_app(m, "Météo")
         pause(1)
-        seen = status_of(m, "/applis/meteo/appli")
+        seen = status_of(m, "/data/applis/meteo/appli")
         check("sans accord, le noyau coupe internet à l'appli", seen == ("", "2"), seen)
         tap(m, 90, 740)  # « Refuser »
         m.expect(b"interface: internet pour meteo : non")
@@ -516,7 +526,7 @@ def apps():
         m.expect(b"interface: accueil")
         open_app(m, "Météo")
         pause(1)
-        seen = status_of(m, "/applis/meteo/appli"), m.sh("cat /data/autorisations").strip()
+        seen = status_of(m, "/data/applis/meteo/appli"), m.sh("cat /data/autorisations").strip()
         check("l'accord donné dans les réglages rend internet à l'appli", seen == (("3003", "0"), "meteo oui Météo"), seen)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
@@ -607,6 +617,106 @@ def apps():
         pause(4)
         turn_page(m, True)
         check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
+
+
+def store():
+    """Le magasin, avec la vraie liste du dépôt lue sur le disque au lieu de GitHub."""
+    print("--- magasin", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        shop = os.path.join(HERE, "..", "magasin")
+        disk, trial = os.path.join(folder, "data.img"), os.path.join(folder, "magasin.rustine")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "magasin", trial], check=True,
+                       env={**os.environ, "RUSTINE_FONCTIONS": "essai"})
+        with open(os.path.join(folder, "reglages"), "w") as file:
+            file.write("veille jamais\nconseil vu\nbienvenue vu\n")
+        # Ce que la calculatrice livrée avec l'image d'avant a laissé.
+        with open(os.path.join(folder, "ruban"), "w") as file:
+            file.write("ancien ruban")
+        commands = ["mkdir essai", "mkdir donnees", "mkdir donnees/calculatrice", f"write {folder}/reglages reglages",
+                    f"write {folder}/ruban donnees/calculatrice/ruban", f"write {trial} essai/magasin.tar",
+                    *(f"write {shop}/{name} essai/{name}" for name in os.listdir(shop))]
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+
+        m = Machine(disk=disk)
+        m.expect(b"interface: entree event0")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        pause(3)
+        out = said(m, "cd /applis/magasin; tar -x -f /data/essai/magasin.tar appli; grep -c data/essai appli; cd /")
+        check("le magasin d'essai est en place", out and out.split() != ["0"], out)
+        pause(2)
+        check("l'accueil tient sur une page", shows(m, unit(300, 660), "1e2327"))
+
+        def install(y):
+            """Ouvre la fiche à cette hauteur, et dit oui."""
+            tap(m, 100, y)
+            pause(1)
+            tap(m, 180, 740)  # « Installer »
+            pause(1)
+            tap(m, 265, 740)  # « Installer », demandé par le système
+
+        open_app(m, "Magasin")
+        check("la liste montre ses affiches", shows(m, unit(300, 110), "ffd23f"))
+        seen = status_of(m, "/applis/magasin/appli")
+        check("le magasin a internet sans le demander", seen == ("3003", "0"), seen)
+        install(200)
+        check("le cadran remplace la fiche", shows(m, unit(300, 110), "14171a", 4))
+        m.expect(b"interface: magasin : calculatrice change")
+        check("la fiche dit que l'appli est installée", shows(m, unit(265, 720), "ff6b2c") and shows(m, unit(28, 242), "ffd23f"))
+        out = said(m, "cat /data/*/calculatrice/ruban")
+        check("elle retrouve ses fichiers d'avant", out.startswith("ancien ruban"), out)
+        out = said(m, "ls /data/donnees/magasin")
+        check("le magasin ne garde pas le paquet", not out, out)
+        tap(m, 265, 740)  # « Ouvrir »
+        m.expect(b"interface: ouvre Calculatrice")
+        pause(1)
+        user = user_of(m, "/data/applis/calculatrice/appli")
+        check("l'appli téléchargée a son utilisateur", user and user >= 10000, user)
+        m.screenshot()
+
+        open_app_from_home = lambda name: (tap(m, *BACK), m.expect(b"interface: accueil"), pause(1), open_app(m, name), pause(1))
+        open_app_from_home("Magasin")
+        tap(m, *BACK)  # la fiche
+        pause(1)
+        install(200)  # la météo : ce qui manque passe devant
+        pause(0.3)
+        m.swipe(0, unit(180, 776), unit(180, 650), unit(180, 500), unit(180, 300))
+        m.expect(b"interface: accueil")
+        m.expect(b"interface: magasin : meteo change")
+        check("quitter le magasin n'arrête pas le téléchargement", True)
+        out = said(m, "ls /data/applis")
+        check("les deux applis sont là", out.split() == ["calculatrice", "meteo"], out)
+        check("elles ont leur tuile", shows(m, unit(300, 660), "1e2327"))
+
+        open_app(m, "Magasin")
+        pause(1)
+        tap(m, *BACK)
+        pause(1)
+        tap(m, 100, 200)
+        pause(1)
+        tap(m, 95, 740)  # « Retirer »
+        check("retirer propose de garder les fichiers", shows(m, unit(300, 657), "ffa3b1"))
+        tap(m, 180, 622)  # « Retirer, garder ses fichiers »
+        m.expect(b"interface: magasin : calculatrice change")
+        out = said(m, "ls /data/applis; cat /data/*/calculatrice/ruban")
+        check("l'appli part, ses fichiers restent", out.split() == ["meteo", "ancien", "ruban"], out)
+        check("la fiche propose de la reprendre", shows(m, unit(40, 740), "ff6b2c"))
+        tap(m, *BACK)
+        pause(1)
+        install(200)
+        m.expect(b"interface: magasin : calculatrice change")
+        pause(1)
+        tap(m, 95, 740)
+        pause(1)
+        tap(m, 180, 682)  # « Retirer et tout effacer »
+        m.expect(b"interface: magasin : calculatrice change")
+        out = said(m, "ls -a /data/donnees")
+        check("tout effacer ne laisse rien", "calculatrice" not in out, out)
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -745,6 +855,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

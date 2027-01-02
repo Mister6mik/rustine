@@ -145,6 +145,16 @@ impl Phone {
         let answer = if allowed { "oui" } else { "non" };
         log(&format!("internet pour {id} : {answer}"));
         self.grants.set(id, name, allowed);
+        self.save_grants();
+    }
+
+    /// Oublie ce qui a été répondu à cette appli.
+    pub fn forget_grant(&mut self, id: &str) {
+        self.grants.forget(id);
+        self.save_grants();
+    }
+
+    fn save_grants(&self) {
         if data_is_mounted()
             && let Err(e) = self.grants.save(Path::new(access::FILE))
         {

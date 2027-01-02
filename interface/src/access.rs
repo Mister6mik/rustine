@@ -84,6 +84,11 @@ impl Grants {
         }
     }
 
+    /// Oublie la réponse : l'appli redemandera.
+    pub fn forget(&mut self, id: &str) {
+        self.0.retain(|grant| grant.id != id);
+    }
+
     pub fn all(&self) -> &[Grant] {
         &self.0
     }
@@ -196,6 +201,8 @@ mod tests {
         grants.set("meteo", "Météo", false);
         assert_eq!(grants.access("meteo"), Access::Refused);
         assert_eq!(grants.all().len(), 2);
+        grants.forget("meteo");
+        assert_eq!(grants.access("meteo"), Access::Unknown);
         let damaged = Grants::parse("meteo\njeu peut-être Jeu\n\0\na oui\n");
         assert_eq!(damaged, Grants::default());
     }

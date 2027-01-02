@@ -8,7 +8,7 @@ use std::{os::fd::BorrowedFd, time::Instant};
 use appli::{
     canvas::Canvas,
     icons::Icon,
-    protocol::{Access, Activity, Header, Needs},
+    protocol::{About, Access, Activity, Header, Needs, Outcome, Wanted},
     theme::Look,
     widgets::Touch,
 };
@@ -41,6 +41,23 @@ pub enum Request {
     Home,
     /// Accéder à internet, pour cette raison.
     Network(String),
+    /// Une demande du magasin.
+    Store(Order),
+}
+
+/// Ce que demande le magasin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Demander à l'utilisateur s'il veut cette appli de la liste.
+    Ask(Wanted),
+    /// Installer le paquet téléchargé, qui vient de là.
+    Install(String),
+    /// Retirer l'appli de cet identifiant, l'ouvrir, ou dire ce qu'on en sait.
+    Remove(String),
+    Open(String),
+    About(String),
+    /// Ouvrir les réglages du Wi-Fi.
+    Wifi,
 }
 
 /// Un écran des réglages, ouvert depuis un autre endroit.
@@ -108,6 +125,16 @@ pub trait App {
 
     /// Redit un refus à une appli qui demande encore.
     fn refuse_network(&mut self) {}
+
+    /// Dit au magasin où en est ce qu'il demandait.
+    fn packages_changed(&mut self, outcome: Outcome) {
+        let _ = outcome;
+    }
+
+    /// Répond au magasin sur une appli.
+    fn describe(&mut self, about: About) {
+        let _ = about;
+    }
 
     /// L'appli va être affichée.
     fn open(&mut self) {}
