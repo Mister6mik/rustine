@@ -1,0 +1,1 @@
+Les images de Rustine contiennent [BusyBox](https://busybox.net/), sous licence GPL v2. Voici ses sources, telles qu'Ubuntu les distribue. `qemu/build-busybox.sh` dit comment le programme est compilé : configuration par défaut, statique, sans `tc`. Rustine ne les modifie pas.

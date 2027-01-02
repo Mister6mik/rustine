@@ -26,6 +26,7 @@ mod motion;
 mod packages;
 mod page;
 mod phone;
+mod poster;
 mod preferences;
 mod process;
 mod settings;
@@ -34,11 +35,18 @@ mod store;
 mod switcher;
 mod terminal;
 mod ui;
+mod updates;
+mod version_page;
 mod watch;
 mod welcome;
 mod wifi;
 
-use std::{env, process::ExitCode, thread, time::Duration};
+use std::{
+    env,
+    process::ExitCode,
+    thread,
+    time::{Duration, Instant},
+};
 
 use app::App;
 use drawing::Drawing;
@@ -56,6 +64,8 @@ use ui::Ui;
 
 /// Attente maximale entre deux relevés de l'état du téléphone.
 const IDLE: Duration = Duration::from_secs(1);
+/// Une version qui tient aussi longtemps avec un écran a fait ses preuves.
+const PROOF: Duration = Duration::from_secs(20);
 
 fn main() -> ExitCode {
     // « Éteindre » envoie un signal au PID 1 : sur un ordinateur, ce serait fâcheux.
@@ -91,7 +101,11 @@ fn run(mut ui: Ui) -> ! {
     if env::args().any(|argument| argument == "--logo") {
         ui.splash();
     }
+    let started = Instant::now();
     loop {
+        if started.elapsed() > PROOF {
+            ui.confirm_version();
+        }
         inputs.rescan();
         let timeout = ui.timeout(IDLE);
         wait(&inputs, ui.apps(), timeout);

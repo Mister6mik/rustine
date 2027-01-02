@@ -10,7 +10,7 @@ use appli::{
     dialog::{Answer, Dialog},
     icons,
     protocol::{About, Access, Header, Needs, Outcome, STORE, Wanted},
-    theme,
+    theme, units,
     widgets::{Kind, Phase, Press, Touch},
 };
 use son::Sound;
@@ -30,7 +30,8 @@ use crate::{
     log::log,
     motion::{self, Lead, Motion, Way},
     packages::{self, Package},
-    phone::{self, Phone, Stop},
+    phone::{self, Errand, Phone, Stop},
+    poster::Arrival,
     preferences::Preferences,
     shade::{Shade, Wish, volume_percent},
     store::{self, Change},
@@ -141,6 +142,10 @@ enum Deed {
     Network(usize, bool),
     /// Réponse de ce rang à une question du magasin.
     Store(usize),
+    /// Revenir à la version d'avant.
+    GoBack,
+    /// Ouvrir le journal.
+    Journal,
 }
 
 /// Ce que fait une réponse à une question du magasin.
@@ -159,6 +164,8 @@ enum Cover {
     Code(Keypad),
     Switcher(Switcher),
     Welcome(Welcome),
+    /// Une nouvelle version vient de démarrer.
+    Arrival(Arrival),
 }
 
 /// Toute l'interface.
@@ -796,6 +803,7 @@ impl Ui {
             .chain(edges)
             .chain(held)
             .chain(self.pause())
+            .chain(self.phone.updates.deadline())
             .chain(self.due.as_ref().map(|_| now + motion::FRAME))
             .map(|when| when.saturating_duration_since(now))
             .fold(idle, Duration::min)
@@ -812,6 +820,7 @@ impl Ui {
             self.phone.vibrate(NOTICE);
             self.phone.play(Sound::Notice);
         }
+        self.announce_version();
         self.top_changed |= unread != self.alerts.unread();
         for app in &mut self.apps {
             app.tick();
@@ -1156,7 +1165,7 @@ impl Ui {
                 Some(Cover::Switcher(_)) => {
                     Edge::at(state.start, self.canvas.height()) == Some(Edge::Bottom)
                 }
-                Some(Cover::Welcome(_) | Cover::Code(_)) | None => false,
+                Some(Cover::Welcome(_) | Cover::Arrival(_) | Cover::Code(_)) | None => false,
             }
     }
 
@@ -1481,6 +1490,8 @@ impl Ui {
                 Some(welcome::Choice::Start) => {
                     self.phone.set_preferences(Preferences {
                         welcomed: true,
+                        // Tout est nouveau : pas besoin de présenter la version.
+                        version: self.phone.updates.running().unwrap_or_default(),
                         ..self.phone.preferences()
                     });
                     self.uncover();
@@ -1488,6 +1499,15 @@ impl Ui {
                 Some(welcome::Choice::Open(place)) => self.open_settings(Some(place)),
                 None => {}
             },
+            Some(Cover::Arrival(arrival)) => {
+                if arrival.touch(touch) {
+                    self.phone.set_preferences(Preferences {
+                        version: self.phone.updates.running().unwrap_or_default(),
+                        ..self.phone.preferences()
+                    });
+                    self.uncover();
+                }
+            }
             Some(Cover::Switcher(switcher)) => match switcher.touch(touch) {
                 Some(switcher::Wish::Open(index, place)) => self.open_from(index, Some(place)),
                 Some(switcher::Wish::Close(index)) => self.ask_to_close(index),
@@ -1527,11 +1547,13 @@ impl Ui {
         let remedy = self.alerts.banner().map(|urgent| urgent.remedy);
         match remedy {
             Some(remedy) => {
-                if (reply, remedy) == (Reply::Act, Some(Remedy::Dim)) {
-                    self.phone.set_brightness(THRIFTY);
-                }
                 self.alerts.dismiss(reply == Reply::Act);
                 self.top_changed = true;
+                match remedy.filter(|_| reply == Reply::Act) {
+                    Some(Remedy::Dim) => self.phone.set_brightness(THRIFTY),
+                    Some(Remedy::See) => self.open_settings(Some(Place::Version)),
+                    None => {}
+                }
             }
             None => self.close_tip(),
         }
@@ -1569,6 +1591,17 @@ impl Ui {
                         let mut plans = std::mem::take(&mut self.plans).into_iter();
                         self.carry_out(plans.nth(answer).unwrap_or(Plan::Nothing));
                     }
+                    Deed::GoBack => {
+                        if self.phone.updates.go_back() {
+                            self.stop(Stop::Reboot);
+                        } else {
+                            self.resume();
+                        }
+                    }
+                    Deed::Journal => {
+                        let journal = self.apps.iter().position(|app| app.name() == "Journal");
+                        self.show_screen(journal);
+                    }
                     Deed::Nothing | Deed::Stop(_) => self.resume(),
                 }
             }
@@ -1605,8 +1638,11 @@ impl Ui {
                     if let Some(app) = self.apps.get_mut(index) {
                         app.touch(touch, &mut self.phone);
                     }
-                    if let Some(stop) = self.phone.wanted_stop.take() {
-                        self.ask(stop);
+                    match self.phone.errand.take() {
+                        Some(Errand::Stop(stop)) => self.ask(stop),
+                        Some(Errand::GoBack(number)) => self.ask_to_go_back(number),
+                        Some(Errand::Install) => self.install_version(),
+                        None => {}
                     }
                 }
             },
@@ -1654,6 +1690,60 @@ impl Ui {
             Dialog::new(question, detail, answers),
             vec![Deed::Nothing, Deed::Stop(stop)],
         );
+    }
+
+    fn ask_to_go_back(&mut self, number: u32) {
+        let question = format!("Revenir à Rustine {number} ?");
+        let current = self.phone.updates.running().unwrap_or_default();
+        let detail =
+            format!("Le téléphone redémarre. Tu pourras réinstaller la {current} plus tard.");
+        let answers = [CANCEL, "Revenir"].map(Answer::new);
+        let deeds = vec![Deed::Nothing, Deed::GoBack];
+        self.pose(Dialog::new(&question, &detail, answers), deeds);
+    }
+
+    /// L'utilisateur a choisi « Installer », sur un écran qui annonce le redémarrage.
+    fn install_version(&mut self) {
+        if let Some(app) = self.shown_app() {
+            app.sleep();
+        }
+        if self.phone.updates.install() {
+            self.stop(Stop::Reboot);
+        } else {
+            self.redraw = true;
+        }
+    }
+
+    /// Une nouvelle version se dit une seule fois, sans bruit : elle n'a rien d'urgent.
+    fn announce_version(&mut self) {
+        const KEY: &str = "rustine";
+        if let Some((number, size)) = self.phone.updates.take_announcement() {
+            let title = format!("Rustine {number} est disponible");
+            let alert = alert(&self.phone, KEY, icons::RUSTINE, &title, String::new());
+            let advice = format!("{}, à installer quand tu veux", units::size(size));
+            self.alerts.announce(alert, &advice, Some(Remedy::See));
+        }
+        // Une version qui n'a pas démarré se dit sur l'accueil, quand plus rien ne le couvre.
+        let free = self.current.is_none() && self.cover.is_none() && self.dialog.is_none();
+        if !free || self.logo_until.is_some() || self.phone.is_asleep() {
+            return;
+        }
+        if let Some((failed, running)) = self.phone.updates.take_failure() {
+            let question = format!("Rustine est revenue à la version {running}");
+            let detail = format!(
+                "La {failed} n'a pas bien démarré. Tes notes et tes réglages n'ont pas bougé."
+            );
+            let answers = ["Journal", "Fermer"].map(Answer::new);
+            let deeds = vec![Deed::Journal, Deed::Nothing];
+            self.pose(Dialog::new(&question, &detail, answers), deeds);
+        }
+    }
+
+    /// Cette version a fait ses preuves, si elle a un écran.
+    pub fn confirm_version(&mut self) {
+        if self.display.is_some() {
+            self.phone.updates.confirm();
+        }
     }
 
     /// Après un appui long sur Power. Annuler est en bas, le plus près du pouce.
@@ -1751,6 +1841,15 @@ impl Ui {
             self.cover = Some(Cover::Welcome(Welcome::default()));
             self.redraw = true;
         }
+        if self.cover.is_none()
+            && self.current.is_none()
+            && self.dialog.is_none()
+            && let Some(number) = self.phone.new_version()
+        {
+            let arrival = Arrival::new(number, self.phone.updates.news());
+            self.cover = Some(Cover::Arrival(arrival));
+            self.redraw = true;
+        }
         let note = self.note();
         // Ce qui était sous un bandeau fermé est à refaire.
         self.redraw |= self.banner_shown && note.is_none();
@@ -1787,10 +1886,15 @@ impl Ui {
             let top = if self.current.is_some() { TOP } else { BAR };
             let content = Content {
                 picture: Picture::Alert(urgent.alert.icon.clone()),
-                title: format!("{}, {}", urgent.alert.title, urgent.alert.detail),
-                detail: urgent.advice.to_owned(),
+                title: if urgent.alert.detail.is_empty() {
+                    urgent.alert.title.clone()
+                } else {
+                    format!("{}, {}", urgent.alert.title, urgent.alert.detail)
+                },
+                detail: urgent.advice.clone(),
                 button: urgent.remedy.map(|remedy| match remedy {
                     Remedy::Dim => "Baisser la luminosité",
+                    Remedy::See => "Voir",
                 }),
             };
             return Some((content, Anchor::Top(top + 4.0)));
@@ -1810,8 +1914,8 @@ impl Ui {
     /// L'accueil ou l'appli.
     fn draw_screen(&mut self, full: bool) {
         let visible = match &self.cover {
-            Some(Cover::Lock(_) | Cover::Welcome(_) | Cover::Switcher(_) | Cover::Code(_)) => false,
             Some(Cover::Shade(_)) => full,
+            Some(_) => false,
             None => full || self.dialog.is_none(),
         };
         if !visible {
@@ -1852,11 +1956,15 @@ impl Ui {
         let small = in_app
             || matches!(
                 self.cover,
-                Some(Cover::Shade(_) | Cover::Switcher(_) | Cover::Code(_))
+                Some(Cover::Shade(_) | Cover::Switcher(_) | Cover::Code(_) | Cover::Arrival(_))
             );
         let name = (!small).then_some("Rustine");
         let unread = self.alerts.unread() > 0;
-        bars::status(canvas, &self.phone.status, name, unread, alarm);
+        let paper = match &self.cover {
+            Some(Cover::Arrival(arrival)) => Some(arrival.colors()),
+            _ => alarm.then(|| bars::colors(true)),
+        };
+        bars::status(canvas, &self.phone.status, name, unread, paper);
     }
 
     /// Ce qui couvre l'écran, puis le volume.
@@ -1870,6 +1978,7 @@ impl Ui {
                 switcher.draw(canvas, &self.recents, &self.apps, full);
             }
             Some(Cover::Welcome(welcome)) => welcome.draw(canvas, full),
+            Some(Cover::Arrival(arrival)) => arrival.draw(canvas, full),
             Some(Cover::Code(keypad)) => {
                 let (tries, now) = (phone.tries(), Instant::now());
                 keypad.explain(tries.words(now), tries.wait(now).is_some());
@@ -1966,6 +2075,7 @@ mod tests {
         preferences::{Colors, Preferences},
         settings::Settings,
         terminal::Terminal,
+        updates::Updates,
     };
     use appli::{icons, protocol::Activity, text, theme::Rgb};
 
@@ -2071,11 +2181,6 @@ mod tests {
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
         tap(&mut ui, 180.0, 642.0);
-        assert!(ui.dialog.is_some(), "installer une version");
-        capture(&mut ui, "installer");
-        tap(&mut ui, 90.0, 740.0);
-        assert!(ui.dialog.is_none());
-        tap(&mut ui, 180.0, 578.0);
         capture(&mut ui, "son");
         assert_eq!(ui.header.title, "Son et vibration");
         // Le curseur, tout à gauche, puis la vibration.
@@ -2085,14 +2190,14 @@ mod tests {
         assert!(!ui.phone.preferences().vibration);
         capture(&mut ui, "son-muet");
         tap(&mut ui, 24.0, 60.0);
-        tap(&mut ui, 180.0, 385.0);
+        tap(&mut ui, 180.0, 449.0);
         capture(&mut ui, "mise-en-veille");
         // « 5 minutes ».
         tap(&mut ui, 180.0, 240.0);
         let sleep = ui.phone.preferences().sleep;
         assert_eq!(sleep, crate::preferences::Sleep::FiveMinutes);
         tap(&mut ui, 24.0, 60.0);
-        tap(&mut ui, 180.0, 320.0);
+        tap(&mut ui, 180.0, 385.0);
         capture(&mut ui, "affichage");
         assert_eq!(ui.header.title, "Affichage");
         // « Jour », puis « Très grand ».
@@ -2162,6 +2267,128 @@ mod tests {
         assert_eq!(pixel(&ui, 60.0, button), Some(theme::BACKGROUND.rgb(false)));
         tap(&mut ui, 180.0, bottom - 40.0);
         capture(&mut ui, "terminal-fin");
+        Ok(())
+    }
+
+    /// Réglages d'un téléphone qui connaît ces mises à jour, ouverts sur la version.
+    fn version(updates: Updates) -> Result<Ui, &'static str> {
+        let mut ui = ui()?;
+        ui.phone.updates = updates;
+        ui.show_screen(Some(3));
+        if let Some(app) = ui.shown_app() {
+            app.go_to(Place::Version);
+        }
+        Ok(ui)
+    }
+
+    #[test]
+    fn version_screens_fit() -> Result<(), &'static str> {
+        use crate::updates::{
+            Problem,
+            tests::{downloading, release, sample},
+        };
+        let known = || Some(release(22));
+        let mut ui = version(sample(false, known(), None))?;
+        tap(&mut ui, 24.0, 60.0);
+        ui.show_screen(Some(3));
+        sizes(&mut ui, "version-reglages");
+        assert_eq!(pixel(&ui, 291.0, 256.0), Some(theme::PATCH.rgb(false)));
+        // La première ligne ouvre l'écran de la version.
+        tap(&mut ui, 180.0, 252.0);
+        assert_eq!(ui.header.title, "Rustine");
+        sizes(&mut ui, "version-disponible");
+        for (name, ready, wanted, problem) in [
+            ("a-jour", false, None, None),
+            ("pas-cherche", false, None, Some(Problem::Search)),
+            ("coupee", false, known(), Some(Problem::Cut)),
+            ("abimee", false, known(), Some(Problem::Damaged)),
+            ("partie", false, known(), Some(Problem::Gone)),
+            ("prete", true, known(), None),
+        ] {
+            sizes(
+                &mut version(sample(ready, wanted, problem))?,
+                &format!("version-{name}"),
+            );
+        }
+
+        let mut ui = version(sample(false, known(), None))?;
+        ui.phone.status.wifi = false;
+        capture(&mut ui, "version-sans-wifi");
+        // « Réglages Wi-Fi », puis la flèche ramène ici.
+        tap(&mut ui, 180.0, 740.0);
+        assert_eq!(ui.header.title, "Wi-Fi");
+        tap(&mut ui, 24.0, 60.0);
+        assert_eq!((ui.current, ui.header.title.as_str()), (Some(3), "Rustine"));
+
+        let updates = downloading(sample(false, known(), None), 3_000_000);
+        let mut ui = version(updates.map_err(|_| "sleep")?)?;
+        sizes(&mut ui, "version-telechargement");
+        assert_eq!(ui.header.title, "Rustine 22");
+        // « Annuler ».
+        tap(&mut ui, 180.0, 740.0);
+        assert_eq!(ui.header.title, "Rustine");
+
+        let mut ui = version(sample(true, known(), None))?;
+        ui.phone.status.battery = Some(Reading {
+            percent: 14,
+            estimated: false,
+            charging: false,
+            microvolts: None,
+        });
+        capture(&mut ui, "version-batterie");
+        // « Installer » ne répond pas.
+        tap(&mut ui, 270.0, 740.0);
+        assert!(!ui.stopping && ui.phone.updates.problem().is_none());
+        // « Plus tard ».
+        tap(&mut ui, 90.0, 740.0);
+        assert_eq!(ui.header.title, "Réglages");
+        Ok(())
+    }
+
+    #[test]
+    fn versions_are_announced_and_changed_on_request() -> Result<(), &'static str> {
+        use crate::updates::tests::{release, sample};
+        let mut ui = version(sample(false, None, None))?;
+        ui.draw();
+        // « Revenir à Rustine 20 », puis « Annuler ».
+        tap(&mut ui, 180.0, 410.0);
+        assert!(ui.dialog.is_some());
+        capture(&mut ui, "version-revenir");
+        tap(&mut ui, 90.0, 740.0);
+        assert!(ui.dialog.is_none() && !ui.stopping);
+        // « Installer par câble ».
+        tap(&mut ui, 180.0, 474.0);
+        capture(&mut ui, "installer");
+        assert!(ui.dialog.is_some());
+        tap(&mut ui, 90.0, 740.0);
+
+        // Une alerte, dont le bouton ouvre l'écran de la version.
+        ui.show_screen(Some(2));
+        ui.phone.updates = sample(false, Some(release(22)), None);
+        ui.announce_version();
+        ui.draw();
+        ui.alerts.settle();
+        sizes(&mut ui, "version-alerte");
+        let button = ui.banner.rect();
+        tap(&mut ui, 180.0, button.y + button.h - 30.0);
+        assert_eq!((ui.current, ui.header.title.as_str()), (Some(3), "Rustine"));
+        assert_eq!(ui.alerts.unread(), 0);
+
+        let mut ui = self::ui()?;
+        ui.cover = Some(Cover::Arrival(Arrival::new(22, &release(22).news)));
+        sizes(&mut ui, "version-arrivee");
+        assert_eq!(pixel(&ui, 5.0, 5.0), pixel(&ui, 5.0, 600.0));
+        // « Continuer ».
+        tap(&mut ui, 180.0, 740.0);
+        assert!(ui.cover.is_none());
+
+        ui.phone.updates = crate::updates::tests::failed();
+        ui.announce_version();
+        assert!(ui.dialog.is_some());
+        capture(&mut ui, "version-revenue");
+        // « Journal ».
+        tap(&mut ui, 90.0, 740.0);
+        assert_eq!(ui.current, Some(2));
         Ok(())
     }
 
@@ -2742,7 +2969,7 @@ mod tests {
         let mut ui = ui()?;
         ui.show_screen(Some(3));
         // « Code de verrouillage », puis « Choisir un code ».
-        tap(&mut ui, 180.0, 449.0);
+        tap(&mut ui, 180.0, 513.0);
         sizes(&mut ui, "code-aucun");
         tap(&mut ui, 180.0, 740.0);
         sizes(&mut ui, "code-nouveau");
@@ -2905,7 +3132,7 @@ mod tests {
         // L'accès se change dans les réglages : « Accès à internet », puis l'interrupteur.
         tap(&mut ui, 24.0, 60.0);
         ui.show_screen(Some(3));
-        tap(&mut ui, 180.0, 513.0);
+        tap(&mut ui, 180.0, 577.0);
         assert_eq!(ui.header.title, "Accès à internet");
         tap(&mut ui, 180.0, 130.0);
         sizes(&mut ui, "internet-reglages");

@@ -14,6 +14,8 @@ const GRACE: Duration = Duration::from_millis(500);
 pub enum Remedy {
     /// Baisser la luminosité.
     Dim,
+    /// Voir la nouvelle version de Rustine.
+    See,
 }
 
 /// Une alerte.
@@ -45,7 +47,7 @@ impl Alert {
 pub struct Urgent {
     pub alert: Alert,
     /// Ce qu'il y a à faire, en quelques mots.
-    pub advice: &'static str,
+    pub advice: String,
     pub remedy: Option<Remedy>,
     /// Première apparition à l'écran.
     shown_at: Option<Instant>,
@@ -72,12 +74,12 @@ impl Alerts {
     }
 
     /// Montre une alerte en bandeau. Celui qui y était va dans le volet.
-    pub fn announce(&mut self, alert: Alert, advice: &'static str, remedy: Option<Remedy>) {
+    pub fn announce(&mut self, alert: Alert, advice: &str, remedy: Option<Remedy>) {
         self.clear(&alert.key);
         self.dismiss(false);
         self.banner = Some(Urgent {
             alert,
-            advice,
+            advice: advice.to_owned(),
             remedy,
             shown_at: None,
         });

@@ -11,4 +11,6 @@ workspace = true
 
 [dependencies]
 commun = { path = "../commun" }
+flate2 = "1"
 nix = { version = "0.32", default-features = false, features = ["fs", "ioctl", "mount", "poll", "process", "reboot", "signal", "term"] }
+versions = { path = "../versions" }

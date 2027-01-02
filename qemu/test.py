@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
+import gzip, hashlib, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -162,6 +162,8 @@ TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Snake": (95, 444), "Ma
          "Dessin": (95, 568), "Terminal": (265, 568), "Journal": (95, 692), "Réglages": (265, 692)}
 MORE_TILES = {"Essai": (95, 692), "Météo": (265, 692)}
 BACK = (28, 60)
+# Un téléphone déjà pris en main : ni bienvenue, ni conseil, ni nouvelle version à présenter.
+SETTINGS = "veille jamais\nconseil vu\nbienvenue vu\nversion 99\n"
 
 
 def tap(m, x, y):
@@ -309,7 +311,9 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    tap(m, 180, 640)  # « Installer une version »
+    tap(m, 180, 256)  # « Rustine 21 »
+    pause(1)
+    tap(m, 180, 400)  # « Installer par câble »
     pause(1)
     tap(m, 265, 740)
     m.expect(b"interface: arret demande : Fastboot")
@@ -517,7 +521,7 @@ def apps():
         m.expect(b"interface: accueil")
         open_app(m, "Réglages")
         pause(1)
-        tap(m, 180, 512)  # « Accès à internet »
+        tap(m, 180, 576)  # « Accès à internet »
         pause(1)
         tap(m, 180, 128)  # l'interrupteur de Météo
         m.expect(b"interface: internet pour meteo : oui")
@@ -573,7 +577,7 @@ def apps():
         m.expect(b"interface: accueil")
         pause(1)
         open_app(m, "Réglages")
-        tap(m, 180, 320)  # « Affichage »
+        tap(m, 180, 384)  # « Affichage »
         pause(1)
         tap(m, 180, 284)  # « Jour »
         pause(1)
@@ -622,6 +626,249 @@ def apps():
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
+def image_of(number, broken=False):
+    """L'image de Rustine sous un autre numéro, et sans interface si `broken`."""
+    with gzip.open(os.path.join(HERE, "out", "initramfs.gz")) as file:
+        archive = file.read()
+    with open(os.path.join(HERE, "..", "VERSION"), "rb") as file:
+        base = file.read()
+    # Les tailles ne changent pas : rien d'autre à corriger dans l'archive.
+    other = b"%*d\n" % (len(base) - 1, number)
+    changed = re.sub(rb"(etc/version\0+)" + re.escape(base), lambda found: found[1] + other, archive)
+    assert changed != archive
+    if broken:
+        changed = changed.replace(b"sbin/interface\0", b"sbin/interfacX\0")
+    return gzip.compress(changed, 1)
+
+
+def versions():
+    """Les versions rangées dans /data : bonne, en panne, puis abîmée."""
+    print("--- versions", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        images = {number: image_of(number, number == 92) for number in (91, 92, 93)}
+        sums = {number: hashlib.sha256(image).hexdigest() for number, image in images.items()}
+        images[93] = images[93][:-1000] + bytes(1000)
+        commands = ["mkdir rustine"]
+        for number, image in images.items():
+            with open(os.path.join(folder, str(number)), "wb") as file:
+                file.write(image)
+            # Ailleurs pour les suivantes : Rustine efface une image qui ne sert pas.
+            commands.append(f"write {folder}/{number} " + ("rustine/91.gz" if number == 91 else f"{number}.gz"))
+        with open(os.path.join(folder, "etat"), "w") as file:
+            file.write(f"actuelle 91 {sums[91]}\nessai\n")
+        commands.append(f"write {folder}/etat rustine/etat")
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+
+        def start(number):
+            m = Machine(disk=disk)
+            m.expect(b"init: passage a la version %d" % number)
+            m.expect(b"init: version %d, rangee dans /data" % number)
+            m.expect(b"init: stockage : vda dans /data")
+            m.send(b"\n")
+            m.expect(PROMPT)
+            return m
+
+        def stage(m, number):
+            m.sh(f"cp /data/{number}.gz /data/rustine/")
+            said(m, f"printf 'actuelle {number} {sums[number]}\\navant 91 {sums[91]}\\nessai\\n' > /data/rustine/etat; sync")
+            m.send(b"reboot\n")
+            m.finish(b"reboot: Restarting system")
+
+        m = start(91)
+        out = m.sh("cat /etc/version; ls -l /proc/1/exe; ls /; mount | grep -c ' on / '")
+        check("la version de /data remplace celle de la partition", "91" in out and "-> /init" in out and "nouvelle" not in out, out)
+        out = m.sh("free -m | grep Mem; df -m /")
+        check("l'ancienne racine a rendu sa mémoire", int(re.search(r"Mem:\s+\d+\s+(\d+)", out)[1]) < 120, out)
+        m.expect(b"interface: version 91 confirmee")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = said(m, "cat /data/rustine/etat")
+        check("elle fait ses preuves", "essai" not in out and "demarrages 0" in out, out)
+        stage(m, 92)
+
+        m = start(92)
+        m.expect(b"init: version jamais confirmee", 200)
+        m.finish(b"reboot: Restarting system")
+        check("une version en panne redémarre seule", True)
+
+        m = start(91)
+        out = said(m, "cat /data/rustine/etat")
+        check("la version d'avant revient, et sait pourquoi", "echec 92" in out and "actuelle 91" in out, out)
+        out = said(m, "cat /data/journal.txt")
+        check("le journal garde le choix de la version", "passage a la version" in out or "version 92" in out, out)
+        stage(m, 93)
+
+        m = Machine(disk=disk)
+        m.expect(b"init: version 93 ecartee : image abimee")
+        m.expect(b"init: version 91, rangee dans /data")
+        check("une image abîmée n'est jamais lancée", True)
+        m.expect(b"interface: version 91 confirmee")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        m.sh("echo abime > /data/rustine/91.gz; sync")
+        m.send(b"reboot\n")
+        m.finish(b"reboot: Restarting system")
+
+        m = Machine(disk=disk)
+        m.expect(b"init: version 91 ecartee")
+        m.expect(b"interface: entree event0")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = said(m, "cat /etc/version")
+        check("sans version valable, celle de la partition démarre", "9" not in out and out.strip().isdigit(), out)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        state = subprocess.run(["e2fsck", "-fn", disk], capture_output=True, text=True)
+        check("/data reste propre", state.returncode == 0, state.stdout + state.stderr)
+
+
+def update():
+    """Une mise à jour de bout en bout : annonce, pannes, installation, retour, version qui ne démarre pas."""
+    print("--- mise-a-jour", flush=True)
+    sys.path.insert(0, os.path.join(HERE, "..", "systeme"))
+    from publier import announce
+
+    with open(os.path.join(HERE, "..", "VERSION")) as file:
+        base = int(file.read())
+    target = "armv7-unknown-linux-musleabihf"
+    with tempfile.TemporaryDirectory() as folder:
+        # Un dossier à part : les images ne doivent jamais contenir cette variante.
+        build = os.path.join(HERE, "..", "target", "essai")
+        subprocess.run(["cargo", "build", "--quiet", "--release", "--target", target, "-p", "mise-a-jour", "--features", "essai",
+                        "--target-dir", build], cwd=os.path.join(HERE, ".."), check=True)
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        good, broken = image_of(91), image_of(92, broken=True)
+        files = {"reglages": SETTINGS.replace("version 99", f"version {base}").encode(),
+                 "essai/derniere.txt": announce(good)[1].encode(), "essai/derniere-92.txt": announce(broken)[1].encode(),
+                 "essai/rustine-91.gz": good[:-1000] + bytes(1000), "essai/bonne.gz": good, "essai/rustine-92.gz": broken,
+                 "essai/coupure": b"2000000\n"}
+        with open(os.path.join(build, target, "release", "mise-a-jour"), "rb") as file:
+            files["essai/mise-a-jour"] = file.read()
+        commands = ["mkdir essai"]
+        for number, (name, data) in enumerate(files.items()):
+            with open(os.path.join(folder, str(number)), "wb") as file:
+                file.write(data)
+            commands.append(f"write {folder}/{number} {name}")
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+
+        def start(number=None):
+            m = Machine(disk=disk)
+            if number:
+                m.expect(b"init: passage a la version %d" % number)
+            m.expect(b"interface: entree event0")
+            m.send(b"\n")
+            m.expect(PROMPT)
+            pause(3)
+            return m
+
+        def connect(m):
+            """Le téléchargement lit /data/essai, et le Wi-Fi se dit connecté."""
+            m.sh("cat /data/essai/mise-a-jour > /sbin/mise-a-jour; chmod 755 /sbin/mise-a-jour")
+            m.sh("mkdir -p /run/wifi; printf 'etape\\tconnecte\\n' > /run/wifi/etat")
+
+        def open_page(m):
+            open_app(m, "Réglages")
+            pause(1)
+            tap(m, 180, 256)  # « Rustine 21 », première ligne
+            pause(1)
+
+        poster = unit(40, 200)
+        # Le jaune de la 91, le bleu de la 21 et la couleur crème de la 92.
+        yellow, cream = "ffd23f", "f3e8d2"
+        main = unit(40, 740)
+
+        m = start()
+        connect(m)
+        m.expect(b"interface: mise a jour : version 91 en ligne")
+        pause(2)
+        check("la nouvelle version s'annonce par un bandeau", m.screenshot()(*unit(30, 80)) == "1e2327")
+        tap(m, 180, 128)  # « Voir »
+        m.expect("interface: ouvre Réglages".encode())
+        pause(1)
+        check("le bandeau mène à l'écran de la version", shows(m, poster, yellow) and shows(m, main, "ff6b2c"))
+        tap(m, 180, 740)  # « Télécharger »
+        pause(2)
+        out = m.sh("cat /proc/$(pidof mise-a-jour)/status")
+        check("celui qui télécharge n'a aucun droit", re.search(r"Uid:\s+9000\s+9000\s+9000\s+9000", out)
+              and re.search(r"Groups:\s+3003\s*$", out, re.M) and re.search(r"NoNewPrivs:\s+1", out), out)
+        m.expect(b"interface: mise a jour : Cut")
+        check("une coupure se dit sur place", shows(m, main, "ff6b2c"))
+        out = said(m, "ls /data/rustine; cat /data/rustine/etat; rm /data/essai/coupure")
+        check("ce qui est reçu est gardé, et rien n'est installé", ".partiel" in out and "91.gz" not in out and "actuelle" not in out, out)
+        tap(m, 180, 740)  # « Reprendre »
+        m.expect(b"interface: mise a jour : Damaged")
+        out = said(m, "ls /data/rustine; cat /data/essai/bonne.gz > /data/essai/rustine-91.gz; rm /data/essai/bonne.gz")
+        check("une image abîmée n'est pas gardée", "91" not in out, out)
+        pause(1)
+        tap(m, 180, 740)  # « Télécharger à nouveau »
+        m.expect(b"interface: mise a jour : image recue et verifiee")
+        m.send(b"reboot\n")
+        m.finish(b"reboot: Restarting system")
+
+        m = start()
+        check("une version prête ne s'installe pas seule", b"passage a la version" not in m.log, m.tail())
+        open_page(m)
+        check("elle attend dans les réglages", shows(m, poster, yellow))
+        tap(m, 265, 740)  # « Installer »
+        m.finish(b"reboot: Restarting system")
+
+        m = start(91)
+        check("la nouvelle version se présente", shows(m, unit(5, 600), yellow))
+        m.expect(b"interface: version 91 confirmee")
+        tap(m, 180, 740)  # « Continuer »
+        check("puis l'accueil revient", shows(m, unit(5, 600), "14171a"))
+        open_page(m)
+        tap(m, 180, 410)  # « Revenir à Rustine 21 »
+        pause(1)
+        tap(m, 265, 740)  # « Revenir »
+        m.finish(b"reboot: Restarting system")
+
+        m = start()
+        check("la version d'avant revient sur demande", b"passage a la version" not in m.log, m.tail())
+        open_page(m)
+        tap(m, 265, 740)  # « Installer », sans rien télécharger
+        m.finish(b"reboot: Restarting system")
+
+        m = start(91)
+        connect(m)
+        m.expect(b"interface: version 91 confirmee")
+        check("une version déjà vue ne se présente plus", shows(m, unit(5, 600), "14171a"))
+        m.send(b"\n")
+        m.expect(PROMPT)
+        m.sh("cat /data/essai/derniere-92.txt > /data/essai/derniere.txt")
+        open_page(m)
+        tap(m, 180, 740)  # « Chercher »
+        m.expect(b"interface: mise a jour : version 92 en ligne")
+        check("la recherche à la main trouve la suivante", shows(m, poster, cream))
+        tap(m, 180, 740)  # « Télécharger »
+        m.expect(b"interface: mise a jour : image recue et verifiee")
+        pause(1)
+        tap(m, 265, 740)  # « Installer »
+        m.finish(b"reboot: Restarting system")
+
+        m = Machine(disk=disk)
+        m.expect(b"init: passage a la version 92")
+        m.expect(b"init: version jamais confirmee", 200)
+        m.finish(b"reboot: Restarting system")
+        m = start(91)
+        check("une version en panne laisse la place, et le téléphone le dit", True)
+        pause(1)
+        tap(m, 90, 740)  # « Journal »
+        m.expect(b"interface: ouvre Journal")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = said(m, "cat /data/rustine/etat; ls /data/rustine")
+        check("l'échec n'est dit qu'une fois, et l'image est effacée",
+              "ecartee 92" in out and "echec" not in out and "92.gz" not in out, out)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def store():
     """Le magasin, avec la vraie liste du dépôt lue sur le disque au lieu de GitHub."""
     print("--- magasin", flush=True)
@@ -632,7 +879,7 @@ def store():
         subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "magasin", trial], check=True,
                        env={**os.environ, "RUSTINE_FONCTIONS": "essai"})
         with open(os.path.join(folder, "reglages"), "w") as file:
-            file.write("veille jamais\nconseil vu\nbienvenue vu\n")
+            file.write(SETTINGS)
         # Ce que la calculatrice livrée avec l'image d'avant a laissé.
         with open(os.path.join(folder, "ruban"), "w") as file:
             file.write("ancien ruban")
@@ -739,7 +986,7 @@ def phone_disk(folder):
     os.makedirs(nvdata)
     os.makedirs(data)
     with open(os.path.join(data, "reglages"), "w") as file:
-        file.write("veille jamais\nconseil vu\nbienvenue vu\n")
+        file.write(SETTINGS)
     vendor = ext4("vendor", vendor, 8)
     start = 2048  # secteur de `vendor` dans `super`
     table = struct.pack("<36s4I", b"vendor", 1, 0, 1, 0) + struct.pack("<QIQI", len(vendor) // 512, 0, start, 0)
@@ -838,7 +1085,7 @@ def wifi():
         check("après un plantage, la radio ne se rallume pas seule", "udhcpc -f" not in out and "eteint" in out, out)
         m.sh("wifi --oublier 'Chez Ferris'")
         open_app(m, "Réglages")
-        tap(m, 180, 256)  # « Wi-Fi »
+        tap(m, 180, 320)  # « Wi-Fi »
         pause(1)
         tap(m, 300, 128)  # l'interrupteur
         m.expect(b"a portee")
@@ -855,6 +1102,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

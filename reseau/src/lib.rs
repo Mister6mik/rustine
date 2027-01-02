@@ -66,12 +66,27 @@ pub fn download(
     most: u64,
     receive: impl FnMut(&[u8], Option<u64>) -> bool,
 ) -> Result<(), Trouble> {
+    resume(address, 0, most, receive)
+}
+
+/// Comme [`download`], à partir de l'octet `from`. Si le serveur ne sait pas reprendre, ce qui
+/// est déjà reçu est relu et ignoré.
+///
+/// # Errors
+///
+/// Voir [`Trouble`].
+pub fn resume(
+    address: &str,
+    from: u64,
+    most: u64,
+    receive: impl FnMut(&[u8], Option<u64>) -> bool,
+) -> Result<(), Trouble> {
     let config = secure()
         .timeout_connect(Some(SILENCE))
         .timeout_recv_response(Some(SILENCE))
         .timeout_per_read(Some(SILENCE))
         .build();
-    stream(&config.new_agent(), address, most, receive)
+    stream(&config.new_agent(), address, from, most, receive)
 }
 
 /// Réglages communs : `https` seulement, même après une redirection.
@@ -103,10 +118,21 @@ fn trouble(error: ureq::Error) -> Trouble {
 fn stream(
     agent: &ureq::Agent,
     address: &str,
+    from: u64,
     most: u64,
     mut receive: impl FnMut(&[u8], Option<u64>) -> bool,
 ) -> Result<(), Trouble> {
-    let mut response = agent.get(address).call().map_err(trouble)?;
+    let mut request = agent.get(address);
+    if from > 0 {
+        request = request.header("Range", format!("bytes={from}-"));
+    }
+    let mut response = request.call().map_err(trouble)?;
+    // 206 : la suite seulement. 200 : tout, depuis le début.
+    let mut ignored = if response.status().as_u16() == 206 {
+        0
+    } else {
+        from
+    };
     let expected = response.body().content_length();
     if expected.is_some_and(|size| size > most) {
         return Err(Trouble::TooLong);
@@ -122,6 +148,12 @@ fn stream(
             break;
         };
         total += read.len() as u64;
+        let known = usize::try_from(ignored).map_or(read.len(), |known| known.min(read.len()));
+        ignored -= known as u64;
+        let read = read.get(known..).unwrap_or_default();
+        if read.is_empty() {
+            continue;
+        }
         if !receive(read, expected) {
             return Err(Trouble::Stopped);
         }
@@ -204,23 +236,33 @@ mod tests {
             .new_agent();
         let fine = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nbonjour";
         let mut received = Vec::new();
-        let done = stream(&agent, &serve(fine)?, 7, |piece, size| {
+        let done = stream(&agent, &serve(fine)?, 0, 7, |piece, size| {
             received.extend(piece);
             size == Some(7)
         });
         assert_eq!((done, received), (Ok(()), b"bonjour".to_vec()));
-        let done = stream(&agent, &serve(fine)?, 6, |_, _| true);
+        let done = stream(&agent, &serve(fine)?, 0, 6, |_, _| true);
         assert_eq!(done, Err(Trouble::TooLong));
-        let done = stream(&agent, &serve(fine)?, 7, |_, _| false);
+        let done = stream(&agent, &serve(fine)?, 0, 7, |_, _| false);
         assert_eq!(done, Err(Trouble::Stopped));
         // Sans taille annoncée, la limite vaut quand même.
         let silent = "HTTP/1.1 200 OK\r\n\r\nbonjour";
-        assert_eq!(stream(&agent, &serve(silent)?, 7, |_, _| true), Ok(()));
-        let done = stream(&agent, &serve(silent)?, 6, |_, _| true);
+        assert_eq!(stream(&agent, &serve(silent)?, 0, 7, |_, _| true), Ok(()));
+        let done = stream(&agent, &serve(silent)?, 0, 6, |_, _| true);
         assert_eq!(done, Err(Trouble::TooLong));
         let cut = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nbonjour";
-        let done = stream(&agent, &serve(cut)?, 9, |_, _| true);
+        let done = stream(&agent, &serve(cut)?, 0, 9, |_, _| true);
         assert!(matches!(done, Err(Trouble::Unreachable(_))), "{done:?}");
+        // Reprendre, que le serveur sache le faire ou non.
+        let rest = "HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n\r\njour";
+        for answer in [rest, fine] {
+            let mut received = Vec::new();
+            let done = stream(&agent, &serve(answer)?, 3, 7, |piece, _| {
+                received.extend(piece);
+                true
+            });
+            assert_eq!((done, received), (Ok(()), b"jour".to_vec()));
+        }
         // Jamais sans chiffrement.
         let done = download(&serve(fine)?, 7, |_, _| true);
         assert!(matches!(done, Err(Trouble::Unreachable(_))), "{done:?}");

@@ -18,7 +18,7 @@ use crate::{
 pub const BACK: Rect = Rect::new(0.0, BAR, 56.0, 56.0);
 
 /// Fond et encre : ceux du système, ou ceux de la pastille pour une alarme.
-fn colors(alarm: bool) -> (Color, Color) {
+pub fn colors(alarm: bool) -> (Color, Color) {
     if alarm {
         (theme::PATCH, theme::ON_PATCH)
     } else {
@@ -78,11 +78,17 @@ pub fn header(canvas: &mut Canvas, header: &Header, pressed: Option<usize>, alar
 }
 
 /// À gauche l'heure, ou `name` quand elle est déjà en grand. À droite l'état. Une pastille
-/// suit l'heure tant qu'une alerte n'est pas lue.
-pub fn status(canvas: &mut Canvas, status: &Status, name: Option<&str>, unread: bool, alarm: bool) {
-    let (background, ink) = colors(alarm);
-    // Sur la pastille, une seule encre est lisible.
-    let tint = |color| if alarm { ink } else { color };
+/// suit l'heure tant qu'une alerte n'est pas lue. `paper` change le fond et l'encre.
+pub fn status(
+    canvas: &mut Canvas,
+    status: &Status,
+    name: Option<&str>,
+    unread: bool,
+    paper: Option<(Color, Color)>,
+) {
+    let (background, ink) = paper.unwrap_or_else(|| colors(false));
+    // Sur la pastille ou une affiche, une seule encre est lisible.
+    let tint = |color| if paper.is_some() { ink } else { color };
     canvas.fill(Rect::new(0.0, 0.0, WIDTH, BAR), background);
     let left = name.map_or_else(|| status.clock.time(), str::to_owned);
     canvas.text(at(MARGIN, 6.0), text::STATUS, ink, &left);

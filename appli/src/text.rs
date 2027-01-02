@@ -108,12 +108,18 @@ pub struct Glyph {
     pub image: Vec<u8>,
 }
 
+const TITLES: &[u8] = include_bytes!("../polices/bricolage-800.ttf");
+/// Au-delà de cette taille, en pixels, les courbes habituelles montrent leurs angles.
+const GIANT: f32 = 200.0;
+
 /// Les polices, et les lettres déjà calculées.
 pub struct Fonts {
     regular: Font,
     semi_bold: Font,
     extra_bold: Font,
     mono: Font,
+    /// Les titres aux courbes plus fines, lus au premier très grand chiffre.
+    giant: Option<Font>,
     /// Rangées par numéro de lettre dans la police : sa taille est donc limitée, même
     /// si un programme affiche n'importe quoi.
     cache: HashMap<(Face, u16, u32), Glyph>,
@@ -130,8 +136,9 @@ impl Fonts {
         Ok(Self {
             regular: load(include_bytes!("../polices/bricolage-400.ttf"))?,
             semi_bold: load(include_bytes!("../polices/bricolage-600.ttf"))?,
-            extra_bold: load(include_bytes!("../polices/bricolage-800.ttf"))?,
+            extra_bold: load(TITLES)?,
             mono: load(include_bytes!("../polices/atkinson-mono-400.ttf"))?,
+            giant: None,
             cache: HashMap::new(),
         })
     }
@@ -162,7 +169,17 @@ impl Fonts {
         let index = self.font(face).lookup_glyph_index(c);
         let key = (face, index, px.to_bits());
         if !self.cache.contains_key(&key) {
-            let (metrics, image) = self.font(face).rasterize_indexed(index, px);
+            if face == Face::ExtraBold && px > GIANT && self.giant.is_none() {
+                let settings = FontSettings {
+                    scale: 2.0 * GIANT,
+                    ..FontSettings::default()
+                };
+                self.giant = Font::from_bytes(TITLES, settings).ok();
+            }
+            let giant = self.giant.as_ref();
+            let giant = giant.filter(|_| face == Face::ExtraBold && px > GIANT);
+            let font = giant.unwrap_or_else(|| self.font(face));
+            let (metrics, image) = font.rasterize_indexed(index, px);
             // Une lettre ne dépasse jamais quelques centaines de pixels : pas de perte.
             #[allow(clippy::cast_precision_loss)]
             let glyph = Glyph {

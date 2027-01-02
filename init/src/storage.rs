@@ -35,7 +35,8 @@ nix::ioctl_write_ptr!(
 
 const LABEL: &[u8] = b"RUSTINE";
 const DATA: &str = "/data";
-const JOURNAL: &str = "/data/journal.txt";
+/// Journal gardé entre deux démarrages.
+pub const JOURNAL: &str = "/data/journal.txt";
 const OLD_JOURNAL: &str = "/data/journal-ancien.txt";
 /// Au-delà, le journal est mis de côté au démarrage suivant.
 const JOURNAL_MAX: u64 = 1 << 20;
@@ -146,7 +147,7 @@ fn run() {
 }
 
 /// Monte `/data` et l'agrandit au besoin.
-fn open() -> io::Result<()> {
+pub fn open() -> io::Result<()> {
     let found = find(Path::new("/sys/class/block"), Path::new("/dev"))
         .ok_or_else(|| io::Error::other("aucune partition RUSTINE, rien ne sera garde"))?;
     let device = &found.name;
@@ -244,7 +245,7 @@ fn flush(journal: &mut File) -> io::Result<()> {
 }
 
 /// Démonte `/data`, même si un programme l'utilise encore.
-fn unmount() {
+pub fn unmount() {
     if umount2(DATA, MntFlags::empty()).is_err() {
         // Échoue aussi si rien n'est monté : sans conséquence.
         sync();

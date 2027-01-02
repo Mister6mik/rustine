@@ -2,16 +2,17 @@
 
 use std::f32::consts::TAU;
 
-use appli::{
+use crate::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     icons::{self, Icon},
     text::{self, Style},
     theme::{self, MARGIN},
+    units::amount,
     widgets::{self, Kind, Press, TOUCH, Touch},
 };
 
-use crate::{fetch::amount, poster::ROOM};
-
+/// Largeur de tout ce qui occupe l'écran.
+const ROOM: f32 = WIDTH - 2.0 * MARGIN;
 /// Rayon du cercle des points.
 const RING: f32 = 148.0;
 const POINTS: u8 = 60;
@@ -20,6 +21,7 @@ const PERCENT: Style = text::TITLE.exactly(2.0);
 /// Ce que montre le cadran.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View<'a> {
+    /// Au centre.
     pub icon: &'a Icon,
     /// Octets reçus, et taille totale si elle est connue.
     pub progress: (u64, Option<u64>),
@@ -29,7 +31,8 @@ pub struct View<'a> {
     pub lasting: bool,
 }
 
-#[derive(Default)]
+/// Le cadran et son bouton « Annuler ».
+#[derive(Debug, Default)]
 pub struct Dial {
     press: Press,
     cancel: Option<Rect>,
@@ -37,12 +40,14 @@ pub struct Dial {
 }
 
 /// De 0 à 100. `None` si la taille n'est pas connue.
+#[must_use]
 pub fn percent((received, total): (u64, Option<u64>)) -> Option<u8> {
     let total = total.filter(|total| *total > 0)?;
     u8::try_from((received.min(total) * 100) / total).ok()
 }
 
 impl Dial {
+    /// Oublie le doigt posé.
     pub fn release(&mut self) {
         self.press = Press::default();
     }
@@ -53,7 +58,8 @@ impl Dial {
         self.press.handle(touch, &cancel).is_some()
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, view: &View<'_>, full: bool) {
+    /// Dessine ce qui a changé, ou tout si `full`, sous la hauteur `top`.
+    pub fn draw(&mut self, canvas: &mut Canvas, top: f32, view: &View<'_>, full: bool) {
         let percent = percent(view.progress);
         let installing = view.installing || percent == Some(100);
         let (main, under) = if installing {
@@ -68,13 +74,14 @@ impl Dial {
             return;
         }
         self.shown = state;
-        canvas.clear(theme::BACKGROUND);
+        let below = Rect::new(0.0, top, WIDTH, canvas.height() - top);
+        canvas.fill(below, theme::BACKGROUND);
 
-        let center = at(WIDTH / 2.0, 272.0);
+        let center = at(WIDTH / 2.0, top + 272.0);
         let reached = if installing { Some(100) } else { percent };
         draw_points(canvas, center, reached);
-        let top = if main.is_empty() { -52.0 } else { -76.0 };
-        let corner = at(center.x - 36.0, center.y + top);
+        let rise = if main.is_empty() { -52.0 } else { -76.0 };
+        let corner = at(center.x - 36.0, center.y + rise);
         icons::draw(canvas, view.icon, corner, 72.0, theme::TEXT);
         let band = |y: f32, h: f32| Rect::new(center.x - 110.0, center.y + y, 220.0, h);
         canvas.centered(band(-8.0, 64.0), PERCENT, theme::TEXT, &main);
@@ -85,7 +92,7 @@ impl Dial {
         if view.lasting && !installing {
             let words = "Tu peux quitter cet écran, le téléchargement continue.";
             let style = canvas.sized(text::BODY);
-            let mut y = 460.0;
+            let mut y = top + 460.0;
             for line in canvas.wrap(style, words, 240.0_f32.max(200.0 * style.size / 16.0)) {
                 let band = Rect::new(MARGIN, y, ROOM, style.line);
                 canvas.centered(band, style, theme::TEXT_SOFT, &line);

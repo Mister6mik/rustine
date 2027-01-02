@@ -18,6 +18,8 @@ use crate::{
     log::log,
     packages::data_is_mounted,
     preferences::{self, Preferences},
+    updates::Updates,
+    version_page,
 };
 use appli::{
     clock::Clock,
@@ -48,12 +50,23 @@ pub enum Stop {
     Fastboot,
 }
 
+/// Ce qu'un écran demande à l'interface, et qui arrête le téléphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Errand {
+    /// À confirmer par l'utilisateur.
+    Stop(Stop),
+    /// Redémarrer avec la version téléchargée : l'écran a déjà prévenu.
+    Install,
+    /// Revenir à cette version, à confirmer.
+    GoBack(u32),
+}
+
 /// Le téléphone, tel que l'interface le voit.
 #[derive(Debug, Default)]
 pub struct Phone {
     pub status: Status,
-    /// Arrêt demandé par une appli, à confirmer par l'utilisateur.
-    pub wanted_stop: Option<Stop>,
+    pub errand: Option<Errand>,
+    pub updates: Updates,
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
@@ -80,6 +93,7 @@ pub struct Phone {
 impl Phone {
     pub fn new() -> Self {
         let mut phone = Self::with_backlights(backlights(Path::new("/sys/class")));
+        phone.updates = Updates::new();
         phone.update();
         phone
     }
@@ -98,6 +112,7 @@ impl Phone {
             self.loaded = true;
             self.lasting = true;
             self.code = Code::read(Path::new(code::FILE));
+            self.updates.open(Path::new(versions::FOLDER));
             self.grants = Grants::read(Path::new(access::FILE)).unwrap_or_default();
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
@@ -117,6 +132,7 @@ impl Phone {
             usb: usb_connected(),
             wifi: (self.wifi.as_ref()).is_some_and(|state| state.phase == wifi::Phase::Connected),
         };
+        self.updates.tick(status.wifi, version_page::now());
         let changed = status != self.status;
         self.status = status;
         changed
@@ -203,6 +219,13 @@ impl Phone {
     /// Vrai au tout premier démarrage. Sans endroit où le noter, on n'en parle pas.
     pub fn is_new(&self) -> bool {
         self.lasting && !self.preferences.welcomed
+    }
+
+    /// Version qui vient d'arriver, tant que l'utilisateur ne l'a pas vue.
+    pub fn new_version(&self) -> Option<u32> {
+        let running = self.updates.running()?;
+        let unseen = self.lasting && running > self.preferences.version;
+        unseen.then_some(running)
     }
 
     /// Couleurs et taille du texte du moment.

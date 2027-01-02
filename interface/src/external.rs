@@ -28,19 +28,18 @@ use appli::{
 use nix::{
     sys::{
         memfd::{MFdFlags, memfd_create},
-        prctl::{set_no_new_privs, set_pdeathsig},
         signal::{Signal, killpg},
         socket::{AddressFamily, SockFlag, SockType, socketpair},
     },
-    unistd::{Gid, Pid, Uid, getppid, setgid, setgroups, setuid},
+    unistd::Pid,
 };
 
 use crate::{
-    access::{INTERNET_GROUP, cut_network, is_enforced},
     app::{App, Order, Request, TOP},
     log::log,
     packages::{Package, data_folder},
     phone::Phone,
+    process::confine,
 };
 
 /// Au-delà, une appli qui ne répond pas à la flèche ou à la fermeture est arrêtée.
@@ -138,33 +137,7 @@ impl External {
             Access::Refused => drop(command.env(INTERNET, "non")),
             Access::Allowed => drop(command.env(INTERNET, "oui")),
         }
-        let parent = std::process::id();
-        let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
-        let groups = [Gid::from_raw(INTERNET_GROUP)];
-        let online = self.access == Access::Allowed;
-        let filtered = !online && is_enforced();
-        // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
-        // permises. La closure ne fait que des appels système directs, et n'alloue pas :
-        // convertir un errno ou un `ErrorKind` en io::Error ne réserve pas de mémoire.
-        unsafe {
-            command.pre_exec(move || {
-                // Les groupes et l'utilisateur d'abord : après, l'appli n'en a plus le droit.
-                setgroups(if online { &groups } else { &[] })?;
-                setgid(group)?;
-                setuid(user)?;
-                set_no_new_privs()?;
-                // Une appli bloquée ne doit pas survivre à l'interface.
-                set_pdeathsig(Signal::SIGKILL)?;
-                // L'interface a pu mourir juste avant cet appel.
-                if getppid().as_raw().cast_unsigned() != parent {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                if filtered {
-                    cut_network()?;
-                }
-                Ok(())
-            });
-        }
+        confine(&mut command, user, self.access == Access::Allowed);
         let child = command.spawn()?;
         Ok(Link {
             child,
