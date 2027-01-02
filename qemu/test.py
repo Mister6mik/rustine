@@ -556,6 +556,12 @@ def apps():
         m.expect(b"interface: horloge fermee")
         pause(1)
         check("un appui long ferme l'appli", m.screenshot()(*unit(162, 276)) != "ff6b2c")
+        # Deux applis quittées de nuit : un programme à part, et un écran de l'interface.
+        open_app(m, "Bloc-notes")
+        pause(1)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        pause(1)
         open_app(m, "Réglages")
         tap(m, 180, 320)  # « Affichage »
         pause(1)
@@ -567,9 +573,11 @@ def apps():
         pause(1)
         m.swipe(0, unit(180, 776), unit(180, 650), unit(180, 500))
         pause(1)
+        check("les applis ouvertes sont là", shows(m, unit(300, 760), "e9eef0"))
         color = m.screenshot()
-        seen = color(*unit(189, 240)), color(*unit(19, 515))
-        check("les images des applis ouvertes suivent le thème", seen == ("e9eef0", "e9eef0"), seen)
+        # Le fond de la seconde image, puis son bord, qui prouve qu'elle est affichée.
+        seen = color(*unit(200, 290)), color(*unit(260, 312)) != "e9eef0"
+        check("les images des applis ouvertes suivent le thème", seen == ("e9eef0", True), seen)
         tap(m, 180, 740)  # « Accueil »
         pause(1)
         m.press("volumeup")
