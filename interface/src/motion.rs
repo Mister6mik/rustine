@@ -201,6 +201,7 @@ impl Lead {
 
     /// Le doigt a parcouru `along` dans le sens du geste.
     pub fn moved(&mut self, along: f32, now: Instant) {
+        let returns = along < self.along;
         self.along = along;
         if (along - self.still.1).abs() > TREMBLE {
             self.still = (now, along);
@@ -211,6 +212,10 @@ impl Lead {
         if elapsed >= Duration::from_millis(4) {
             self.speed = (along - before) / (1000.0 * elapsed.as_secs_f32());
             self.measured = (now, along);
+        }
+        // La mesure a pu commencer avant un aller trop rapide pour être vu.
+        if returns {
+            self.speed = self.speed.min(0.0);
         }
     }
 
@@ -256,6 +261,11 @@ mod tests {
         assert!(!lead(&[(60, 30.0)]).is_enough(after(300)), "puis arrêté");
         let back = lead(&[(300, 200.0), (350, 150.0)]);
         assert!(!back.is_enough(after(360)), "le doigt revient");
+        let back = lead(&[(1, 146.0), (40, 26.0)]);
+        assert!(
+            !back.is_enough(after(41)),
+            "même après un aller trop rapide"
+        );
     }
 
     #[test]

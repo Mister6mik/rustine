@@ -24,6 +24,7 @@ use crate::{
     gesture::{self, Edge, Verdict},
     home::{Choice, Home},
     input::{Button, Event, FINGERS},
+    keypad::Keypad,
     lock::{self, Lock},
     log::log,
     motion::{self, Lead, Motion, Way},
@@ -138,6 +139,8 @@ enum Deed {
 enum Cover {
     Shade(Shade),
     Lock(Lock),
+    /// Le code à taper pour ouvrir.
+    Code(Keypad),
     Switcher(Switcher),
     Welcome(Welcome),
 }
@@ -158,6 +161,8 @@ pub struct Ui {
     /// Question posée, et ce que fait chaque réponse.
     dialog: Option<(Dialog, Vec<Deed>)>,
     cover: Option<Cover>,
+    /// Il faut taper le code avant de voir autre chose que l'écran verrouillé.
+    locked: bool,
     alerts: Alerts,
     watch: Watch,
     /// Changement d'écran en cours, et le doigt qui le mène.
@@ -196,6 +201,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(apps: Vec<Box<dyn App>>, phone: Phone) -> Result<Self, &'static str> {
+        let locked = phone.code().is_some();
         Ok(Self {
             canvas: Canvas::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1)?,
             display: None,
@@ -207,6 +213,7 @@ impl Ui {
             current: None,
             dialog: None,
             cover: None,
+            locked,
             alerts: Alerts::default(),
             watch: Watch::default(),
             motion: None,
@@ -363,6 +370,7 @@ impl Ui {
         } else {
             self.show_screen(Some(index));
         }
+        self.keep_locked();
         if self.phone.is_asleep() {
             self.redraw = true;
             self.draw();
@@ -493,7 +501,10 @@ impl Ui {
 
     /// À appeler après chaque attente : heure, répétitions et appui long.
     pub fn tick(&mut self) {
+        let known = self.phone.code().is_some();
         self.top_changed |= self.phone.update();
+        // `/data` vient de s'ouvrir, et un code y est gardé.
+        self.locked |= !known && self.phone.code().is_some();
         let unread = self.alerts.unread();
         if self.watch.look(&self.phone, &mut self.alerts) && !self.phone.is_asleep() {
             self.phone.vibrate(NOTICE);
@@ -519,6 +530,7 @@ impl Ui {
             self.top_changed = true;
         }
         self.follow_held_fingers();
+        self.keep_locked();
         self.rest();
         let Some((since, long)) = &mut self.power else {
             return;
@@ -579,9 +591,35 @@ impl Ui {
         }
     }
 
+    /// Tant que le code n'est pas tapé, rien ne reste découvert, sauf une alarme.
+    fn keep_locked(&mut self) {
+        let covered = matches!(self.cover, Some(Cover::Lock(_) | Cover::Code(_)));
+        if !self.locked || covered || self.logo_until.is_some() {
+            return;
+        }
+        if self.cover.is_none() && self.needs().alarm {
+            return;
+        }
+        self.cut_motion();
+        if let Some(app) = self.shown_app() {
+            app.sleep();
+        }
+        self.dialog = None;
+        self.cover = Some(Cover::Lock(Lock::default()));
+        self.fingers = [None; FINGERS];
+        self.home.release();
+        self.redraw = true;
+    }
+
+    /// Ce qui remplace l'écran verrouillé : le code, s'il y en a un.
+    fn under_lock(&self) -> Option<Cover> {
+        self.locked
+            .then(|| Cover::Code(Keypad::new("Ton code", "")))
+    }
+
     /// Assombrit, puis éteint l'écran que personne ne touche.
     fn rest(&mut self) {
-        let locked = matches!(self.cover, Some(Cover::Lock(_)));
+        let locked = matches!(self.cover, Some(Cover::Lock(_) | Cover::Code(_)));
         let held = self.fingers.iter().any(Option::is_some) || self.power.is_some();
         if self.phone.is_asleep() || self.logo_until.is_some() || (held && !locked) {
             return;
@@ -797,7 +835,7 @@ impl Ui {
                 Some(Cover::Switcher(_)) => {
                     Edge::at(state.start, self.canvas.height()) == Some(Edge::Bottom)
                 }
-                Some(Cover::Welcome(_)) | None => false,
+                Some(Cover::Welcome(_) | Cover::Code(_)) | None => false,
             }
     }
 
@@ -859,6 +897,7 @@ impl Ui {
                     self.show_screen(None);
                     self.cover = Some(Cover::Switcher(Switcher::default()));
                 }
+                Ending::Unlock if self.locked => self.cover = self.under_lock(),
                 Ending::Unlock | Ending::CloseShade => self.uncover(),
                 Ending::OpenShade => {
                     self.cover = Some(Cover::Shade(Shade::default()));
@@ -915,7 +954,12 @@ impl Ui {
                 self.cover = Some(Cover::Switcher(Switcher::default()));
                 self.draw_all();
             }
-            Ending::Unlock | Ending::CloseShade => self.draw_all(),
+            Ending::Unlock | Ending::CloseShade => {
+                if ending == Ending::Unlock {
+                    self.cover = self.under_lock();
+                }
+                self.draw_all();
+            }
             Ending::OpenShade => {
                 self.alerts.read_all();
                 self.cover = Some(Cover::Shade(Shade::default()));
@@ -1060,6 +1104,14 @@ impl Ui {
         match &mut self.cover {
             Some(Cover::Lock(lock)) => {
                 lock.touch(touch);
+            }
+            Some(Cover::Code(keypad)) => {
+                if let Some(digits) = keypad.touch(touch)
+                    && self.phone.try_code(&digits)
+                {
+                    self.locked = false;
+                    self.glide(Ending::Unlock);
+                }
             }
             Some(Cover::Welcome(welcome)) => match welcome.touch(touch) {
                 Some(welcome::Choice::Start) => {
@@ -1291,6 +1343,7 @@ impl Ui {
         if !matches!(self.cover, Some(Cover::Welcome(_))) {
             self.cover = Some(Cover::Lock(Lock::default()));
         }
+        self.locked |= self.phone.code().is_some();
         self.fingers = [None; FINGERS];
         self.home.release();
     }
@@ -1384,7 +1437,7 @@ impl Ui {
     /// L'accueil ou l'appli.
     fn draw_screen(&mut self, full: bool) {
         let visible = match &self.cover {
-            Some(Cover::Lock(_) | Cover::Welcome(_) | Cover::Switcher(_)) => false,
+            Some(Cover::Lock(_) | Cover::Welcome(_) | Cover::Switcher(_) | Cover::Code(_)) => false,
             Some(Cover::Shade(_)) => full,
             None => full || self.dialog.is_none(),
         };
@@ -1423,7 +1476,11 @@ impl Ui {
             self.action = bars::header(canvas, &self.header, pressed, alarm);
         }
         // L'heure est déjà en grand sur l'accueil et sur l'écran verrouillé.
-        let small = in_app || matches!(self.cover, Some(Cover::Shade(_) | Cover::Switcher(_)));
+        let small = in_app
+            || matches!(
+                self.cover,
+                Some(Cover::Shade(_) | Cover::Switcher(_) | Cover::Code(_))
+            );
         let name = (!small).then_some("Rustine");
         let unread = self.alerts.unread() > 0;
         bars::status(canvas, &self.phone.status, name, unread, alarm);
@@ -1440,6 +1497,11 @@ impl Ui {
                 switcher.draw(canvas, &self.recents, &self.apps, full);
             }
             Some(Cover::Welcome(welcome)) => welcome.draw(canvas, full),
+            Some(Cover::Code(keypad)) => {
+                let (tries, now) = (phone.tries(), Instant::now());
+                keypad.explain(tries.words(now), tries.wait(now).is_some());
+                keypad.draw(canvas, BAR, full);
+            }
             Some(Cover::Lock(lock)) => {
                 let activities = self.apps.iter().filter_map(|app| {
                     let activity = app.activity()?;
@@ -1635,12 +1697,12 @@ mod tests {
         tap(&mut ui, 265.0, 700.0);
         assert_eq!(ui.current, Some(3));
         capture(&mut ui, "reglages");
-        tap(&mut ui, 180.0, 514.0);
+        tap(&mut ui, 180.0, 578.0);
         assert!(ui.dialog.is_some(), "installer une version");
         capture(&mut ui, "installer");
         tap(&mut ui, 90.0, 740.0);
         assert!(ui.dialog.is_none());
-        tap(&mut ui, 180.0, 449.0);
+        tap(&mut ui, 180.0, 513.0);
         assert!(!ui.phone.preferences().vibration);
         tap(&mut ui, 180.0, 385.0);
         capture(&mut ui, "mise-en-veille");
@@ -2202,6 +2264,84 @@ mod tests {
         assert!(open(&ui));
         slide(&mut ui, at(180.0, 776.0), at(180.0, 600.0));
         assert!(ui.cover.is_none() && ui.current.is_none());
+        Ok(())
+    }
+
+    /// Tape sur le clavier de chiffres. `!` valide, `<` efface.
+    fn dial(ui: &mut Ui, keys: &str) {
+        for key in keys.chars() {
+            let index = "123456789<0!".find(key).unwrap_or(0);
+            let (column, row) = (fraction_of(index % 3), fraction_of(index / 3));
+            tap(ui, 68.0 + 112.0 * column, 516.0 + 72.0 * row);
+        }
+    }
+
+    fn fraction_of(n: usize) -> f32 {
+        u8::try_from(n).map_or(0.0, f32::from)
+    }
+
+    #[test]
+    fn a_code_guards_the_phone() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.show_screen(Some(3));
+        // « Code de verrouillage », puis « Choisir un code ».
+        tap(&mut ui, 180.0, 449.0);
+        sizes(&mut ui, "code-aucun");
+        tap(&mut ui, 180.0, 740.0);
+        sizes(&mut ui, "code-nouveau");
+        dial(&mut ui, "258!");
+        assert!(ui.phone.code().is_none(), "trop court");
+        dial(&mut ui, "0!2589!");
+        capture(&mut ui, "code-different");
+        assert!(ui.phone.code().is_none());
+        dial(&mut ui, "2580!2580!");
+        assert!(ui.phone.code().is_some());
+        sizes(&mut ui, "code-active");
+
+        ui.fall_asleep();
+        ui.toggle_screen();
+        slide(&mut ui, at(180.0, 700.0), at(180.0, 500.0));
+        assert!(matches!(ui.cover, Some(Cover::Code(_))));
+        dial(&mut ui, "1111!25");
+        sizes(&mut ui, "code-faux");
+        assert!(ui.locked);
+        // Un appui sur Power puis un retour ne contournent rien.
+        ui.fall_asleep();
+        ui.toggle_screen();
+        slide(&mut ui, at(180.0, 700.0), at(180.0, 500.0));
+        dial(&mut ui, "2580!");
+        assert!(!ui.locked && ui.cover.is_none());
+        assert_eq!(ui.current, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn an_alarm_rings_but_opens_nothing() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let code = crate::code::Code::new("2580").map_err(|_| "hasard")?;
+        ui.phone.set_code(Some(code)).map_err(|_| "disque")?;
+        ui.apps.push(Box::new(Busy {
+            needs: Needs {
+                alarm: true,
+                ..Needs::default()
+            },
+            ..Busy::default()
+        }));
+        ui.fall_asleep();
+        ui.bring_forward(4);
+        ui.keep_locked();
+        assert!(ui.cover.is_none(), "l'alarme se voit");
+        // Une fois arrêtée, ou si une autre appli arrive, le code revient.
+        ui.bring_forward(3);
+        ui.keep_locked();
+        assert!(matches!(ui.cover, Some(Cover::Lock(_))));
+        for _ in 0..5 {
+            assert!(!ui.phone.try_code("0000"));
+        }
+        assert!(!ui.phone.try_code("2580"), "il faut attendre");
+        ui.cover = ui.under_lock();
+        ui.redraw = true;
+        capture(&mut ui, "code-attente");
         Ok(())
     }
 }

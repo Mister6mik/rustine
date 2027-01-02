@@ -1,8 +1,9 @@
 //! État du téléphone : heure, batterie, USB et luminosité.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use commun::{Reading, backlights, battery, wifi};
@@ -12,6 +13,7 @@ use nix::{
 };
 
 use crate::{
+    code::{self, Code, Tries},
     log::log,
     packages::data_is_mounted,
     preferences::{self, Preferences},
@@ -65,6 +67,9 @@ pub struct Phone {
     loaded: bool,
     /// Les réglages sont gardés d'un démarrage à l'autre.
     lasting: bool,
+    /// Code de verrouillage, s'il y en a un, et essais ratés.
+    code: Option<Code>,
+    tries: Tries,
 }
 
 impl Phone {
@@ -87,6 +92,7 @@ impl Phone {
         if !self.loaded && data_is_mounted() {
             self.loaded = true;
             self.lasting = true;
+            self.code = Code::read(Path::new(code::FILE));
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
             } else if self.preferences != Preferences::default() {
@@ -122,6 +128,44 @@ impl Phone {
         {
             log(&format!("reglages : {e}"));
         }
+    }
+
+    pub fn code(&self) -> Option<&Code> {
+        self.code.as_ref()
+    }
+
+    /// Change ou retire le code.
+    pub fn set_code(&mut self, wanted: Option<Code>) -> io::Result<()> {
+        if data_is_mounted() {
+            let path = Path::new(code::FILE);
+            match wanted {
+                Some(code) => code.save(path)?,
+                None => fs::remove_file(path)?,
+            }
+        }
+        self.code = wanted;
+        Ok(())
+    }
+
+    /// Essais ratés depuis le dernier bon code.
+    pub fn tries(&self) -> Tries {
+        self.tries
+    }
+
+    /// Vrai si c'est le bon code, et s'il n'y a pas à attendre.
+    pub fn try_code(&mut self, digits: &str) -> bool {
+        let now = Instant::now();
+        let Some(code) = self.code.filter(|_| self.tries.wait(now).is_none()) else {
+            return self.code.is_none();
+        };
+        let right = code.matches(digits);
+        if right {
+            self.tries = Tries::default();
+        } else {
+            self.tries.miss(now);
+            self.vibrate(200);
+        }
+        right
     }
 
     /// Vrai au tout premier démarrage. Sans endroit où le noter, on n'en parle pas.

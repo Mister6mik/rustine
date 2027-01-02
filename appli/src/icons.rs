@@ -156,6 +156,13 @@ pub const STORM: Icon = icon(
 );
 /// Brouillard.
 pub const FOG: Icon = icon("M4 7h16M4 12h10M8 17h12", 18.5, 12.0, 2.0);
+/// Code de verrouillage. Absente du design system, dessinée selon ses règles.
+pub const LOCK: Icon = icon(
+    "M6 10h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 0 1 8 0v3",
+    12.0,
+    15.5,
+    2.0,
+);
 /// Applis ouvertes. Absente du design system, dessinée selon ses règles.
 pub const WINDOWS: Icon = icon(
     "M8 4h11a1 1 0 0 1 1 1v11M4 8h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z",
@@ -347,7 +354,7 @@ mod tests {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
             ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN, CLOUD,
-            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS,
+            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS, LOCK,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();

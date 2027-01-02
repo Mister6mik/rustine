@@ -7,6 +7,7 @@ use nix::sys::statvfs::statvfs;
 
 use crate::{
     app::{App, Place, TOP},
+    code_panel::CodePanel,
     packages::data_is_mounted,
     page::{Button, End, Hit, Item, Lead, Page, Row},
     phone::{Phone, Stop, battery_state},
@@ -28,6 +29,7 @@ enum Action {
     OpenWifi,
     OpenDisplay,
     OpenSleep,
+    OpenCode,
     Sleep(Sleep),
     ToggleVibration,
     Stop(Stop),
@@ -43,6 +45,7 @@ enum Inner {
     Wifi(Box<Panel>),
     Display,
     Sleep,
+    Code(Box<CodePanel>),
 }
 
 /// L'écran des réglages.
@@ -72,6 +75,7 @@ impl Settings {
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
             Action::OpenSleep => self.show(Inner::Sleep),
+            Action::OpenCode => self.show(Inner::Code(Box::default())),
             Action::Sleep(sleep) => phone.set_preferences(Preferences {
                 sleep,
                 ..preferences
@@ -110,6 +114,7 @@ impl App for Settings {
         match &self.inner {
             Inner::Nothing => Header::new(self.name()),
             Inner::Wifi(panel) => panel.header(),
+            Inner::Code(_) => CodePanel::header(),
             Inner::Display => Header {
                 back: true,
                 ..Header::new("Affichage")
@@ -125,6 +130,7 @@ impl App for Settings {
         let stays = match &mut self.inner {
             Inner::Nothing => return false,
             Inner::Wifi(panel) => panel.back(),
+            Inner::Code(panel) => panel.back(),
             Inner::Display | Inner::Sleep => false,
         };
         if !stays && self.direct {
@@ -159,8 +165,10 @@ impl App for Settings {
 
     fn sleep(&mut self) {
         self.page.release();
-        if let Inner::Wifi(panel) = &mut self.inner {
-            panel.release();
+        match &mut self.inner {
+            Inner::Wifi(panel) => panel.release(),
+            Inner::Code(panel) => panel.release(),
+            _ => {}
         }
     }
 
@@ -187,9 +195,16 @@ impl App for Settings {
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
-        if let Inner::Wifi(panel) = &mut self.inner {
-            panel.touch(touch, self.height);
-            return;
+        match &mut self.inner {
+            Inner::Wifi(panel) => {
+                panel.touch(touch, self.height);
+                return;
+            }
+            Inner::Code(panel) => {
+                panel.touch(touch, phone);
+                return;
+            }
+            _ => {}
         }
         match self.page.touch(touch) {
             Some(Hit::Chosen(action)) => self.act(action, phone),
@@ -204,6 +219,10 @@ impl App for Settings {
         let items = match &mut self.inner {
             Inner::Wifi(panel) => {
                 panel.draw(canvas, full);
+                return;
+            }
+            Inner::Code(panel) => {
+                panel.draw(canvas, phone, full);
                 return;
             }
             Inner::Nothing => main_items(phone, self.storage),
@@ -265,6 +284,11 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
     } else {
         "Désactivé, l'écran s'allume à la place"
     };
+    let code = if phone.code().is_some() {
+        "Activé"
+    } else {
+        "Désactivé"
+    };
     let colors = match preferences.colors {
         Colors::Automatic => "Automatique",
         Colors::Night => "Nuit",
@@ -298,6 +322,9 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             )
             .icon(icons::MOON)
             .end(End::Open),
+            Row::new("Code de verrouillage", code, Action::OpenCode)
+                .icon(icons::LOCK)
+                .end(End::Open),
             Row::new("Vibration", vibration, Action::ToggleVibration)
                 .icon(icons::VIBRATION)
                 .end(End::Switch(preferences.vibration)),
