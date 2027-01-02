@@ -11,7 +11,10 @@ use std::{
     io::{self, Write},
     os::fd::{FromRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
+
+use nix::fcntl::{FcntlArg, fcntl};
 
 use crate::protocol::SOUND;
 
@@ -19,6 +22,9 @@ use crate::protocol::SOUND;
 pub const RATE: u32 = 48_000;
 /// Voies : gauche, puis droite.
 pub const CHANNELS: usize = 2;
+
+/// Trames que l'interface garde d'avance dans la carte son.
+const CARD: u32 = 4096;
 
 /// Le tuyau vers le haut-parleur.
 #[derive(Debug)]
@@ -49,6 +55,19 @@ impl Output {
     pub fn new(pipe: File) -> Self {
         let bytes = Vec::new();
         Self { pipe, bytes }
+    }
+
+    /// Garde le moins de son possible en attente, pour qu'il suive le doigt. Il faut alors
+    /// écrire sans relâche, par petits morceaux : tout retard s'entend. Renvoie le temps entre
+    /// l'écriture d'une trame et le moment où elle s'entend.
+    ///
+    /// # Errors
+    ///
+    /// Si la sortie n'est pas un tuyau.
+    pub fn hurry(&self) -> io::Result<Duration> {
+        let wanted = FcntlArg::F_SETPIPE_SZ(8192);
+        let waiting = u32::try_from(fcntl(&self.pipe, wanted)?).map_err(io::Error::other)? / 4;
+        Ok(Duration::from_secs(1) * (waiting + CARD) / RATE)
     }
 
     /// Joue ces trames. Attend qu'il y ait de la place.

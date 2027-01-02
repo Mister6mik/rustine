@@ -17,14 +17,14 @@
     {
       "id": "listes",
       "nom": "Listes",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "internet": false,
       "phrase": "Ce qui reste, en grand.",
       "description": "Les courses, la valise, les livres à lire. Un appui sur la ligne la coche, et elle descend sous les autres. Une liste finie se recommence d'un appui.",
       "couleur": "bleu",
-      "nouveau": "",
+      "nouveau": "Une liste pleine le dit, et garde ce que tu viens de taper.",
       "taille": 737280,
-      "sha256": "760b7363d12d7bed4e13c011d880f6152a6e6a08717a08955e153d672b4208a2",
+      "sha256": "625c170768698ab5fbc11f0bbbce19cc210ba46d463ea3bbacf727e8dbe6b25a",
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M12 7h8M12 17h8M3.5 7l2 2 3.5-4\"/>\n  <circle cx=\"6\" cy=\"17\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     },
     {
@@ -78,6 +78,19 @@
       "taille": 716800,
       "sha256": "f19110a7011aa980e1f256e16bf93515ec0334bfdd5864494f6c10d019509913",
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M5 3h6a1 1 0 0 1 1 1v8h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z\"/>\n  <circle cx=\"8\" cy=\"16.5\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
+      "id": "rythme",
+      "nom": "Rythme",
+      "version": "1.0.0",
+      "internet": false,
+      "phrase": "Quatre sons, huit cases, et ça tourne.",
+      "description": "Pose les sons sur la grille, règle la vitesse, et la pastille bat la mesure. Ou tape dessus avec deux doigts, et garde ce que tu joues. Huit motifs sont gardés. Il faut Rustine 23.",
+      "couleur": "jaune",
+      "nouveau": "",
+      "taille": 737280,
+      "sha256": "b5c1fe71549e4b03e634c7fe4b159bb2fb8819fa8059dcad09aa4734252f2de4",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M4 10v8M9.5 14v4M15 6v12M20 12v6\"/>\n  <circle cx=\"9.5\" cy=\"7\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     }
   ]
 }

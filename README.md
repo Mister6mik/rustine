@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `radio`, `depot`, `musique`, `listes`, `rythme`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -143,6 +143,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Radio** (dans le magasin, à partir de Rustine 23) : douze postes au plus sur une vieille réglette. Ils viennent de l'annuaire libre [radio-browser.info](https://www.radio-browser.info/), qui ne reçoit que le nom cherché. Elle joue le MP3, en `https` seulement. Si le signal se coupe, elle le cherche et reprend toute seule.
 - **Musique** (dans le magasin, à partir de Rustine 24) : les fichiers reçus par Dépôt, rangés en disques. Elle lit le MP3, le FLAC, l'AAC, l'Ogg Vorbis et le WAV avec [Symphonia](https://github.com/pdeljanov/Symphonia), qui est sous licence MPL 2.0. Elle reprend là où elle s'était arrêtée.
 - **Listes** (dans le magasin) : les courses, la valise, les livres à lire. Un appui coche la ligne, qui descend sous les autres, et toute suppression s'annule. Les listes sont gardées dans un fichier texte, `listes.txt`.
+- **Rythme** (dans le magasin, à partir de Rustine 23) : une boîte à rythme de huit cases et quatre sons, calculés par l'appli. On pose les sons sur la grille, ou on joue par-dessus à deux doigts. Entre le doigt et le son, il y a un peu plus d'un dixième de seconde.
 - **Dépôt** : les fichiers d'un ordinateur arrivent par le Wi-Fi, sans rien y installer. Voir plus bas.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 

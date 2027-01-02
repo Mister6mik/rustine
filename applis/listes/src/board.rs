@@ -11,7 +11,7 @@ use appli::{
 
 use crate::{
     foot::{Foot, Hit, Notice},
-    store::List,
+    store::{List, MOST_LISTS},
 };
 
 const COLUMN: f32 = 158.0;
@@ -72,7 +72,11 @@ impl Board {
 
     pub fn draw(&mut self, canvas: &mut Canvas, lists: &[List], notice: Notice<'_>) {
         canvas.clear(theme::BACKGROUND);
-        let button = (Kind::Main, Some(icons::ADD), "Nouvelle liste");
+        let button = if lists.len() < MOST_LISTS {
+            (Kind::Main, Some(icons::ADD), "Nouvelle liste")
+        } else {
+            (Kind::Disabled, None, "Plus de place pour une liste")
+        };
         let bottom = self.foot.draw(canvas, &[button], notice);
         self.window = Rect::new(0.0, 0.0, WIDTH, bottom);
         self.places.clear();

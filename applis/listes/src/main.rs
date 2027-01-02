@@ -144,10 +144,10 @@ impl App {
                 self.write(Purpose::Add);
             }
             Purpose::Add => {
-                let room = self.current().is_some_and(|list| list.add(text));
-                self.changed();
-                if !room {
-                    self.writer = None;
+                if self.current().is_some_and(|list| list.add(text)) {
+                    self.changed();
+                } else if let Some(writer) = &mut self.writer {
+                    writer.refuse(text);
                 }
             }
             Purpose::RenameList => {
@@ -510,6 +510,23 @@ mod tests {
         bench.tap(at(300.0, 592.0));
         bench.event(Event::Close);
         assert_eq!(bench.file()?, "# 0 A\n[ ] Zz\n[ ] É\n");
+        fs::remove_dir_all(&bench.folder)
+    }
+
+    #[test]
+    fn a_full_list_gives_the_words_back() -> io::Result<()> {
+        let text = "# 0 Tout\n".to_owned() + &"[ ] x\n".repeat(store::MOST_ITEMS);
+        let mut bench = Bench::new("pleine", &text)?;
+        bench.app.open = Some(0);
+        bench.app.write(Purpose::Add);
+        bench.app.draw(&mut bench.canvas, true);
+        bench.tap(at(20.0, 504.0)); // « a »
+        bench.tap(at(320.0, 660.0)); // « Entrée »
+        bench.looks("pleine")?;
+        assert!(bench.app.writer.is_some() && bench.app.save_at.is_none());
+        // Le mot est resté : Entrée le propose encore.
+        let kept = (bench.app.writer.as_ref()).is_some_and(|writer| writer.text() == "A");
+        assert!(kept);
         fs::remove_dir_all(&bench.folder)
     }
 
