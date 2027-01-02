@@ -11,7 +11,7 @@
     clippy::cast_sign_loss
 )]
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use crate::{
     text::{Fonts, Style},
@@ -92,6 +92,8 @@ pub struct Canvas {
     /// Lignes modifiées depuis le dernier envoi à l'écran.
     dirty: Range<usize>,
     fonts: Fonts,
+    /// Formes déjà calculées, par nom et par taille en pixels.
+    stamps: HashMap<(String, usize), Vec<u8>>,
     look: Look,
 }
 
@@ -110,6 +112,7 @@ impl Canvas {
             clip: 0..height,
             dirty: 0..height,
             fonts: Fonts::load()?,
+            stamps: HashMap::new(),
             look: Look::default(),
         })
     }
@@ -202,6 +205,73 @@ impl Canvas {
         self.touch(&changed);
     }
 
+    /// Copie de toute l'image.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<Rgb> {
+        self.pixels.clone()
+    }
+
+    /// Échange l'image avec une autre de même taille : on peut ainsi la dessiner à part, sans
+    /// rien copier. Une autre taille est refusée.
+    pub fn swap(&mut self, image: &mut Vec<Rgb>) {
+        if image.len() == self.pixels.len() {
+            std::mem::swap(&mut self.pixels, image);
+        }
+    }
+
+    /// Assemble deux images de la taille de la toile : `beneath`, et par-dessus la bande
+    /// `top..bottom` de `layer`, décalée vers la droite et vers le bas. Rien de `layer` ne
+    /// monte plus haut que `top`.
+    pub fn slide(
+        &mut self,
+        beneath: &[Rgb],
+        layer: &[Rgb],
+        (top, bottom): (f32, f32),
+        (right, down): (f32, f32),
+    ) {
+        let pixels = |units: f32| (units * self.scale).round() as isize;
+        let (first, last) = (pixels(top), pixels(bottom));
+        let down = pixels(down);
+        let right = usize::try_from(pixels(right)).map_or(0, |right| right.min(self.width));
+        let width = self.width;
+        let source = |row: usize| {
+            let row = isize::try_from(row).ok()?;
+            let from = row - down;
+            let shown = row >= first && (first..last).contains(&from);
+            let start = usize::try_from(from).ok().filter(|_| shown)? * width;
+            layer.get(start..start + width - right)
+        };
+        let rows = self.pixels.chunks_exact_mut(width);
+        for (number, (row, under)) in rows.zip(beneath.chunks_exact(width)).enumerate() {
+            let moved = source(number);
+            let (left, rest) = row.split_at_mut(if moved.is_some() { right } else { width });
+            left.copy_from_slice(under.get(..left.len()).unwrap_or_default());
+            if let Some(moved) = moved {
+                rest.copy_from_slice(moved);
+            }
+        }
+        self.touch(&(0..self.height));
+    }
+
+    /// Assemble deux images de la taille de la toile : `layer` dans `window`, et `beneath`
+    /// autour.
+    pub fn reveal(&mut self, beneath: &[Rgb], layer: &[Rgb], window: Rect) {
+        let (columns, rows) = self.bounds(window);
+        let width = self.width;
+        let images = beneath.chunks_exact(width).zip(layer.chunks_exact(width));
+        let lines = self.pixels.chunks_exact_mut(width).zip(images);
+        for (number, (line, (under, over))) in lines.enumerate() {
+            line.copy_from_slice(under);
+            if rows.contains(&number)
+                && let Some(line) = line.get_mut(columns.clone())
+                && let Some(over) = over.get(columns.clone())
+            {
+                line.copy_from_slice(over);
+            }
+        }
+        self.touch(&(0..self.height));
+    }
+
     /// Dessine en ne touchant qu'à la bande horizontale `top..bottom`.
     pub fn clipped(&mut self, top: f32, bottom: f32, draw: impl FnOnce(&mut Self)) {
         let rows = (top * self.scale) as usize..((bottom * self.scale) as usize).min(self.height);
@@ -240,11 +310,15 @@ impl Canvas {
             (rect.w / 2.0 - radius, rect.h / 2.0 - radius),
         );
         for y in [rect.y, rect.y + rect.h - radius] {
-            self.cover(Rect::new(rect.x, y, rect.w, radius), color, |p| {
-                let dx = ((p.x - center.x).abs() - half.0).max(0.0);
-                let dy = ((p.y - center.y).abs() - half.1).max(0.0);
-                dx.hypot(dy) - radius
-            });
+            let middle = Rect::new(rect.x + radius, y, rect.w - 2.0 * radius, radius);
+            self.fill(middle, color);
+            for x in [rect.x, rect.x + rect.w - radius] {
+                self.cover(Rect::new(x, y, radius, radius), color, |p| {
+                    let dx = ((p.x - center.x).abs() - half.0).max(0.0);
+                    let dy = ((p.y - center.y).abs() - half.1).max(0.0);
+                    length(dx, dy) - radius
+                });
+            }
         }
     }
 
@@ -253,7 +327,7 @@ impl Canvas {
         let side = 2.0 * radius;
         let bounds = Rect::new(center.x - radius, center.y - radius, side, side);
         self.cover(bounds.inset(-1.0), color, |p| {
-            (p.x - center.x).hypot(p.y - center.y) - radius
+            length(p.x - center.x, p.y - center.y) - radius
         });
     }
 
@@ -431,6 +505,53 @@ impl Canvas {
         self.touch(&rows);
     }
 
+    /// Forme carrée de `side` unités, calculée une seule fois par taille. `distance` compte
+    /// depuis son coin, qui tombe sur un pixel entier.
+    pub(crate) fn stamp(
+        &mut self,
+        name: &str,
+        corner: Point,
+        side: f32,
+        color: Color,
+        distance: impl Fn(Point) -> f32,
+    ) {
+        let scale = self.scale;
+        let width = (side * scale).ceil() as usize;
+        let key = (name.to_owned(), width);
+        // Les applis installées apportent leurs icônes : la réserve reste bornée.
+        if self.stamps.len() >= 256 && !self.stamps.contains_key(&key) {
+            self.stamps.clear();
+        }
+        let stamp = self.stamps.entry(key).or_insert_with(|| {
+            let coverage = |index: usize| {
+                let middle = |n: usize| (n as f32 + 0.5) / scale;
+                let point = at(middle(index % width), middle(index / width));
+                ((0.5 - distance(point) * scale).clamp(0.0, 1.0) * 255.0) as u8
+            };
+            (0..width * width).map(coverage).collect()
+        });
+        let pixel = |value: f32| (value * scale).round() as isize;
+        let (left, top) = (pixel(corner.x), pixel(corner.y));
+        let color = color.rgb(self.look.day);
+        for (row, line) in (top..).zip(stamp.chunks_exact(width.max(1))) {
+            let Some(row) = usize::try_from(row).ok().filter(|r| self.clip.contains(r)) else {
+                continue;
+            };
+            let start = row * self.width;
+            let Some(pixels) = self.pixels.get_mut(start..start + self.width) else {
+                continue;
+            };
+            for (column, coverage) in (left..).zip(line) {
+                let pixel = usize::try_from(column).ok().and_then(|c| pixels.get_mut(c));
+                if let Some(pixel) = pixel {
+                    *pixel = mix(*pixel, color, *coverage);
+                }
+            }
+        }
+        let row = |n: isize| usize::try_from(n).unwrap_or(0).min(self.height);
+        self.touch(&(row(top)..row(top + width.cast_signed())));
+    }
+
     /// Remplit une forme décrite par la distance à son bord (négative à l'intérieur).
     fn cover(&mut self, bounds: Rect, color: Color, distance: impl Fn(Point) -> f32) {
         let (columns, rows) = self.bounds(bounds);
@@ -506,15 +627,20 @@ fn push_line(lines: &mut Vec<String>, line: String) {
 }
 
 /// Distance d'un point au segment `a`-`b`.
-fn distance(p: Point, a: Point, b: Point) -> f32 {
+pub(crate) fn distance(p: Point, a: Point, b: Point) -> f32 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let length = dx * dx + dy * dy;
-    let along = if length > 0.0 {
-        (((p.x - a.x) * dx + (p.y - a.y) * dy) / length).clamp(0.0, 1.0)
+    let square = dx * dx + dy * dy;
+    let along = if square > 0.0 {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / square).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    (p.x - a.x - along * dx).hypot(p.y - a.y - along * dy)
+    length(p.x - a.x - along * dx, p.y - a.y - along * dy)
+}
+
+/// Longueur d'un écart. `hypot` soigne des cas extrêmes qu'un écran n'a pas, et coûte cher.
+pub(crate) fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
 }
 
 /// Mélange deux couleurs, pour adoucir les bords.

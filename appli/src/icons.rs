@@ -4,11 +4,12 @@
 
 use std::{
     borrow::Cow,
+    cell::LazyCell,
     f32::consts::{PI, TAU},
 };
 
 use crate::{
-    canvas::{Canvas, Point, at},
+    canvas::{Canvas, Point, at, distance, length},
     theme::Color,
 };
 
@@ -154,14 +155,19 @@ impl Icon {
 /// Dessine une icône de `side` unités de côté.
 pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Color) {
     let unit = side / 24.0;
-    let place = |p: Point| at(corner.x + p.x * unit, corner.y + p.y * unit);
-    for line in parse(&icon.path) {
-        let line: Vec<_> = line.into_iter().map(place).collect();
-        canvas.stroke(&line, 2.0 * unit, color);
-    }
-    if let Some((x, y, radius)) = icon.dot {
-        canvas.disc(place(at(x, y)), radius * unit, color);
-    }
+    let lines = LazyCell::new(|| parse(&icon.path));
+    let name = format!("{}{:?}", icon.path, icon.dot);
+    canvas.stamp(&name, corner, side, color, |p| {
+        let p = at(p.x / unit, p.y / unit);
+        let strokes = lines
+            .iter()
+            .flat_map(|line| line.iter().zip(line.iter().skip(1)))
+            .map(|(a, b)| distance(p, *a, *b) - 1.0);
+        let dot = icon
+            .dot
+            .map(|(x, y, radius)| length(p.x - x, p.y - y) - radius);
+        strokes.chain(dot).fold(f32::MAX, f32::min) * unit
+    });
 }
 
 /// Découpe un tracé SVG en lignes brisées. S'arrête au premier élément inconnu.

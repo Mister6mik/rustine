@@ -12,8 +12,8 @@ use crate::app::TOP;
 /// Largeur de la bande qui écoute, à gauche et en bas.
 const LEFT: f32 = 16.0;
 const BOTTOM: f32 = 12.0;
-/// Distance à parcourir.
-const LONG: f32 = 60.0;
+/// Mouvement qui suffit à reconnaître le geste. L'écran suit alors le doigt.
+pub const BEGUN: f32 = 12.0;
 /// Écart dans une autre direction qui rend le doigt à l'appli.
 const ASTRAY: f32 = 12.0;
 /// Un doigt immobile est confié à l'appli après ce temps : il tient peut-être une touche.
@@ -53,7 +53,7 @@ impl Edge {
             Self::Left => (right, down.abs()),
             Self::Bottom => (-down, right.abs()),
         };
-        if along >= LONG && across < along {
+        if along >= BEGUN && across < along {
             Verdict::Gesture
         } else if along < -ASTRAY || (across > ASTRAY && across > along) {
             Verdict::Ordinary
@@ -77,11 +77,11 @@ mod tests {
         assert_eq!(edge(16.0, 400.0), None);
         assert_eq!(edge(5.0, 775.0), Some(Edge::Bottom));
         let left = |x, y| Edge::Left.judge(at(4.0, 400.0), at(x, y));
-        assert_eq!(left(40.0, 405.0), Verdict::Unsure);
-        assert_eq!(left(70.0, 430.0), Verdict::Gesture);
+        assert_eq!(left(12.0, 405.0), Verdict::Unsure);
+        assert_eq!(left(30.0, 410.0), Verdict::Gesture);
         assert_eq!(left(10.0, 420.0), Verdict::Ordinary);
         let bottom = |x, y| Edge::Bottom.judge(at(200.0, 776.0), at(x, y));
-        assert_eq!(bottom(210.0, 710.0), Verdict::Gesture);
+        assert_eq!(bottom(210.0, 750.0), Verdict::Gesture);
         assert_eq!(bottom(240.0, 770.0), Verdict::Ordinary);
     }
 }

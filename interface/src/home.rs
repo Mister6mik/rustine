@@ -82,6 +82,12 @@ impl Home {
         Some(Choice::Open(self.page * PAGE + chosen?))
     }
 
+    /// Place de la tuile de cette appli, si elle est affichée.
+    pub fn place(&self, index: usize) -> Option<Rect> {
+        let index = index.checked_sub(self.page * PAGE)?;
+        self.places.get(index).copied()
+    }
+
     /// Moment où `tick` doit être appelé.
     pub fn deadline(&self) -> Option<Instant> {
         self.held.map(|(_, when)| when)

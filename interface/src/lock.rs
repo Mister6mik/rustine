@@ -20,9 +20,7 @@ use crate::{
     page::{Item, Page, Row},
 };
 
-/// Distance à glisser vers le haut.
-const SWIPE: f32 = 120.0;
-/// Ou temps à garder le doigt sur la pastille, et rayon de cette zone.
+/// Temps à garder le doigt sur la pastille, et rayon de cette zone.
 const HOLD: Duration = Duration::from_secs(1);
 const REACH: f32 = 36.0;
 
@@ -39,46 +37,40 @@ pub struct Content {
 /// L'écran verrouillé.
 #[derive(Debug, Default)]
 pub struct Lock {
-    /// Doigt posé : son numéro, sa hauteur au départ, et quand, s'il est sur la pastille.
-    drag: Option<(usize, f32, Option<Instant>)>,
+    /// Doigt posé sur la pastille, et depuis quand.
+    held: Option<(usize, Instant)>,
     patch: Point,
     page: Page<()>,
     shown: Option<(Content, bool)>,
 }
 
 impl Lock {
-    fn is_held(&self) -> bool {
-        matches!(self.drag, Some((_, _, Some(_))))
+    /// Suit le doigt posé sur la pastille. Le glissement est suivi par `Ui`.
+    pub fn touch(&mut self, touch: Touch) {
+        match touch.phase {
+            Phase::Down => {
+                let (dx, dy) = (touch.at.x - self.patch.x, touch.at.y - self.patch.y);
+                if self.held.is_none() && dx.hypot(dy) <= REACH {
+                    self.held = Some((touch.finger, Instant::now()));
+                }
+            }
+            Phase::Move => {}
+            Phase::Up => self.held = self.held.filter(|(finger, _)| *finger != touch.finger),
+        }
     }
 
-    /// Traite un toucher. Renvoie vrai s'il faut ouvrir.
-    pub fn touch(&mut self, touch: Touch) -> bool {
-        match (touch.phase, self.drag) {
-            (Phase::Down, None) => {
-                let (dx, dy) = (touch.at.x - self.patch.x, touch.at.y - self.patch.y);
-                let held = (dx.hypot(dy) <= REACH).then(Instant::now);
-                self.drag = Some((touch.finger, touch.at.y, held));
-                false
-            }
-            (Phase::Move, Some((finger, start, _))) if finger == touch.finger => {
-                start - touch.at.y >= SWIPE
-            }
-            (Phase::Up, Some((finger, ..))) if finger == touch.finger => {
-                self.drag = None;
-                false
-            }
-            _ => false,
-        }
+    /// Le doigt glisse : il ne tient plus la pastille.
+    pub fn release(&mut self) {
+        self.held = None;
     }
 
     /// Moment où le doigt gardé sur la pastille ouvrira.
     pub fn deadline(&self) -> Option<Instant> {
-        let (_, _, held) = self.drag?;
-        held.map(|since| since + HOLD)
+        self.held.map(|(_, since)| since + HOLD)
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, content: Content, full: bool) {
-        let wanted = (content, self.is_held());
+        let wanted = (content, self.held.is_some());
         if !full && self.shown.as_ref() == Some(&wanted) {
             return;
         }

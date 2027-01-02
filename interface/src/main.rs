@@ -18,6 +18,7 @@ mod home;
 mod input;
 mod lock;
 mod log;
+mod motion;
 mod packages;
 mod page;
 mod phone;

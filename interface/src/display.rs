@@ -125,12 +125,13 @@ impl Display {
         if rows.is_empty() {
             return Ok(());
         }
-        self.buffer.clear();
         let line = usize::try_from(self.line_length).map_err(io::Error::other)?;
-        for (number, pixels) in lines.enumerate() {
-            self.buffer
-                .extend(pixels.iter().flat_map(|pixel| self.format.encode(*pixel)));
-            self.buffer.resize((number + 1) * line, 0);
+        self.buffer.resize(rows.len() * line, 0);
+        for (bytes, pixels) in self.buffer.chunks_exact_mut(line).zip(lines) {
+            let (places, _) = bytes.as_chunks_mut::<4>();
+            for (place, pixel) in places.iter_mut().zip(pixels) {
+                *place = self.format.encode(*pixel);
+            }
         }
         let offset = u64::try_from(rows.start * line).map_err(io::Error::other)?;
         self.file.write_all_at(&self.buffer, offset)?;

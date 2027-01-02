@@ -70,6 +70,8 @@ Pour passer d'un écran à l'autre :
 - tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
 - garder le doigt sur une tuile qui porte une pastille ferme son appli. Une question est posée si du travail serait perdu.
 
+L'écran suit le doigt pendant ces gestes, et pendant le déverrouillage. Revenir en arrière avant de lever le doigt annule.
+
 L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Il n'a pas de code : ce n'est pas une protection. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
 Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
@@ -78,7 +80,7 @@ Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran
 |---|---|
 | `main.rs` | boucle principale et liste des applis intégrées |
 | `ui.rs` | passe d'un écran à l'autre, décide à qui va chaque doigt |
-| `bars.rs`, `gesture.rs` | barre d'état et en-tête, gestes depuis les bords |
+| `bars.rs`, `gesture.rs`, `motion.rs` | barre d'état et en-tête, gestes depuis les bords, écrans qui suivent le doigt |
 | `shade.rs`, `lock.rs`, `welcome.rs` | volet, écran verrouillé, premier démarrage |
 | `alerts.rs`, `watch.rs`, `banner.rs` | alertes : la liste, ce qui les déclenche, leur bandeau |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
@@ -158,6 +160,10 @@ Un service, `wifi --service`, fait tout le travail. L'init le lance et le relanc
 L'adresse IP vient de `udhcpc`, de BusyBox, avec le script `qemu/adresse.sh`. Le mot de passe n'est pas gardé, mais la clé qui en est tirée suffit pour entrer sur ce réseau.
 
 Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus dans une sauvegarde de `super`.
+
+## Le son
+
+Rustine ne joue pas encore de son. La commande `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
 
 ## Limites
 

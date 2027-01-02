@@ -268,6 +268,8 @@ def with_devtmpfs():
     m.expect(PROMPT)
     check("shell relancé après kill -9", True)
 
+    out = m.sh("son")
+    check("la carte son simulée est décrite", "Dummy" in out and re.search(r"Master Volume = -?\d+", out), out)
     screen(m)
     m.expect(b"interface: mise en veille", timeout=90)
     check("l'écran s'éteint tout seul après une minute", True)

@@ -26,6 +26,7 @@ use crate::{
     input::{Button, Event, FINGERS},
     lock::{self, Lock},
     log::log,
+    motion::{self, Lead, Motion, Way},
     packages::{self, Package},
     phone::{self, Phone, Stop},
     preferences::Preferences,
@@ -60,8 +61,9 @@ const LOCKED: Duration = Duration::from_secs(15);
 const LOCKED_WARNING: Duration = Duration::from_secs(5);
 /// Le niveau de luminosité reste affiché ce temps.
 const LEVEL: Duration = Duration::from_secs(2);
-/// Distance à tirer depuis la barre d'état pour ouvrir le volet.
-const PULL: f32 = 32.0;
+/// Distances à parcourir pour qu'un geste compte : changer d'écran, et déverrouiller.
+const ENOUGH: f32 = 60.0;
+const UNLOCK: f32 = 120.0;
 /// Deux plantages plus rapprochés que cela : relancer ne sert à rien.
 const AGAIN: Duration = Duration::from_secs(60);
 /// Confirme un geste qui ne se voit pas, et annonce un bandeau, en millisecondes.
@@ -86,8 +88,30 @@ enum Target {
     Banner,
     /// Un bord : on ne sait pas encore si c'est un geste.
     Edge(Edge, Instant),
+    /// L'écran suit ce doigt.
+    Motion,
     /// Plus personne.
     Nobody,
+}
+
+/// Ce que fait un mouvement mené jusqu'au bout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Back,
+    Home,
+    Unlock,
+    OpenShade,
+    CloseShade,
+}
+
+/// Ce qui se voit dans un mouvement, en plus des deux images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Live {
+    Nothing,
+    /// L'écran d'arrivée est dessous, ou dessus, et l'appli le dessine pendant ce temps.
+    /// Vrai s'il est déjà dessiné une fois.
+    Beneath(bool),
+    Layer(bool),
 }
 
 /// Un doigt posé.
@@ -131,6 +155,9 @@ pub struct Ui {
     cover: Option<Cover>,
     alerts: Alerts,
     watch: Watch,
+    /// Changement d'écran en cours, et le doigt qui le mène.
+    motion: Option<(Motion, Live)>,
+    lead: Option<(Lead, Ending)>,
     /// Bandeau d'une alerte, ou conseil, et vrai s'il est affiché.
     banner: Banner,
     banner_shown: bool,
@@ -176,6 +203,8 @@ impl Ui {
             cover: None,
             alerts: Alerts::default(),
             watch: Watch::default(),
+            motion: None,
+            lead: None,
             banner: Banner::default(),
             banner_shown: false,
             level_until: None,
@@ -316,6 +345,7 @@ impl Ui {
         if self.stopping || self.logo_until.is_some() {
             return;
         }
+        self.cut_motion();
         self.dialog = None;
         self.cover = None;
         self.used_at = Instant::now();
@@ -356,6 +386,7 @@ impl Ui {
         let shown = self.current == Some(index);
         let visible = shown && self.cover.is_none() && !self.phone.is_asleep();
         if shown {
+            self.cut_motion();
             self.current = None;
             self.redraw = true;
         }
@@ -435,6 +466,12 @@ impl Ui {
             _ => None,
         };
         let now = Instant::now();
+        let moving = self.motion.as_ref().is_some_and(|(m, _)| m.is_settling());
+        let idle = if moving {
+            idle.min(motion::FRAME)
+        } else {
+            idle
+        };
         apps.chain(power)
             .chain(self.logo_until)
             .chain(self.level_until)
@@ -508,7 +545,7 @@ impl Ui {
             Some(Cover::Lock(lock)) => {
                 if lock.deadline().is_some_and(|when| when <= Instant::now()) {
                     self.phone.vibrate(DISCREET);
-                    self.uncover();
+                    self.glide(Ending::Unlock);
                 }
             }
             None if self.current.is_none() => {
@@ -610,6 +647,10 @@ impl Ui {
         };
         let (phase, state) = match (at, slot) {
             (Some(at), None) => {
+                if self.lead.is_none() {
+                    // Un nouveau doigt n'attend pas la fin d'un mouvement.
+                    self.cut_motion();
+                }
                 let target = self.target(at);
                 (
                     Phase::Down,
@@ -631,11 +672,29 @@ impl Ui {
             at: state.last,
         };
         match state.target {
-            Target::Bar => self.pull(finger, phase, state),
+            Target::Bar if phase == Phase::Up => self.glide(Ending::OpenShade),
+            Target::Bar => {
+                if state.last.y - state.start.y >= gesture::BEGUN {
+                    self.lead(finger, state, Ending::OpenShade);
+                }
+            }
+            Target::Motion => self.follow(state.last, phase),
+            Target::Cover if phase == Phase::Move && self.leaves_cover(state) => {
+                let locked = matches!(self.cover, Some(Cover::Lock(_)));
+                let ending = if locked {
+                    Ending::Unlock
+                } else {
+                    Ending::CloseShade
+                };
+                self.lead(finger, state, ending);
+            }
             Target::Edge(edge, _) => match (edge.judge(state.start, state.last), phase) {
                 (Verdict::Gesture, _) => {
-                    self.release(finger);
-                    self.gesture(edge);
+                    let ending = match edge {
+                        Edge::Left => Ending::Back,
+                        Edge::Bottom => Ending::Home,
+                    };
+                    self.lead(finger, state, ending);
                 }
                 (Verdict::Ordinary, _) => self.cede(finger),
                 // Un simple appui, tout au bord.
@@ -658,15 +717,11 @@ impl Ui {
         }
     }
 
-    /// Le reste du mouvement de ce doigt ne compte plus.
-    fn release(&mut self, finger: usize) {
-        if let Some(Some(state)) = self.fingers.get_mut(finger) {
-            state.target = Target::Nobody;
-        }
-    }
-
     /// À qui est un doigt qui se pose ici.
     fn target(&self, at: Point) -> Target {
+        if self.lead.is_some() {
+            return Target::Nobody;
+        }
         if self.dialog.is_some() {
             return Target::Dialog;
         }
@@ -705,29 +760,203 @@ impl Ui {
         }
     }
 
-    fn gesture(&mut self, edge: Edge) {
-        match edge {
-            Edge::Left => {
-                self.close_tip();
-                self.back();
+    /// Vrai si ce doigt emporte ce qui couvre l'écran vers le haut.
+    fn leaves_cover(&self, state: Finger) -> bool {
+        let up = state.start.y - state.last.y;
+        let straight = up >= gesture::BEGUN && up > (state.last.x - state.start.x).abs();
+        straight
+            && match &self.cover {
+                Some(Cover::Lock(_)) => true,
+                Some(Cover::Shade(shade)) => shade.follows(state.start.y),
+                Some(Cover::Welcome(_)) | None => false,
             }
-            Edge::Bottom => self.show_screen(None),
+    }
+
+    /// Un geste commence : l'écran suit ce doigt jusqu'à ce qu'il se lève.
+    fn lead(&mut self, finger: usize, state: Finger, ending: Ending) {
+        if let Some(Some(state)) = self.fingers.get_mut(finger) {
+            state.target = Target::Motion;
+        }
+        let enough = if ending == Ending::Unlock {
+            UNLOCK
+        } else {
+            ENOUGH
+        };
+        self.motion = Some(self.prepare(ending));
+        self.lead = Some((Lead::new(state.start, enough), ending));
+        self.follow(state.last, Phase::Move);
+    }
+
+    /// Le même mouvement, sans doigt : la flèche, ou un simple appui.
+    fn glide(&mut self, ending: Ending) {
+        let motion = self.prepare(ending);
+        self.conclude(motion, ending, true);
+    }
+
+    fn follow(&mut self, at: Point, phase: Phase) {
+        let (Some((lead, ending)), Some((motion, _))) = (&mut self.lead, &mut self.motion) else {
+            return;
+        };
+        let now = Instant::now();
+        let ending = *ending;
+        if phase != Phase::Up {
+            let (along, place) = match ending {
+                Ending::Back => (at.x - lead.start.x, at.x - lead.start.x),
+                // Le bas du volet est sous le doigt.
+                Ending::OpenShade => (at.y - lead.start.y, BAR + motion.length() - at.y),
+                _ => (lead.start.y - at.y, lead.start.y - at.y),
+            };
+            lead.moved(along, now);
+            motion.follow(place);
+            return;
+        }
+        let done = lead.is_enough(now);
+        self.lead = None;
+        if let Some(motion) = self.motion.take() {
+            self.conclude(motion, ending, done);
         }
     }
 
-    /// Un doigt parti de la barre d'état.
-    fn pull(&mut self, finger: usize, phase: Phase, state: Finger) {
-        let down = state.last.y - state.start.y;
-        let tapped = phase == Phase::Up && state.last.y < BAR;
-        if down >= PULL || tapped {
-            self.release(finger);
-            self.alerts.read_all();
-            self.cover = Some(Cover::Shade(Shade::default()));
-            self.redraw = true;
-            if let Some(app) = self.shown_app() {
-                app.sleep();
+    /// Fait tout de suite ce que le geste a décidé, et laisse l'image finir seule.
+    fn conclude(&mut self, (mut motion, mut live): (Motion, Live), ending: Ending, done: bool) {
+        if done {
+            match ending {
+                Ending::Back => {
+                    self.close_tip();
+                    self.back();
+                }
+                Ending::Home => self.show_screen(None),
+                Ending::Unlock | Ending::CloseShade => self.uncover(),
+                Ending::OpenShade => {
+                    self.cover = Some(Cover::Shade(Shade::default()));
+                    if let Some(app) = self.shown_app() {
+                        app.sleep();
+                    }
+                }
+            }
+        } else {
+            live = Live::Nothing;
+            if ending == Ending::CloseShade {
+                self.cover = Some(Cover::Shade(Shade::default()));
             }
         }
+        motion.settle(done != (ending == Ending::OpenShade));
+        self.motion = Some((motion, live));
+        self.redraw = true;
+    }
+
+    /// Dessine les deux écrans d'un mouvement, sans rien changer encore.
+    fn prepare(&mut self, ending: Ending) -> (Motion, Live) {
+        self.cut_motion();
+        if self.redraw {
+            self.draw();
+        }
+        if let Some(Cover::Lock(lock)) = &mut self.cover {
+            lock.release();
+        }
+        let here = self.canvas.snapshot();
+        let height = self.canvas.height();
+        let (current, cover) = (self.current, self.cover.take());
+        let mut live = Live::Nothing;
+        match ending {
+            Ending::Back if self.shown_app().is_some_and(|app| app.header().back) => {
+                // L'appli seule connaît l'écran d'avant : il sera dessiné dès qu'elle y est.
+                live = Live::Beneath(false);
+                let below = Rect::new(0.0, BAR, WIDTH, height - BAR);
+                self.canvas.fill(below, theme::BACKGROUND);
+            }
+            Ending::Back | Ending::Home => {
+                self.current = None;
+                if self.phone.is_new() {
+                    self.cover = Some(Cover::Welcome(Welcome::default()));
+                }
+                self.draw_all();
+            }
+            Ending::Unlock | Ending::CloseShade => self.draw_all(),
+            Ending::OpenShade => {
+                self.alerts.read_all();
+                self.cover = Some(Cover::Shade(Shade::default()));
+                self.draw_all();
+            }
+        }
+        let there = self.canvas.snapshot();
+        let bottom = match [&cover, &self.cover] {
+            [Some(Cover::Shade(shade)), _] | [_, Some(Cover::Shade(shade))] => shade.bottom(),
+            _ => height,
+        };
+        self.current = current;
+        self.cover = cover;
+        let motion = match ending {
+            Ending::OpenShade => Motion::new(here, there, Way::Up, bottom).hidden(),
+            Ending::Back => Motion::new(there, here, Way::Right, height),
+            _ => Motion::new(there, here, Way::Up, bottom),
+        };
+        (motion, live)
+    }
+
+    /// Ouvre une appli depuis sa tuile, qui grandit.
+    fn open_from_tile(&mut self, index: usize) {
+        let tile = self.home.place(index);
+        if self.redraw {
+            self.draw();
+        }
+        let here = self.canvas.snapshot();
+        self.show_screen(Some(index));
+        if let Some(tile) = tile {
+            let height = self.canvas.height();
+            let mut motion = Motion::new(here.clone(), here, Way::Grow(tile), height).hidden();
+            motion.settle(false);
+            self.motion = Some((motion, Live::Layer(false)));
+        }
+    }
+
+    /// Passe tout de suite à la fin d'un mouvement. Un geste commencé est oublié.
+    fn cut_motion(&mut self) {
+        if self.motion.take().is_some() {
+            self.redraw = true;
+        }
+        self.lead = None;
+    }
+
+    /// Dessine la suite du mouvement. Renvoie faux s'il n'y en a pas, ou plus.
+    fn draw_motion(&mut self) -> bool {
+        let Some((mut motion, mut live)) = self.motion.take() else {
+            return false;
+        };
+        if motion.advance(Instant::now()) {
+            self.redraw = true;
+            return false;
+        }
+        if motion.is_settling() {
+            // L'image est dessinée à sa place, une fois en entier, puis si l'appli la change.
+            let image = match live {
+                Live::Beneath(_) => Some(&mut motion.beneath),
+                Live::Layer(_) => Some(&mut motion.layer),
+                Live::Nothing => None,
+            };
+            if let (Some(image), Live::Beneath(ready) | Live::Layer(ready)) = (image, &mut live) {
+                self.canvas.swap(image);
+                if std::mem::replace(ready, true) {
+                    self.draw_screen(false);
+                    self.draw_top(false);
+                } else {
+                    self.draw_all();
+                }
+                self.canvas.swap(image);
+            }
+        }
+        motion.draw(&mut self.canvas);
+        self.motion = Some((motion, live));
+        self.show();
+        true
+    }
+
+    /// Dessine l'écran entier, sauf le bandeau et la question.
+    fn draw_all(&mut self) {
+        self.canvas.clear(theme::BACKGROUND);
+        self.draw_screen(true);
+        self.draw_top(true);
+        self.draw_cover(true);
     }
 
     /// Retire ce qui couvre l'écran.
@@ -769,9 +998,7 @@ impl Ui {
     fn touch_cover(&mut self, touch: Touch) {
         match &mut self.cover {
             Some(Cover::Lock(lock)) => {
-                if lock.touch(touch) {
-                    self.uncover();
-                }
+                lock.touch(touch);
             }
             Some(Cover::Welcome(welcome)) => match welcome.touch(touch) {
                 Some(welcome::Choice::Start) => {
@@ -786,7 +1013,7 @@ impl Ui {
             },
             Some(Cover::Shade(shade)) => {
                 match shade.touch(touch, &mut self.phone, &mut self.alerts) {
-                    Some(Wish::Close) => self.uncover(),
+                    Some(Wish::Close) => self.glide(Ending::CloseShade),
                     Some(Wish::Redraw) => self.redraw = true,
                     Some(Wish::Home) => self.show_screen(None),
                     Some(Wish::Settings) => self.open_settings(None),
@@ -829,7 +1056,7 @@ impl Ui {
     /// Un doigt posé sur un écran qui n'est plus affiché est ignoré.
     fn dispatch(&mut self, target: Target, touch: Touch) {
         match target {
-            Target::Nobody | Target::Bar | Target::Edge(..) => {}
+            Target::Nobody | Target::Bar | Target::Motion | Target::Edge(..) => {}
             Target::Dialog => {
                 let deed = self.dialog.as_mut().and_then(|(dialog, deeds)| {
                     let chosen = dialog.touch(touch)?;
@@ -866,7 +1093,7 @@ impl Ui {
                 let chosen = self.press.handle(touch, &[back, self.action]);
                 self.top_changed |= pressed != self.press.current();
                 match chosen {
-                    Some(0) => self.back(),
+                    Some(0) => self.glide(Ending::Back),
                     Some(_) => {
                         if let Some(app) = self.shown_app() {
                             app.action();
@@ -878,7 +1105,7 @@ impl Ui {
             Target::Screen(screen) if screen == self.current => match screen {
                 None => {
                     if let Some(Choice::Open(app)) = self.home.touch(touch) {
-                        self.show_screen(Some(app));
+                        self.open_from_tile(app);
                     }
                 }
                 Some(index) => {
@@ -903,6 +1130,7 @@ impl Ui {
         if let Some(app) = self.current.and_then(|index| self.apps.get_mut(index)) {
             app.close();
         }
+        self.cut_motion();
         self.current = screen;
         self.cover = None;
         self.home.release();
@@ -953,6 +1181,7 @@ impl Ui {
     }
 
     fn pose(&mut self, dialog: Dialog, deeds: Vec<Deed>) {
+        self.cut_motion();
         if matches!(self.cover, Some(Cover::Shade(_))) {
             self.cover = None;
         }
@@ -984,6 +1213,7 @@ impl Ui {
     /// Éteint l'écran. Il se rallumera verrouillé, et une question restée sans réponse est
     /// oubliée.
     fn fall_asleep(&mut self) {
+        self.cut_motion();
         self.phone.sleep();
         if let Some(app) = self.shown_app() {
             app.sleep();
@@ -1017,6 +1247,9 @@ impl Ui {
         // Écran éteint : seul un dessin complet, juste avant le réveil, est utile.
         let hidden = self.phone.is_asleep() && !self.redraw;
         if self.stopping || self.logo_until.is_some() || hidden {
+            return;
+        }
+        if self.draw_motion() {
             return;
         }
         if self.cover.is_none() && self.current.is_none() && self.phone.is_new() {
@@ -1262,6 +1495,12 @@ mod tests {
         ui.finger(0, Some(at(x, y)));
         ui.draw();
         ui.finger(0, None);
+        settle(ui);
+    }
+
+    /// Passe à la fin du mouvement.
+    fn settle(ui: &mut Ui) {
+        ui.cut_motion();
         ui.draw();
     }
 
@@ -1508,7 +1747,7 @@ mod tests {
         ui.finger(0, Some(to));
         ui.draw();
         ui.finger(0, None);
-        ui.draw();
+        settle(ui);
     }
 
     fn sizes(ui: &mut Ui, name: &str) {
@@ -1766,6 +2005,70 @@ mod tests {
         tap(&mut ui, 24.0, 60.0);
         slide(&mut ui, at(4.0, 400.0), at(90.0, 400.0));
         assert_eq!(ui.current, Some(4));
+        Ok(())
+    }
+
+    #[test]
+    fn screens_follow_the_finger() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        let hold = |ui: &mut Ui, from: Point, to: Point, name: &str| {
+            ui.draw();
+            ui.finger(0, Some(from));
+            ui.finger(0, Some(to));
+            capture(ui, name);
+            assert!(ui.motion.is_some(), "{name}");
+        };
+        // Un geste repris ne fait rien.
+        ui.show_screen(Some(3));
+        hold(&mut ui, at(4.0, 400.0), at(150.0, 400.0), "suit-retour");
+        assert_eq!(ui.current, Some(3));
+        ui.finger(0, Some(at(30.0, 400.0)));
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert_eq!(
+            (ui.current, ui.header.title.as_str()),
+            (Some(3), "Réglages")
+        );
+        hold(&mut ui, at(180.0, 776.0), at(180.0, 500.0), "suit-accueil");
+        ui.finger(0, None);
+        assert_eq!(ui.current, None);
+        assert!(ui.motion.is_some(), "l'écran finit de partir");
+        // Un doigt posé pendant la fin du mouvement compte tout de suite.
+        ui.finger(0, Some(at(90.0, 600.0)));
+        ui.finger(0, None);
+        assert_eq!(ui.current, Some(0));
+        capture(&mut ui, "suit-ouverture");
+        ui.show_screen(Some(3));
+        ui.draw();
+        hold(&mut ui, at(60.0, 10.0), at(60.0, 200.0), "suit-volet");
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert!(matches!(ui.cover, Some(Cover::Shade(_))));
+        hold(
+            &mut ui,
+            at(180.0, 280.0),
+            at(180.0, 180.0),
+            "suit-volet-ferme",
+        );
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert!(ui.cover.is_none());
+        ui.fall_asleep();
+        ui.toggle_screen();
+        hold(&mut ui, at(180.0, 700.0), at(180.0, 400.0), "suit-verrou");
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert_eq!((ui.cover.is_none(), ui.current), (true, Some(3)));
+        // Un écran intérieur : la page d'avant n'est connue qu'après.
+        tap(&mut ui, 180.0, 320.0);
+        hold(&mut ui, at(4.0, 400.0), at(150.0, 400.0), "suit-interieur");
+        ui.finger(0, None);
+        capture(&mut ui, "suit-interieur-fin");
+        settle(&mut ui);
+        assert_eq!(
+            (ui.current, ui.header.title.as_str()),
+            (Some(3), "Réglages")
+        );
         Ok(())
     }
 }

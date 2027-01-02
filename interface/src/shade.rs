@@ -16,8 +16,6 @@ use crate::{
     settings::{brightness_level, wifi_state},
 };
 
-/// Distance à glisser vers le haut pour le fermer.
-const SWIPE: f32 = 40.0;
 /// Sous la page : la poignée et le bord.
 const FOOT: f32 = 20.0;
 
@@ -57,8 +55,7 @@ impl Shade {
             (Phase::Up, Some((finger, start))) if finger == touch.finger => {
                 self.start = None;
                 let outside = |y: f32| y < BAR || y >= self.bottom;
-                let swiped = start - touch.at.y >= SWIPE && !self.page.scrolls();
-                if swiped || (outside(start) && outside(touch.at.y)) {
+                if outside(start) && outside(touch.at.y) {
                     return Some(Wish::Close);
                 }
             }
@@ -80,6 +77,17 @@ impl Shade {
             Hit::Chosen(Action::Home) => return Some(Wish::Home),
         }
         None
+    }
+
+    /// Bas du volet, une fois dessiné.
+    pub fn bottom(&self) -> f32 {
+        self.bottom
+    }
+
+    /// Vrai si un doigt parti de cette hauteur ferme le volet en montant. Sinon, il fait
+    /// défiler une longue liste d'alertes.
+    pub fn follows(&self, start: f32) -> bool {
+        !self.page.scrolls() || start >= self.bottom - FOOT - 12.0
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, alerts: &Alerts, full: bool) {
