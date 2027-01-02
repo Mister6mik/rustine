@@ -1,8 +1,9 @@
 //! État du téléphone : heure, batterie, USB et luminosité.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use commun::{Reading, backlights, battery, wifi};
@@ -12,6 +13,8 @@ use nix::{
 };
 
 use crate::{
+    access::{self, Grants},
+    code::{self, Code, Tries},
     log::log,
     packages::data_is_mounted,
     preferences::{self, Preferences},
@@ -20,8 +23,8 @@ use appli::{
     clock::Clock,
     theme::{Color, GLUE, Look, VALVE},
 };
+use son::{LOUDEST, Player, Sound};
 
-const BRIGHTNESS_STEP: u8 = 32;
 /// Luminosité la plus basse au réglage : l'écran doit rester lisible.
 pub const BRIGHTNESS_MIN: u8 = 16;
 
@@ -54,13 +57,24 @@ pub struct Phone {
     backlights: Vec<PathBuf>,
     /// Luminosité à rétablir si l'écran est éteint.
     asleep: Option<u8>,
-    /// Luminosité à rétablir après un signal lumineux.
-    flashing: Option<u8>,
+    /// Luminosité à rétablir après un signal lumineux, ou après l'assombrissement qui
+    /// annonce la veille.
+    usual: Option<u8>,
+    dimmed: bool,
     /// État du Wi-Fi. `None` si son service ne tourne pas.
     pub wifi: Option<wifi::State>,
     preferences: Preferences,
     /// Le fichier des réglages est lu, ou n'a plus à l'être.
     loaded: bool,
+    /// Les réglages sont gardés d'un démarrage à l'autre.
+    lasting: bool,
+    /// Code de verrouillage, s'il y en a un, et essais ratés.
+    code: Option<Code>,
+    tries: Tries,
+    /// Applis qui ont demandé internet, et réponses.
+    grants: Grants,
+    /// Joue les sons. `None` tant que rien n'a sonné.
+    player: Option<Player>,
 }
 
 impl Phone {
@@ -82,8 +96,14 @@ impl Phone {
         // `/data` est montée un peu après le lancement de l'interface.
         if !self.loaded && data_is_mounted() {
             self.loaded = true;
+            self.lasting = true;
+            self.code = Code::read(Path::new(code::FILE));
+            self.grants = Grants::read(Path::new(access::FILE)).unwrap_or_default();
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
+            } else if self.preferences != Preferences::default() {
+                // Un choix fait avant l'ouverture de `/data` n'a pas pu être gardé.
+                self.set_preferences(self.preferences);
             }
         }
         self.wifi = wifi::State::read();
@@ -109,12 +129,80 @@ impl Phone {
     /// Change les réglages, et les garde s'il y a où les écrire.
     pub fn set_preferences(&mut self, wanted: Preferences) {
         self.preferences = wanted;
-        self.loaded = true;
         if data_is_mounted()
             && let Err(e) = wanted.save(Path::new(preferences::FILE))
         {
             log(&format!("reglages : {e}"));
         }
+    }
+
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    /// Donne ou retire internet à une appli, et garde la réponse.
+    pub fn grant(&mut self, id: &str, name: &str, allowed: bool) {
+        let answer = if allowed { "oui" } else { "non" };
+        log(&format!("internet pour {id} : {answer}"));
+        self.grants.set(id, name, allowed);
+        self.save_grants();
+    }
+
+    /// Oublie ce qui a été répondu à cette appli.
+    pub fn forget_grant(&mut self, id: &str) {
+        self.grants.forget(id);
+        self.save_grants();
+    }
+
+    fn save_grants(&self) {
+        if data_is_mounted()
+            && let Err(e) = self.grants.save(Path::new(access::FILE))
+        {
+            log(&format!("autorisations : {e}"));
+        }
+    }
+
+    pub fn code(&self) -> Option<&Code> {
+        self.code.as_ref()
+    }
+
+    /// Change ou retire le code.
+    pub fn set_code(&mut self, wanted: Option<Code>) -> io::Result<()> {
+        if data_is_mounted() {
+            let path = Path::new(code::FILE);
+            match wanted {
+                Some(code) => code.save(path)?,
+                None => fs::remove_file(path)?,
+            }
+        }
+        self.code = wanted;
+        Ok(())
+    }
+
+    /// Essais ratés depuis le dernier bon code.
+    pub fn tries(&self) -> Tries {
+        self.tries
+    }
+
+    /// Vrai si c'est le bon code, et s'il n'y a pas à attendre.
+    pub fn try_code(&mut self, digits: &str) -> bool {
+        let now = Instant::now();
+        let Some(code) = self.code.filter(|_| self.tries.wait(now).is_none()) else {
+            return self.code.is_none();
+        };
+        let right = code.matches(digits);
+        if right {
+            self.tries = Tries::default();
+        } else {
+            self.tries.miss(now);
+            self.vibrate(200);
+        }
+        right
+    }
+
+    /// Vrai au tout premier démarrage. Sans endroit où le noter, on n'en parle pas.
+    pub fn is_new(&self) -> bool {
+        self.lasting && !self.preferences.welcomed
     }
 
     /// Couleurs et taille du texte du moment.
@@ -129,20 +217,71 @@ impl Phone {
         }
     }
 
+    /// Joue un son au volume choisi.
+    pub fn play(&mut self, sound: Sound) {
+        let volume = self.preferences.volume;
+        if volume == 0 || !self.lasting {
+            return;
+        }
+        if self.player.is_none() {
+            // Une carte absente ou occupée n'empêche rien d'autre.
+            let started = Player::start(|e| log(&format!("son : {e}")));
+            self.player = started.inspect_err(|e| log(&format!("son : {e}"))).ok();
+        }
+        if let Some(player) = &self.player {
+            player.play(sound, volume);
+        }
+    }
+
+    /// Change le volume, sans encore le garder : un curseur en demande beaucoup de suite.
+    pub fn set_volume(&mut self, volume: u8) {
+        self.preferences.volume = volume.min(LOUDEST);
+    }
+
+    /// Garde le volume choisi, et le fait entendre.
+    pub fn keep_volume(&mut self) {
+        self.set_preferences(self.preferences);
+        log(&format!("volume {}", self.preferences.volume));
+        self.play(Sound::Blip);
+    }
+
+    /// Un cran de plus ou de moins, pour les boutons de volume.
+    pub fn step_volume(&mut self, up: bool) {
+        let volume = self.preferences.volume;
+        self.set_volume(if up {
+            volume.saturating_add(1)
+        } else {
+            volume.saturating_sub(1)
+        });
+        self.keep_volume();
+    }
+
     /// Sans vibration, un signal se voit : l'écran passe à sa pleine luminosité, jusqu'au
     /// prochain geste.
     pub fn flash(&mut self) {
-        if !self.preferences.vibration && self.flashing.is_none() && !self.is_asleep() {
-            self.flashing = Some(self.brightness());
+        if !self.preferences.vibration && !self.is_asleep() {
+            self.usual = Some(self.brightness());
+            self.dimmed = false;
             self.write(u8::MAX);
         }
     }
 
-    /// Le signal est vu.
-    pub fn stop_flash(&mut self) {
-        if let Some(level) = self.flashing.take() {
+    /// Assombrit l'écran : la veille approche.
+    pub fn dim(&mut self) {
+        if !self.dimmed && !self.is_asleep() {
+            let level = self.brightness();
+            self.usual = Some(level);
+            self.dimmed = true;
+            self.write((level / 4).max(4));
+        }
+    }
+
+    /// Rend à l'écran sa luminosité habituelle. Renvoie vrai s'il était assombri.
+    pub fn stop_signal(&mut self) -> bool {
+        if let Some(level) = self.usual.take() {
             self.write(level);
         }
+        std::mem::take(&mut self.dimmed)
     }
 
     pub fn is_asleep(&self) -> bool {
@@ -150,7 +289,7 @@ impl Phone {
     }
 
     pub fn brightness(&self) -> u8 {
-        self.asleep.unwrap_or_else(|| {
+        self.asleep.or(self.usual).unwrap_or_else(|| {
             self.backlights
                 .iter()
                 .find_map(|path| fs::read_to_string(path).ok()?.trim().parse().ok())
@@ -160,24 +299,13 @@ impl Phone {
 
     pub fn set_brightness(&mut self, level: u8) {
         if !self.is_asleep() {
+            self.stop_signal();
             self.write(level.max(BRIGHTNESS_MIN));
         }
     }
 
-    /// Un cran de plus ou de moins, pour les boutons de volume.
-    pub fn step_brightness(&mut self, up: bool) {
-        self.stop_flash();
-        let level = self.brightness();
-        self.set_brightness(if up {
-            level.saturating_add(BRIGHTNESS_STEP)
-        } else {
-            level.saturating_sub(BRIGHTNESS_STEP)
-        });
-        log(&format!("luminosite {}", self.brightness()));
-    }
-
     pub fn sleep(&mut self) {
-        self.stop_flash();
+        self.stop_signal();
         if !self.is_asleep() {
             self.asleep = Some(self.brightness().max(BRIGHTNESS_MIN));
             self.write(0);
@@ -253,7 +381,7 @@ fn usb_connected() -> bool {
 mod tests {
     use std::{env, fs, process};
 
-    use super::Phone;
+    use super::{LOUDEST, Phone};
 
     #[test]
     fn a_silent_phone_shines_until_it_is_touched() -> std::io::Result<()> {
@@ -271,7 +399,24 @@ mod tests {
         phone.sleep();
         phone.wake();
         assert_eq!(fs::read_to_string(&path)?, "100");
+        phone.dim();
+        phone.dim();
+        assert_eq!(fs::read_to_string(&path)?, "25");
+        assert_eq!(phone.brightness(), 100);
+        assert!(phone.stop_signal() && !phone.stop_signal());
+        assert_eq!(fs::read_to_string(&path)?, "100");
         fs::remove_file(path)
+    }
+
+    #[test]
+    fn volume_stays_within_bounds() {
+        let mut phone = Phone::default();
+        for (up, last) in [(true, LOUDEST), (false, 0)] {
+            for _ in 0..20 {
+                phone.step_volume(up);
+            }
+            assert_eq!(phone.preferences().volume, last);
+        }
     }
 
     #[test]
@@ -279,20 +424,17 @@ mod tests {
         let path = env::temp_dir().join(format!("rustine-lumiere-{}", process::id()));
         fs::write(&path, "200\n")?;
         let mut phone = Phone::with_backlights(vec![path.clone()]);
-        phone.step_brightness(true);
-        phone.step_brightness(true);
+        phone.set_brightness(255);
         assert_eq!(fs::read_to_string(&path)?, "255");
-        phone.step_brightness(false);
+        phone.set_brightness(223);
         phone.sleep();
         assert_eq!(fs::read_to_string(&path)?, "0");
-        phone.step_brightness(true);
+        phone.set_brightness(255);
         phone.sleep();
         assert_eq!(fs::read_to_string(&path)?, "0", "écran éteint");
         phone.wake();
         assert_eq!(fs::read_to_string(&path)?, "223");
-        for _ in 0..20 {
-            phone.step_brightness(false);
-        }
+        phone.set_brightness(0);
         assert_eq!(fs::read_to_string(&path)?, "16", "jamais noir au réglage");
         fs::remove_file(path)
     }

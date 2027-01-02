@@ -12,10 +12,13 @@ bin=$here/../target/armv7-unknown-linux-musleabihf/release
 install -m 755 "$bin/init" "$root/init"
 install -m 755 "$bin/interface" "$root/sbin/interface"
 install -m 755 "$bin/wifi" "$root/bin/wifi"
+install -m 755 "$bin/son" "$root/bin/son"
 install -m 755 "$here/adresse.sh" "$root/etc/adresse.sh"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")
     id=$(basename "$folder")
+    # Celles-là se téléchargent.
+    [ ! -e "$folder/magasin.toml" ] || continue
     mkdir -p "$root/applis/$id"
     install -m 644 "$manifest" "$folder/icone.svg" "$root/applis/$id"
     install -m 755 "$bin/$id" "$root/applis/$id/appli"

@@ -27,12 +27,15 @@
 pub mod canvas;
 pub mod clock;
 pub mod dialog;
+pub mod file;
 pub mod icons;
 pub mod keyboard;
 pub mod program;
 pub mod protocol;
+pub mod scroll;
 pub mod text;
 pub mod theme;
+pub mod units;
 pub mod widgets;
 
 pub use program::run;

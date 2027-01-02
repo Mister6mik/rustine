@@ -85,8 +85,26 @@ pub const VIBRATION: Icon = icon(
     15.5,
     2.0,
 );
+/// Son : un haut-parleur.
+pub const SOUND: Icon = icon(
+    "M4 9.5v5h3.5l4.5 4v-13l-4.5 4H4ZM15.5 8.5a5 5 0 0 1 0 7",
+    19.5,
+    5.5,
+    2.0,
+);
+/// Silence : le même, barré.
+pub const MUTE: Icon = sign("M4 9.5v5h3.5l4.5 4v-13l-4.5 4H4ZM16 9.5l5 5M21 9.5l-5 5");
 /// Ouvre un écran.
 pub const OPEN: Icon = sign("M9 5l7 7-7 7");
+/// Fermer.
+pub const CLOSE: Icon = sign("M6 6l12 12M18 6L6 18");
+/// Veille : une lune.
+pub const MOON: Icon = icon(
+    "M11 4a8.5 8.5 0 1 0 9 10.5a7 7 0 0 1-9-10.5Z",
+    18.0,
+    6.0,
+    2.0,
+);
 /// Flèche retour.
 pub const BACK: Icon = sign("M15 5l-7 7 7 7");
 /// Effacer la lettre précédente.
@@ -108,6 +126,72 @@ pub const TRASH: Icon = sign("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13");
 pub const PAUSE: Icon = sign("M9 6v12M15 6v12");
 /// Démarrer ou reprendre.
 pub const PLAY: Icon = sign("M8 5l11 7-11 7Z");
+
+/// Ciel nuageux.
+pub const CLOUD: Icon = icon(
+    "M7 18a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z",
+    12.0,
+    14.0,
+    2.0,
+);
+/// Éclaircies, et appli Météo.
+pub const WEATHER: Icon = icon(
+    "M7 20a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z",
+    17.5,
+    6.0,
+    3.0,
+);
+/// Pluie.
+pub const RAIN: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7ZM8 17.5l-1 3M17 17.5l-1 3",
+    12.0,
+    19.0,
+    2.0,
+);
+/// Neige, ou gel.
+pub const SNOW: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7ZM7 18v0M17 18v0M9 21.5v0M15 21.5v0",
+    12.0,
+    18.5,
+    2.0,
+);
+/// Orage.
+pub const STORM: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7M12.5 11l-3 5h4l-2 4",
+    17.5,
+    19.0,
+    2.0,
+);
+/// Brouillard.
+pub const FOG: Icon = icon("M4 7h16M4 12h10M8 17h12", 18.5, 12.0, 2.0);
+/// Code de verrouillage. Absente du design system, dessinée selon ses règles.
+pub const LOCK: Icon = icon(
+    "M6 10h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 0 1 8 0v3",
+    12.0,
+    15.5,
+    2.0,
+);
+/// Internet. Absente du design system, dessinée selon ses règles.
+pub const GLOBE: Icon = icon(
+    "M20.5 9a9 9 0 1 0-8.5 12M3 12h17M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 3.6 9",
+    18.0,
+    18.0,
+    2.5,
+);
+/// Applis ouvertes. Absente du design system, dessinée selon ses règles.
+pub const WINDOWS: Icon = icon(
+    "M8 4h11a1 1 0 0 1 1 1v11M4 8h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z",
+    10.0,
+    14.0,
+    2.0,
+);
+/// Chercher.
+pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15.5 15.5L20 20");
+/// Ajouter par adresse.
+pub const LINK: Icon =
+    sign("M10 14l4-4M9 9l-3 3a4.2 4.2 0 0 0 6 6l3-3M15 15l3-3a4.2 4.2 0 0 0-6-6L9 9");
+/// C'est fait.
+pub const DONE: Icon = sign("M4 13l5 5L20 7");
 
 impl Icon {
     /// Lit l'icône d'une appli : un fichier SVG avec un `<path>` et au plus un `<circle>`.
@@ -145,13 +229,45 @@ impl Icon {
 /// Dessine une icône de `side` unités de côté.
 pub fn draw(canvas: &mut Canvas, icon: &Icon, corner: Point, side: f32, color: Color) {
     let unit = side / 24.0;
-    let place = |p: Point| at(corner.x + p.x * unit, corner.y + p.y * unit);
-    for line in parse(&icon.path) {
-        let line: Vec<_> = line.into_iter().map(place).collect();
-        canvas.stroke(&line, 2.0 * unit, color);
-    }
+    let name = format!("{}{:?}", icon.path, icon.dot);
+    canvas.stamp(&name, corner, side, color, || {
+        let place = |p: Point| at(p.x * unit, p.y * unit);
+        let lines = parse(&icon.path);
+        let strokes = lines
+            .iter()
+            .flat_map(|line| line.iter().zip(line.iter().skip(1)))
+            .map(|(a, b)| (place(*a), place(*b), unit));
+        let dot = icon.dot.map(|(x, y, radius)| {
+            let center = place(at(x, y));
+            (center, center, radius * unit)
+        });
+        strokes.chain(dot).collect()
+    });
+}
+
+/// Comme [`draw`], avec la pastille dans sa propre couleur, et cernée par `ring` si son fond s'en
+/// distingue mal.
+pub fn draw_marked(
+    canvas: &mut Canvas,
+    icon: &Icon,
+    corner: Point,
+    side: f32,
+    (color, dot, ring): (Color, Color, Option<Color>),
+) {
+    let plain = Icon {
+        path: icon.path.clone(),
+        dot: None,
+    };
+    draw(canvas, &plain, corner, side, color);
+    let unit = side / 24.0;
     if let Some((x, y, radius)) = icon.dot {
-        canvas.disc(place(at(x, y)), radius * unit, color);
+        let center = at(corner.x + x * unit, corner.y + y * unit);
+        let mut radius = radius;
+        if let Some(ring) = ring {
+            canvas.disc(center, (radius + 0.35) * unit, ring);
+            radius -= 0.35;
+        }
+        canvas.disc(center, radius * unit, dot);
     }
 }
 
@@ -284,7 +400,8 @@ mod tests {
     fn every_icon_stays_in_its_grid() {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
-            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN,
+            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, SOUND, MUTE,
+            OPEN, CLOUD, WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS, LOCK,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();

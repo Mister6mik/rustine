@@ -284,8 +284,11 @@ impl Service {
                     self.avoided = self.state.current.clone();
                     self.leave();
                     self.forget_problem();
-                    self.retry_at = None;
+                } else if self.state.phase == Phase::On && self.retry_at.is_some() {
+                    // L'essai a échoué, et le suivant est déjà prévu.
+                    self.avoided = self.state.current.clone();
                 }
+                self.retry_at = None;
             }
             Order::Forget(name) => {
                 keep(self.memory.forget(&name));

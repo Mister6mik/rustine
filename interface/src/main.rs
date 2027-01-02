@@ -1,26 +1,41 @@
 //! Interface de Rustine : écran d'accueil et applis intégrées.
 //!
-//! - Volume + et − règlent la luminosité.
+//! - Volume + et − règlent le volume.
 //! - Power éteint et rallume l'écran. Un appui long propose d'éteindre le téléphone.
 //!
 //! L'init lance ce programme et le relance s'il s'arrête.
 
+mod access;
+mod alerts;
 mod app;
+mod banner;
+mod bars;
+mod code;
+mod code_panel;
 mod display;
 mod drawing;
 mod external;
+mod gesture;
 mod grid;
 mod home;
 mod input;
+mod keypad;
+mod lock;
 mod log;
+mod motion;
 mod packages;
 mod page;
 mod phone;
 mod preferences;
 mod process;
 mod settings;
+mod shade;
+mod store;
+mod switcher;
 mod terminal;
 mod ui;
+mod watch;
+mod welcome;
 mod wifi;
 
 use std::{env, process::ExitCode, thread, time::Duration};

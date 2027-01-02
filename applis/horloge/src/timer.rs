@@ -1,6 +1,6 @@
 //! Le minuteur.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Durée la plus longue : un tour de cadran.
 pub const MAX_MINUTES: u32 = 60;
@@ -111,6 +111,56 @@ impl Timer {
         usize::try_from(self.seconds().div_ceil(60)).unwrap_or(0)
     }
 
+    /// Temps restant, en mots.
+    pub fn words(&self) -> String {
+        match self.seconds().div_ceil(60) {
+            0 | 1 => "Encore une minute au plus".to_owned(),
+            minutes => format!("Encore {minutes} minutes"),
+        }
+    }
+
+    /// Prochain changement de ces mots.
+    pub fn next_words(&self) -> Option<Instant> {
+        let end = self.end()?;
+        let minutes = u32::try_from(self.seconds().div_ceil(60).checked_sub(1)?).ok()?;
+        end.checked_sub(SECOND * 60 * minutes)
+    }
+
+    /// Écrit la durée réglée et l'état : l'heure de la fin, ou le temps restant.
+    pub fn to_text(&self) -> String {
+        let progress = match self.progress {
+            Progress::Running { .. } => {
+                format!("fin {}", (since_epoch() + self.left()).as_millis())
+            }
+            Progress::Paused { left } => format!("reste {}", left.as_millis()),
+            // Déjà passée : relu, il sonne de nouveau tant que personne ne l'a arrêté.
+            Progress::Done => "fin 0".to_owned(),
+            Progress::Idle => "repos 0".to_owned(),
+        };
+        format!("{} {progress}", self.minutes)
+    }
+
+    /// Relit cet état. Un minuteur terminé pendant que l'appli était arrêtée sonne aussitôt.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split(' ');
+        let mut timer = Self::default();
+        timer.set(words.next()?.parse().ok()?);
+        let progress = words.next()?;
+        let time = Duration::from_millis(words.next()?.parse().ok()?);
+        timer.progress = match progress {
+            "fin" => {
+                let left = time.saturating_sub(since_epoch()).min(timer.total());
+                let end = Instant::now() + left;
+                Progress::Running { end }
+            }
+            "reste" => Progress::Paused {
+                left: time.min(timer.total()),
+            },
+            _ => Progress::Idle,
+        };
+        Some(timer)
+    }
+
     pub fn start(&mut self) {
         let end = Instant::now() + self.total();
         self.progress = Progress::Running { end };
@@ -162,9 +212,45 @@ impl Timer {
     }
 }
 
+fn since_epoch() -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survives_a_stop() {
+        let parsed = |timer: &Timer| Timer::parse(&timer.to_text());
+        let mut timer = Timer::default();
+        timer.set(25);
+        timer.start();
+        timer.skip(Duration::from_secs(100));
+        assert_eq!(timer.words(), "Encore 24 minutes");
+        let again = parsed(&timer).unwrap_or_default();
+        assert_eq!(
+            (again.state(), again.words()),
+            (State::Running, timer.words())
+        );
+        timer.pause();
+        let again = parsed(&timer).unwrap_or_default();
+        assert_eq!(
+            (again.state(), again.figures()),
+            (State::Paused, timer.figures())
+        );
+        let mut late = Timer::parse("10 fin 5").unwrap_or_default();
+        assert!(late.finish());
+        // Arrêtée pendant qu'elle sonnait, l'appli sonne encore à son retour.
+        let mut ringing = parsed(&late).unwrap_or_default();
+        assert!(ringing.finish());
+        ringing.cancel();
+        assert_eq!(parsed(&ringing).unwrap_or_default().state(), State::Idle);
+        for damaged in ["", "10", "10 fin", "x fin 5", "10 fin -1"] {
+            assert!(Timer::parse(damaged).is_none(), "{damaged}");
+        }
+    }
 
     #[test]
     fn counts_down_then_finishes_once() {

@@ -2,13 +2,13 @@
 
 mod game;
 
-use std::{fs, process::ExitCode, time::Instant};
+use std::{fs, path::PathBuf, process::ExitCode, time::Instant};
 
 use appli::{
     canvas::{Canvas, Point, Rect, WIDTH, at},
     dialog::{Answer, Dialog},
-    icons,
-    program::{Action, Event, Header, Program, Sign, System},
+    file, icons,
+    program::{Action, Activity, Event, Header, Needs, Program, Sign, System},
     text,
     theme::{self, MARGIN},
     widgets::{self, Kind, Phase, Press, TOUCH, Touch},
@@ -21,11 +21,19 @@ const BOARD: Rect = Rect::new(20.0, 56.0, 320.0, 480.0);
 const SWIPE: f32 = 12.0;
 /// Fichier du record, dans le dossier de l'appli.
 const RECORD: &str = "record";
+/// Partie en cours, reprise après un arrêt.
+const GAME: &str = "partie";
+const KEPT: &str = "Ton record est gardé.";
 
 fn main() -> ExitCode {
     let record = fs::read_to_string(RECORD).ok();
     let record = record.and_then(|text| text.trim().parse().ok());
-    appli::run(App::new(record.unwrap_or(0)))
+    let mut app = App::new(record.unwrap_or(0));
+    let game = fs::read_to_string(GAME).ok();
+    if let Some(game) = game.and_then(|text| Game::parse(&text)) {
+        (app.game, app.state) = (game, State::Paused);
+    }
+    appli::run(app)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +46,8 @@ enum State {
 
 struct App {
     game: Game,
+    /// Où garder la partie en cours.
+    file: PathBuf,
     state: State,
     record: u32,
     next_step: Instant,
@@ -59,6 +69,7 @@ impl App {
     fn new(record: u32) -> Self {
         Self {
             game: Game::new(),
+            file: PathBuf::from(GAME),
             state: State::Ready,
             record,
             next_step: Instant::now(),
@@ -84,6 +95,21 @@ impl App {
         self.redraw = true;
     }
 
+    /// Garde la partie, pour la reprendre même si l'appli est arrêtée.
+    fn save(&self) {
+        let game = matches!(self.state, State::Playing | State::Paused)
+            .then(|| self.game.to_text())
+            .flatten();
+        let saved = match game {
+            Some(game) => file::replace(&self.file, game.as_bytes()),
+            None if self.file.exists() => fs::remove_file(&self.file),
+            None => Ok(()),
+        };
+        if let Err(e) = saved {
+            eprintln!("partie perdue : {e}");
+        }
+    }
+
     fn pause(&mut self) {
         if self.state == State::Playing {
             self.state = State::Paused;
@@ -99,8 +125,10 @@ impl App {
             self.record = score;
             if let Err(e) = fs::write(RECORD, score.to_string()) {
                 eprintln!("record perdu : {e}");
+            } else {
+                system.kept(KEPT);
             }
-            "Nouveau record !".to_owned()
+            "C'est ton nouveau record.".to_owned()
         } else if score == self.record && score > 0 {
             "Tu égales ton record.".to_owned()
         } else {
@@ -117,6 +145,7 @@ impl App {
         let answers = [Answer::new("Accueil"), again];
         self.dialog = Some(Dialog::new(&title, &detail, answers));
         self.state = State::Lost;
+        self.save();
         self.swipe = None;
         self.redraw = true;
     }
@@ -175,10 +204,36 @@ impl Program for App {
         }
     }
 
-    fn event(&mut self, event: Event, _system: &mut System) {
-        if matches!(event, Event::Hide | Event::Action) {
-            self.pause();
-            self.press = Press::default();
+    fn event(&mut self, event: Event, system: &mut System) {
+        match event {
+            Event::Hide | Event::Action => {
+                self.pause();
+                self.press = Press::default();
+                self.save();
+            }
+            Event::Close => {
+                self.state = State::Ready;
+                self.save();
+            }
+            Event::Show if self.record > 0 => system.kept(KEPT),
+            Event::Show | Event::Back | Event::Refused | Event::Packages(_) | Event::About(_) => {}
+        }
+    }
+
+    fn activity(&self) -> Option<Activity> {
+        (self.state == State::Paused).then(|| Activity {
+            name: "Snake".to_owned(),
+            detail: format!("Partie en pause, score {}", self.game.score()),
+            loss: "La partie en pause sera perdue.".to_owned(),
+        })
+    }
+
+    fn needs(&self) -> Needs {
+        let playing = self.state == State::Playing;
+        Needs {
+            whole_screen: playing,
+            awake: playing,
+            ..Needs::default()
         }
     }
 
@@ -193,7 +248,10 @@ impl Program for App {
         }
         match self.game.step() {
             Outcome::Moved(cell) => self.freed.push(cell),
-            Outcome::Ate => self.score_changed = true,
+            Outcome::Ate => {
+                self.score_changed = true;
+                self.save();
+            }
             Outcome::Over => {}
         }
         self.steps += 1;
@@ -328,6 +386,7 @@ mod tests {
     fn partial_drawing_matches_a_full_one() -> Result<(), &'static str> {
         let (mut canvas, mut fresh) = (Canvas::new(720, 1384)?, Canvas::new(720, 1384)?);
         let mut app = App::new(1000);
+        app.file = env::temp_dir().join(format!("rustine-snake-{}", std::process::id()));
         app.draw(&mut canvas, true);
         capture(&canvas, "pret");
         app.play();
@@ -371,6 +430,7 @@ mod tests {
     #[test]
     fn a_swipe_turns_and_hiding_pauses() {
         let mut app = App::new(0);
+        app.file = env::temp_dir().join(format!("rustine-pause-{}", std::process::id()));
         app.play();
         let touch = |phase, x, y| Touch {
             finger: 0,
@@ -385,5 +445,10 @@ mod tests {
         assert!(app.header().action.is_some());
         app.event(Event::Hide, system);
         assert_eq!((app.state, app.deadline()), (State::Paused, None));
+        assert!(app.activity().is_some());
+        let kept = fs::read_to_string(&app.file).ok();
+        assert_eq!(kept, app.game.to_text());
+        app.event(Event::Close, system);
+        assert!(!app.file.exists());
     }
 }

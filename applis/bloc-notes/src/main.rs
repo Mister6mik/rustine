@@ -4,11 +4,11 @@ mod editor;
 mod list;
 mod store;
 
-use std::{path::PathBuf, process::ExitCode, time::Instant};
+use std::{fs, io, path::PathBuf, process::ExitCode, time::Instant};
 
 use appli::{
     canvas::Canvas,
-    program::{Action, Event, Header, Program, Sign, System},
+    program::{Action, Event, Header, Needs, Program, Sign, System},
     theme,
     widgets::Touch,
 };
@@ -21,8 +21,13 @@ fn main() -> ExitCode {
     appli::run(App::new(PathBuf::from(".")))
 }
 
+/// Fichier qui dit quelle note est ouverte, pour la rouvrir après un arrêt.
+const OPEN: &str = "ouverte";
+
 struct App {
     store: Store,
+    /// Dossier des notes.
+    folder: PathBuf,
     list: List,
     /// Note ouverte, ou la liste.
     editor: Option<Editor>,
@@ -32,13 +37,34 @@ struct App {
 
 impl App {
     fn new(folder: PathBuf) -> Self {
-        let store = Store::new(folder);
+        let store = Store::new(folder.clone());
         let list = List::new(store.notes());
+        let open = fs::read_to_string(folder.join(OPEN)).ok();
+        let editor = open.and_then(|name| {
+            let text = store.read(&name).ok()?;
+            Some(Editor::new(name, text))
+        });
         Self {
             store,
+            folder,
             list,
-            editor: None,
+            editor,
             redraw: true,
+        }
+    }
+
+    /// Retient quelle note est ouverte. Une note vide n'a pas encore de fichier.
+    fn remember(&self) {
+        let file = self.folder.join(OPEN);
+        let kept = match &self.editor {
+            Some(editor) => fs::write(file, editor.name()),
+            None => match fs::remove_file(file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = kept {
+            eprintln!("{OPEN} : {e}");
         }
     }
 
@@ -51,6 +77,7 @@ impl App {
             }
         }
         self.editor = None;
+        self.remember();
         self.list = List::new(self.store.notes());
         self.redraw = true;
     }
@@ -96,10 +123,22 @@ impl Program for App {
             None => return,
         };
         self.editor = Some(opened);
+        self.remember();
         self.redraw = true;
     }
 
-    fn event(&mut self, event: Event, _system: &mut System) {
+    fn needs(&self) -> Needs {
+        let writing = (self.editor.as_ref()).is_some_and(|editor| !editor.is_asking());
+        Needs {
+            keyboard: writing,
+            ..Needs::default()
+        }
+    }
+
+    fn event(&mut self, event: Event, system: &mut System) {
+        if matches!(event, Event::Show) && !self.store.notes().is_empty() {
+            system.kept("Tes notes sont gardées.");
+        }
         match (event, &mut self.editor) {
             (Event::Hide, Some(editor)) => {
                 editor.save(&self.store);
@@ -187,6 +226,8 @@ mod tests {
         tap(&mut app, &mut canvas, at(320.0, 660.0));
         tap(&mut app, &mut canvas, at(57.0, 504.0));
         app.event(Event::Hide, system);
+        // Arrêtée là, l'appli se rouvre sur la même note.
+        assert!(App::new(folder.clone()).editor.is_some());
         let files: Vec<_> = app.store.notes();
         assert_eq!(files.len(), 1);
         let name = files.first().map_or("", |note| &note.name);

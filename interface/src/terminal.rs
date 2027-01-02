@@ -13,9 +13,10 @@ use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     icons::{self, Icon},
     keyboard::{self, Keyboard},
+    protocol::{Activity, Needs},
     text::{self, Style},
     theme::{self, Look, MARGIN},
-    widgets::{Phase, Touch},
+    widgets::{self, Kind, Phase, Press, TOUCH, Touch},
 };
 
 /// Largeur d'un caractère, par rapport à sa hauteur.
@@ -58,6 +59,11 @@ pub struct Terminal {
     /// Doigt qui fait défiler : son numéro, son départ, et `back` à ce moment.
     drag: Option<(usize, f32, usize)>,
     shown: Shown,
+    /// Bouton « Revenir à la fin », affiché quand on est remonté.
+    end: Rect,
+    press: Press,
+    /// Ce bouton est affiché, et pressé.
+    end_shown: Option<bool>,
     /// Haut du clavier, connu au premier dessin.
     keyboard_top: f32,
     /// Le programme s'est arrêté : il n'y a plus rien à montrer.
@@ -93,6 +99,9 @@ impl Terminal {
             back: 0,
             drag: None,
             shown: Shown::default(),
+            end: Rect::default(),
+            press: Press::default(),
+            end_shown: None,
             keyboard_top: f32::MAX,
             ended: false,
         }
@@ -141,6 +150,26 @@ impl App for Terminal {
         self.process.is_some()
     }
 
+    fn activity(&self) -> Option<Activity> {
+        let busy = self.keyboard.is_some() && self.process.as_ref()?.is_busy();
+        busy.then(|| Activity {
+            name: self.name.to_owned(),
+            detail: "Une commande est en cours".to_owned(),
+            loss: "Les commandes en cours seront arrêtées.".to_owned(),
+        })
+    }
+
+    fn needs(&self) -> Needs {
+        Needs {
+            keyboard: self.keyboard.is_some(),
+            ..Needs::default()
+        }
+    }
+
+    fn quit(&mut self) {
+        self.process = None;
+    }
+
     fn set_look(&mut self, look: Look, height: f32) {
         let style = text::TERMINAL.grown(look.size.factor());
         let (rows, columns) = dimensions(height, style, self.keyboard.is_some());
@@ -187,6 +216,13 @@ impl App for Terminal {
 
     fn touch(&mut self, touch: Touch, _phone: &mut Phone) {
         let top = self.keyboard_top;
+        if self.press.handle(touch, &[self.end]).is_some() {
+            self.back = 0;
+            return;
+        }
+        if self.press.current().is_some() {
+            return;
+        }
         let scrolling = self.drag.is_some_and(|(finger, ..)| finger == touch.finger);
         match &mut self.keyboard {
             Some(keyboard) if !scrolling && (touch.at.y >= top || touch.phase != Phase::Down) => {
@@ -203,6 +239,13 @@ impl App for Terminal {
             self.shown = Shown::default();
         }
         let back = self.back.min(self.grid.history());
+        let wanted = (back > 0).then(|| self.press.current().is_some());
+        let button_changed = full || wanted != self.end_shown;
+        if button_changed {
+            // Le texte sous le bouton est à refaire.
+            self.shown = Shown::default();
+            self.end = Rect::default();
+        }
         let cursor = self
             .grid
             .cursor()
@@ -221,7 +264,26 @@ impl App for Terminal {
         self.shown.lines = self.grid.view(back).map(<[_]>::to_vec).collect();
         self.shown.cursor = cursor;
 
-        self.keyboard_top = canvas.height() - keyboard::HEIGHT;
+        self.keyboard_top = canvas.height()
+            - if self.keyboard.is_some() {
+                keyboard::HEIGHT
+            } else {
+                0.0
+            };
+        self.end_shown = wanted;
+        if let Some(pressed) = wanted {
+            let bottom = self.keyboard_top;
+            let button = bottom - MARGIN - TOUCH;
+            // La bande commence entre deux lignes, pour n'en couper aucune.
+            let line = self.style.line;
+            let start = TOP + PADDING;
+            let band = start + ((button - 8.0 - start) / line).floor() * line;
+            let band = Rect::new(0.0, band, WIDTH, bottom - band);
+            canvas.fill(band, theme::BACKGROUND);
+            self.end = Rect::new(MARGIN, button, WIDTH - 2.0 * MARGIN, TOUCH);
+            let (icon, label) = (Some(icons::DOWN), "Revenir à la fin");
+            widgets::button(canvas, self.end, Kind::Secondary, icon, label, pressed);
+        }
         if let Some(keyboard) = &self.keyboard
             && (full || self.keyboard_changed)
         {

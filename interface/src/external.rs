@@ -11,14 +11,17 @@ use std::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::{fs::FileExt, process::CommandExt},
     },
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
 use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
-    protocol::{FromApp, Header, SIZE, ToApp, post, receive},
+    protocol::{
+        About, Access, Activity, FromApp, Header, INTERNET, Needs, Outcome, SIZE, ToApp, post,
+        receive,
+    },
     theme::{self, Look, Rgb},
     widgets::Touch,
 };
@@ -29,11 +32,12 @@ use nix::{
         signal::{Signal, killpg},
         socket::{AddressFamily, SockFlag, SockType, socketpair},
     },
-    unistd::{Pid, getppid},
+    unistd::{Gid, Pid, Uid, getppid, setgid, setgroups, setuid},
 };
 
 use crate::{
-    app::{App, Request, TOP},
+    access::{INTERNET_GROUP, cut_network, is_enforced},
+    app::{App, Order, Request, TOP},
     log::log,
     packages::{Package, data_folder},
     phone::Phone,
@@ -57,12 +61,18 @@ pub struct External {
     package: Package,
     link: Option<Link>,
     header: Header,
-    busy: bool,
+    activity: Option<Activity>,
+    needs: Needs,
+    /// Ce qu'elle a enregistré, en une phrase.
+    kept: String,
     visible: bool,
+    /// L'utilisateur la ferme : sa fin est attendue.
+    closing: bool,
     requests: Vec<Request>,
     /// Une réponse est attendue avant ce moment.
     answer_before: Option<Instant>,
     look: Look,
+    access: Access,
     /// Copie de la dernière image, et taille d'une ligne.
     image: Vec<Rgb>,
     width: usize,
@@ -84,11 +94,15 @@ impl External {
             header: Header::new(&package.name),
             package,
             link: None,
-            busy: false,
+            activity: None,
+            needs: Needs::default(),
+            kept: String::new(),
             visible: false,
+            closing: false,
             requests: Vec::new(),
             answer_before: None,
             look,
+            access: Access::default(),
             image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
             width,
             changed: 0..0,
@@ -115,24 +129,38 @@ impl External {
             .env("HOME", &folder)
             .env(SIZE, format!("{}x{height}", self.width))
             .current_dir(&folder)
-            .uid(user)
-            .gid(user)
             .process_group(0)
             .stdin(Stdio::from(theirs))
             .stdout(Stdio::from(screen.try_clone()?))
             .stderr(errors);
+        match self.access {
+            Access::Unknown => {}
+            Access::Refused => drop(command.env(INTERNET, "non")),
+            Access::Allowed => drop(command.env(INTERNET, "oui")),
+        }
         let parent = std::process::id();
+        let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
+        let groups = [Gid::from_raw(INTERNET_GROUP)];
+        let online = self.access == Access::Allowed;
+        let filtered = !online && is_enforced();
         // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
-        // permises. La closure ne fait que prctl(2) et getppid(2), et n'alloue pas :
+        // permises. La closure ne fait que des appels système directs, et n'alloue pas :
         // convertir un errno ou un `ErrorKind` en io::Error ne réserve pas de mémoire.
         unsafe {
             command.pre_exec(move || {
+                // Les groupes et l'utilisateur d'abord : après, l'appli n'en a plus le droit.
+                setgroups(if online { &groups } else { &[] })?;
+                setgid(group)?;
+                setuid(user)?;
                 set_no_new_privs()?;
                 // Une appli bloquée ne doit pas survivre à l'interface.
                 set_pdeathsig(Signal::SIGKILL)?;
                 // L'interface a pu mourir juste avant cet appel.
                 if getppid().as_raw().cast_unsigned() != parent {
                     return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                if filtered {
+                    cut_network()?;
                 }
                 Ok(())
             });
@@ -143,6 +171,19 @@ impl External {
             socket: ours,
             screen,
         })
+    }
+
+    fn launch(&mut self) {
+        match self.start() {
+            Ok(link) => {
+                self.link = Some(link);
+                self.post(ToApp::Look(self.look));
+            }
+            Err(e) => {
+                log(&format!("{} : {e}", self.package.id));
+                self.requests.push(Request::Crashed(false));
+            }
+        }
     }
 
     fn post(&mut self, message: ToApp) {
@@ -164,13 +205,18 @@ impl External {
             let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
         }
         let status = link.child.wait();
+        let ended = status.as_ref().is_ok_and(ExitStatus::success);
         let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
+        let reason = if self.closing { "fermee" } else { reason };
         log(&format!("{} {reason} ({status})", self.package.id));
-        self.busy = false;
+        let busy = self.activity.take().is_some();
+        self.needs = Needs::default();
         self.answer_before = None;
         self.header = Header::new(&self.package.name);
-        if self.visible {
+        if std::mem::take(&mut self.closing) || ended {
             self.requests.push(Request::Home);
+        } else {
+            self.requests.push(Request::Crashed(busy));
         }
     }
 
@@ -202,10 +248,20 @@ impl External {
             FromApp::Header(header) => self.header = header,
             FromApp::Frame(rows) => self.receive_image(&rows)?,
             FromApp::Hidden => {}
-            FromApp::Busy(busy) => self.busy = busy,
+            FromApp::Activity(activity) => self.activity = activity,
+            FromApp::Needs(needs) => self.needs = needs,
+            FromApp::Kept(sentence) => self.kept = sentence,
+            FromApp::Ring => self.requests.push(Request::Ring),
             FromApp::Vibrate(time) => self.requests.push(Request::Vibrate(time)),
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),
+            FromApp::AskNetwork(reason) => self.requests.push(Request::Network(reason)),
+            FromApp::Ask(wanted) => self.requests.push(Request::Store(Order::Ask(wanted))),
+            FromApp::Install(from) => self.requests.push(Request::Store(Order::Install(from))),
+            FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
+            FromApp::Open(id) => self.requests.push(Request::Store(Order::Open(id))),
+            FromApp::About(id) => self.requests.push(Request::Store(Order::About(id))),
+            FromApp::Wifi => self.requests.push(Request::Store(Order::Wifi)),
         }
         Ok(())
     }
@@ -228,8 +284,31 @@ impl App for External {
         self.header.clone()
     }
 
-    fn is_running(&self) -> bool {
-        self.busy
+    fn activity(&self) -> Option<Activity> {
+        self.activity.clone()
+    }
+
+    fn needs(&self) -> Needs {
+        self.needs
+    }
+
+    fn kept(&self) -> String {
+        self.kept.clone()
+    }
+
+    fn quit(&mut self) {
+        if self.link.is_some() {
+            self.closing = true;
+            self.activity = None;
+            self.post(ToApp::Close);
+            self.answer_before = Some(Instant::now() + PATIENCE);
+        }
+    }
+
+    fn relaunch(&mut self) {
+        if self.link.is_none() {
+            self.launch();
+        }
     }
 
     fn set_look(&mut self, look: Look, _height: f32) {
@@ -237,20 +316,52 @@ impl App for External {
         self.post(ToApp::Look(look));
     }
 
+    fn set_access(&mut self, access: Access) {
+        let online = self.access == Access::Allowed;
+        if self.access == access {
+            return;
+        }
+        self.access = access;
+        if online == (access == Access::Allowed) {
+            self.refuse_network();
+            return;
+        }
+        // Les droits d'un programme se décident à son lancement.
+        let needed = self.link.is_some() && (self.visible || self.activity.is_some());
+        self.closing = true;
+        self.stop("relancee");
+        self.closing = false;
+        self.requests.clear();
+        if needed {
+            self.launch();
+            if self.visible {
+                self.post(ToApp::Show);
+            }
+        }
+    }
+
+    fn refuse_network(&mut self) {
+        self.post(ToApp::Network(false));
+    }
+
+    fn packages_changed(&mut self, outcome: Outcome) {
+        self.post(ToApp::Packages(outcome));
+    }
+
+    fn describe(&mut self, about: About) {
+        self.post(ToApp::About(about));
+    }
+
     fn open(&mut self) {
         self.visible = true;
+        if self.closing {
+            // Elle n'a pas fini de se fermer, et on la veut de nouveau.
+            self.stop("fermee");
+            self.requests.clear();
+        }
         if self.link.is_none() {
             self.image.fill(theme::BACKGROUND.rgb(self.look.day));
-            match self.start() {
-                Ok(link) => {
-                    self.link = Some(link);
-                    self.post(ToApp::Look(self.look));
-                }
-                Err(e) => {
-                    log(&format!("{} : {e}", self.package.id));
-                    self.requests.push(Request::Home);
-                }
-            }
+            self.launch();
         }
         self.post(ToApp::Show);
     }
@@ -339,7 +450,6 @@ impl App for External {
 
 impl Drop for External {
     fn drop(&mut self) {
-        self.visible = false;
         self.stop("fermee");
     }
 }

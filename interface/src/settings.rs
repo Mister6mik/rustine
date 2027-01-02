@@ -4,19 +4,23 @@ use std::{path::Path, time::Instant};
 
 use commun::wifi::{self, Name};
 use nix::sys::statvfs::statvfs;
+use son::{LOUDEST, Sound};
 
 use crate::{
-    app::{App, TOP},
+    access::is_enforced,
+    app::{App, Place, TOP},
+    code_panel::CodePanel,
     packages::data_is_mounted,
-    page::{Button, End, Hit, Item, Lead, Page, Row},
+    page::{Button, End, Gauge, Hit, Item, Lead, Page, Row},
     phone::{Phone, Stop, battery_state},
-    preferences::{Colors, Preferences},
+    preferences::{Colors, Preferences, Sleep},
+    shade::{brightness_percent, volume_percent},
     wifi::Panel,
 };
 use appli::{
     canvas::Canvas,
     icons::{self, Icon},
-    protocol::Header,
+    protocol::{Header, Needs},
     theme::{self, Size},
     widgets::{Kind, Touch},
 };
@@ -26,7 +30,15 @@ use appli::{
 enum Action {
     OpenWifi,
     OpenDisplay,
+    OpenSleep,
+    OpenCode,
+    OpenNetwork,
+    /// Donner ou retirer internet à l'appli de ce rang.
+    Network(usize),
+    Sleep(Sleep),
+    OpenSound,
     ToggleVibration,
+    Listen,
     Stop(Stop),
     Colors(Colors),
     Size(Size),
@@ -39,6 +51,10 @@ enum Inner {
     Nothing,
     Wifi(Box<Panel>),
     Display,
+    Sleep,
+    Code(Box<CodePanel>),
+    Network,
+    Sound,
 }
 
 /// L'écran des réglages.
@@ -49,6 +65,8 @@ pub struct Settings {
     height: f32,
     /// Octets utilisés et total de `/data`, s'il existe.
     storage: Option<(u64, u64)>,
+    /// L'écran a été demandé d'ailleurs : la flèche y ramène.
+    direct: bool,
     /// Un écran vient de s'ouvrir ou de se fermer.
     redraw: bool,
 }
@@ -65,6 +83,20 @@ impl Settings {
         match action {
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
+            Action::OpenSleep => self.show(Inner::Sleep),
+            Action::OpenCode => self.show(Inner::Code(Box::default())),
+            Action::OpenSound => self.show(Inner::Sound),
+            Action::Listen => phone.play(Sound::Ring),
+            Action::OpenNetwork => self.show(Inner::Network),
+            Action::Network(index) => {
+                if let Some(grant) = phone.grants().all().get(index).cloned() {
+                    phone.grant(&grant.id, &grant.name, !grant.allowed);
+                }
+            }
+            Action::Sleep(sleep) => phone.set_preferences(Preferences {
+                sleep,
+                ..preferences
+            }),
             Action::Stop(stop) => phone.wanted_stop = Some(stop),
             Action::ToggleVibration => {
                 phone.set_preferences(Preferences {
@@ -99,9 +131,22 @@ impl App for Settings {
         match &self.inner {
             Inner::Nothing => Header::new(self.name()),
             Inner::Wifi(panel) => panel.header(),
+            Inner::Code(_) => CodePanel::header(),
             Inner::Display => Header {
                 back: true,
                 ..Header::new("Affichage")
+            },
+            Inner::Network => Header {
+                back: true,
+                ..Header::new("Accès à internet")
+            },
+            Inner::Sound => Header {
+                back: true,
+                ..Header::new("Son et vibration")
+            },
+            Inner::Sleep => Header {
+                back: true,
+                ..Header::new("Mise en veille")
             },
         }
     }
@@ -110,12 +155,31 @@ impl App for Settings {
         let stays = match &mut self.inner {
             Inner::Nothing => return false,
             Inner::Wifi(panel) => panel.back(),
-            Inner::Display => false,
+            Inner::Code(panel) => panel.back(),
+            Inner::Display | Inner::Sleep | Inner::Network | Inner::Sound => false,
         };
+        if !stays && self.direct {
+            return false;
+        }
         if !stays {
             self.show(Inner::Nothing);
         }
         true
+    }
+
+    fn go_to(&mut self, place: Place) {
+        self.direct = true;
+        self.show(match place {
+            Place::Wifi => Inner::Wifi(Box::default()),
+            Place::Display => Inner::Display,
+        });
+    }
+
+    fn needs(&self) -> Needs {
+        Needs {
+            keyboard: matches!(&self.inner, Inner::Wifi(panel) if panel.is_typing()),
+            ..Needs::default()
+        }
     }
 
     fn action(&mut self) {
@@ -126,8 +190,10 @@ impl App for Settings {
 
     fn sleep(&mut self) {
         self.page.release();
-        if let Inner::Wifi(panel) = &mut self.inner {
-            panel.release();
+        match &mut self.inner {
+            Inner::Wifi(panel) => panel.release(),
+            Inner::Code(panel) => panel.release(),
+            _ => {}
         }
     }
 
@@ -149,19 +215,26 @@ impl App for Settings {
     }
 
     fn close(&mut self) {
+        self.direct = false;
         self.show(Inner::Nothing);
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
-        if let Inner::Wifi(panel) = &mut self.inner {
-            panel.touch(touch, self.height);
-            return;
+        match &mut self.inner {
+            Inner::Wifi(panel) => {
+                panel.touch(touch, self.height);
+                return;
+            }
+            Inner::Code(panel) => {
+                panel.touch(touch, phone);
+                return;
+            }
+            _ => {}
         }
         match self.page.touch(touch) {
             Some(Hit::Chosen(action)) => self.act(action, phone),
-            // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Some(Hit::Slid(level)) => phone.set_brightness((level * 255.0) as u8),
+            Some(Hit::Slid(gauge, level)) => slide(phone, gauge, level),
+            Some(Hit::Released(gauge)) => release(phone, gauge),
             None => {}
         }
     }
@@ -174,11 +247,130 @@ impl App for Settings {
                 panel.draw(canvas, full);
                 return;
             }
+            Inner::Code(panel) => {
+                panel.draw(canvas, phone, full);
+                return;
+            }
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Display => display_items(phone),
+            Inner::Sleep => sleep_items(phone),
+            Inner::Network => network_items(phone),
+            Inner::Sound => sound_items(phone),
         };
         self.page.set(items);
         self.page.draw(canvas, (TOP, self.height), full);
+    }
+}
+
+/// Le doigt fait glisser un curseur.
+pub fn slide(phone: &mut Phone, gauge: Gauge, position: f32) {
+    match gauge {
+        Gauge::Brightness => phone.set_brightness(brightness_level(position)),
+        Gauge::Volume => {
+            // Entre 0 et 10 : la conversion est exacte.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let volume = (position * f32::from(LOUDEST)).round() as u8;
+            phone.set_volume(volume);
+        }
+    }
+}
+
+/// Le doigt quitte un curseur.
+pub fn release(phone: &mut Phone, gauge: Gauge) {
+    if gauge == Gauge::Volume {
+        phone.keep_volume();
+    }
+}
+
+fn sound_items(phone: &Phone) -> Vec<Item<Action>> {
+    let vibration = phone.preferences().vibration;
+    let state = if vibration {
+        "Activée"
+    } else {
+        "Désactivée, l'écran s'allume à la place"
+    };
+    let row = Row::new("Vibration", state, Action::ToggleVibration);
+    vec![
+        Item::Slider(Gauge::Volume, volume_percent(phone)),
+        Item::Text(
+            "Pour le minuteur et les alertes. Les boutons sur le côté le règlent aussi. À zéro, \
+             le téléphone reste muet, même quand le minuteur est terminé."
+                .to_owned(),
+            theme::TEXT_SOFT,
+        ),
+        Item::Rows(vec![row.icon(icons::VIBRATION).end(End::Switch(vibration))]),
+        Item::Buttons(vec![Button {
+            label: "Écouter la sonnerie",
+            icon: Some(icons::SOUND),
+            kind: Kind::Secondary,
+            action: Action::Listen,
+        }]),
+    ]
+}
+
+/// Luminosité de l'écran pour cette position du curseur.
+fn brightness_level(position: f32) -> u8 {
+    // Entre 0 et 255 : la conversion est exacte à l'arrondi près.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let level = (position * 255.0) as u8;
+    level
+}
+
+fn sleep_items(phone: &Phone) -> Vec<Item<Action>> {
+    let chosen = phone.preferences().sleep;
+    let rows = Sleep::ALL.map(|sleep| Row {
+        lead: Lead::Choice(sleep == chosen),
+        ..Row::new(sleep.name(), "", Action::Sleep(sleep))
+    });
+    let explanation = if chosen == Sleep::Never {
+        "L'écran reste allumé jusqu'à un appui sur Power. La batterie se vide plus vite."
+    } else {
+        "L'écran s'assombrit 10 secondes avant. Touche-le pour le garder allumé."
+    };
+    vec![
+        Item::Rows(rows.into()),
+        Item::Text(explanation.to_owned(), theme::TEXT_SOFT),
+    ]
+}
+
+fn network_items(phone: &Phone) -> Vec<Item<Action>> {
+    let soft = theme::TEXT_SOFT;
+    let grants = phone.grants().all();
+    let mut items = Vec::new();
+    if grants.is_empty() {
+        items.push(Item::Text(
+            "Aucune appli ne l'a demandé.".to_owned(),
+            theme::TEXT,
+        ));
+    } else {
+        let rows = grants.iter().enumerate().map(|(index, grant)| {
+            let state = if grant.allowed {
+                "Autorisé"
+            } else {
+                "Refusé"
+            };
+            Row::new(&grant.name, state, Action::Network(index)).end(End::Switch(grant.allowed))
+        });
+        items.push(Item::Rows(rows.collect()));
+    }
+    let explanation = if is_enforced() {
+        "Une appli demande la première fois qu'elle en a besoin. Sans ton accord, elle ne peut \
+         pas se connecter. Changer d'avis la relance si elle est ouverte."
+    } else {
+        "Le noyau de ce téléphone ne sait pas bloquer internet pour une seule appli. Une appli \
+         qui n'attend pas ton accord pourrait se connecter."
+    };
+    items.push(Item::Text(explanation.to_owned(), soft));
+    items
+}
+
+/// Qui a internet, en une phrase.
+fn network_state(phone: &Phone) -> String {
+    let mut allowed = phone.grants().all().iter().filter(|grant| grant.allowed);
+    match (allowed.next(), allowed.count()) {
+        (None, _) => "Aucune appli".to_owned(),
+        (Some(only), 0) => only.name.clone(),
+        (Some(_), others) => format!("{} applis", others + 1),
     }
 }
 
@@ -202,10 +394,15 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
         },
     );
     let preferences = phone.preferences();
-    let vibration = if preferences.vibration {
+    let sound = match (preferences.volume, preferences.vibration) {
+        (0, true) => "Silencieux, avec vibration".to_owned(),
+        (0, false) => "Silencieux, sans vibration".to_owned(),
+        _ => format!("Volume {} %", volume_percent(phone)),
+    };
+    let code = if phone.code().is_some() {
         "Activé"
     } else {
-        "Désactivé, l'écran s'allume à la place"
+        "Désactivé"
     };
     let colors = match preferences.colors {
         Colors::Automatic => "Automatique",
@@ -233,9 +430,30 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             Row::new("Affichage", display, Action::OpenDisplay)
                 .icon(icons::SUN)
                 .end(End::Open),
-            Row::new("Vibration", vibration, Action::ToggleVibration)
-                .icon(icons::VIBRATION)
-                .end(End::Switch(preferences.vibration)),
+            Row::new(
+                "Mise en veille",
+                preferences.sleep.name(),
+                Action::OpenSleep,
+            )
+            .icon(icons::MOON)
+            .end(End::Open),
+            Row::new("Code de verrouillage", code, Action::OpenCode)
+                .icon(icons::LOCK)
+                .end(End::Open),
+            Row::new(
+                "Accès à internet",
+                network_state(phone),
+                Action::OpenNetwork,
+            )
+            .icon(icons::GLOBE)
+            .end(End::Open),
+            Row::new("Son et vibration", sound, Action::OpenSound)
+                .icon(if preferences.volume > 0 {
+                    icons::SOUND
+                } else {
+                    icons::MUTE
+                })
+                .end(End::Open),
             Row::new(
                 "Installer une version",
                 version,
@@ -267,13 +485,13 @@ fn display_items(phone: &Phone) -> Vec<Item<Action>> {
         exactly: Some(size.factor()),
         ..Row::new(size_name(size), "", Action::Size(size))
     });
-    let level = percent(phone.brightness().into(), 255);
+    let level = brightness_percent(phone);
     vec![
         Item::Heading("Couleurs".to_owned()),
         Item::Rows(colors.into()),
         Item::Heading("Taille du texte".to_owned()),
         Item::Rows(sizes.into()),
-        Item::Slider("Luminosité", level),
+        Item::Slider(Gauge::Brightness, level),
     ]
 }
 
@@ -286,7 +504,7 @@ fn size_name(size: Size) -> &'static str {
 }
 
 /// Le Wi-Fi en une phrase.
-fn wifi_state(state: Option<&wifi::State>) -> String {
+pub fn wifi_state(state: Option<&wifi::State>) -> String {
     let Some(state) = state else {
         return "Indisponible".to_owned();
     };

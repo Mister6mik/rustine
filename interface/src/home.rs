@@ -1,5 +1,7 @@
 //! Écran d'accueil : l'heure en grand, puis les applis à portée de pouce.
 
+use std::time::{Duration, Instant};
+
 use crate::{
     app::{App, BAR},
     phone::Phone,
@@ -9,15 +11,23 @@ use appli::{
     clock::Clock,
     icons, text,
     theme::{self, MARGIN},
-    widgets::{Phase, Press, Touch},
+    widgets::{Press, Touch},
 };
 
 const TILE: (f32, f32) = (158.0, 112.0);
 const GAP: f32 = 12.0;
 /// Tuiles par page : au-delà, on glisse vers la page suivante.
 const PAGE: usize = 8;
-/// Distance horizontale à parcourir pour changer de page.
-const SWIPE: f32 = 60.0;
+
+/// Temps à garder le doigt sur une tuile ouverte pour fermer son appli.
+const HOLD: Duration = Duration::from_millis(500);
+
+/// Ce que l'utilisateur veut faire d'une appli, par son numéro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Open(usize),
+    Close(usize),
+}
 
 /// Ce qui est affiché. L'écran est redessiné quand cela change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,31 +47,73 @@ pub struct Home {
     places: Vec<Rect>,
     page: usize,
     pages: usize,
-    /// Doigt posé, et où.
-    start: Option<(usize, f32)>,
+    /// Tuile tenue, et moment où son appli se ferme.
+    held: Option<(usize, Instant)>,
 }
 
 impl Home {
-    /// Traite un toucher. Renvoie le numéro de l'appli à ouvrir.
-    pub fn touch(&mut self, touch: Touch) -> Option<usize> {
+    /// Traite un toucher. Renvoie l'appli à ouvrir.
+    pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
         let chosen = self.press.handle(touch, &self.places);
-        match (touch.phase, self.start) {
-            (Phase::Down, None) => self.start = Some((touch.finger, touch.at.x)),
-            (Phase::Up, Some((finger, start))) if finger == touch.finger => {
-                self.start = None;
-                let moved = touch.at.x - start;
-                if moved <= -SWIPE && self.page + 1 < self.pages {
-                    self.page += 1;
-                    return None;
-                }
-                if moved >= SWIPE && self.page > 0 {
-                    self.page -= 1;
-                    return None;
-                }
-            }
-            _ => {}
+        let pressed = self.press.current();
+        if self.held.map(|(index, _)| index) != pressed {
+            self.held = pressed.map(|index| (index, Instant::now() + HOLD));
         }
-        Some(self.page * PAGE + chosen?)
+        Some(Choice::Open(self.page * PAGE + chosen?))
+    }
+
+    /// Vrai s'il y a une page après celle-ci, ou avant.
+    pub fn has_page(&self, next: bool) -> bool {
+        if next {
+            self.page + 1 < self.pages
+        } else {
+            self.page > 0
+        }
+    }
+
+    /// Passe à la page d'après, ou d'avant.
+    pub fn turn(&mut self, next: bool) {
+        if self.has_page(next) {
+            self.page = if next { self.page + 1 } else { self.page - 1 };
+        }
+    }
+
+    /// Haut et bas des tuiles : le reste ne change pas d'une page à l'autre.
+    pub fn band(&self, height: f32) -> (f32, f32) {
+        let bottom = self.bottom(height);
+        let height: f32 = (0..PAGE / 2).map(|_| TILE.1 + GAP).sum();
+        (bottom - height, bottom + 2.0)
+    }
+
+    /// Place de la tuile de cette appli, si elle est affichée.
+    pub fn place(&self, index: usize) -> Option<Rect> {
+        let index = index.checked_sub(self.page * PAGE)?;
+        self.places.get(index).copied()
+    }
+
+    /// Moment où `tick` doit être appelé.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.held.map(|(_, when)| when)
+    }
+
+    /// Renvoie l'appli à fermer, si sa tuile est tenue assez longtemps.
+    pub fn tick(&mut self, apps: &[Box<dyn App>]) -> Option<Choice> {
+        let (index, when) = self.held?;
+        if when > Instant::now() {
+            return None;
+        }
+        self.held = None;
+        let index = self.page * PAGE + index;
+        apps.get(index).filter(|app| app.is_running())?;
+        // Lever le doigt ne doit plus ouvrir l'appli.
+        self.release();
+        Some(Choice::Close(index))
+    }
+
+    /// Oublie les doigts posés.
+    pub fn release(&mut self) {
+        self.press = Press::default();
+        self.held = None;
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, apps: &[Box<dyn App>], full: bool) {
@@ -78,17 +130,7 @@ impl Home {
         }
         let height = canvas.height();
         canvas.fill(Rect::new(0.0, BAR, WIDTH, height - BAR), theme::BACKGROUND);
-        let clock = &shown.clock;
-        canvas.text(
-            at(MARGIN, BAR + 48.0),
-            text::HOUR,
-            theme::TEXT,
-            &clock.time(),
-        );
-        let date = at(MARGIN, BAR + 136.0);
-        let day = clock.date();
-        let style = canvas.fitted(text::LABEL, &day, WIDTH - 2.0 * MARGIN);
-        canvas.text(date, style, theme::TEXT_SOFT, &day);
+        draw_clock(canvas, &shown.clock);
 
         let apps: Vec<_> = apps.iter().skip(self.page * PAGE).take(PAGE).collect();
         self.places = places(apps.len(), self.bottom(height));
@@ -125,6 +167,17 @@ impl Home {
             canvas.disc(at(x(page), y), radius, color);
         }
     }
+}
+
+/// L'heure en grand et la date. Renvoie le bas de la date.
+pub fn draw_clock(canvas: &mut Canvas, clock: &Clock) -> f32 {
+    let hour = at(MARGIN, BAR + 48.0);
+    canvas.text(hour, text::HOUR, theme::TEXT, &clock.time());
+    let date = at(MARGIN, BAR + 136.0);
+    let day = clock.date();
+    let style = canvas.fitted(text::LABEL, &day, WIDTH - 2.0 * MARGIN);
+    canvas.text(date, style, theme::TEXT_SOFT, &day);
+    date.y + style.line
 }
 
 fn tile(canvas: &mut Canvas, rect: Rect, app: &dyn App, pressed: bool) {
