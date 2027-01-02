@@ -1,171 +1,288 @@
-//! Écran d'accueil : l'heure en grand, puis les applis à portée de pouce.
+//! Écran d'accueil : l'heure en grand, les applis choisies, toujours à la même place, et la
+//! barre qui mène à toutes les autres.
 
 use std::time::{Duration, Instant};
 
 use crate::{
-    app::{App, BAR},
+    app::BAR,
+    desk::{Entry, PLACES},
+    family,
     phone::Phone,
 };
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
     clock::Clock,
-    icons, text,
-    theme::{self, MARGIN},
-    widgets::{Press, Touch},
+    icons,
+    scroll::Scroll,
+    text::{self, Style},
+    theme::{self, MARGIN, Size},
+    widgets::{Phase, Press, Touch},
 };
 
-const TILE: (f32, f32) = (158.0, 112.0);
-const GAP: f32 = 12.0;
-/// Tuiles par page : au-delà, on glisse vers la page suivante.
-const PAGE: usize = 8;
+/// Hauteur de la barre de recherche, et espace entre elle et les applis.
+pub const SEARCH: f32 = 56.0;
+const ABOVE: f32 = 24.0;
+/// Espace entre deux rangées d'applis, et entre une icône et son nom.
+const ROWS: f32 = 16.0;
+const UNDER: f32 = 6.0;
 
-/// Temps à garder le doigt sur une tuile ouverte pour fermer son appli.
-const HOLD: Duration = Duration::from_millis(500);
+/// Temps à garder le doigt sur une appli pour voir ce qu'on peut en faire.
+pub const HOLD: Duration = Duration::from_millis(500);
 
-/// Ce que l'utilisateur veut faire d'une appli, par son numéro.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ce que l'utilisateur veut faire.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Choice {
-    Open(usize),
-    Close(usize),
+    /// Ouvrir l'appli de ce numéro, dont l'icône est à cette place.
+    Open(usize, Rect),
+    /// Voir ce qu'on peut en faire.
+    Sheet(usize),
+    /// Voir toutes les applis.
+    All(Rect),
+}
+
+/// Mesures d'une grille d'applis.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub columns: usize,
+    /// Largeur et hauteur d'une case, et côté de son icône.
+    pub cell: (f32, f32),
+    pub side: f32,
+    pub name: Style,
+    /// Espace entre deux colonnes, et entre deux rangées.
+    pub gaps: (f32, f32),
+}
+
+impl Grid {
+    /// Grille qui remplit la largeur de l'écran.
+    pub fn new(canvas: &Canvas, columns: u8, side: f32, name: Style) -> Self {
+        let count = f32::from(columns.max(1));
+        let room = WIDTH - 2.0 * MARGIN;
+        let wide = if columns > 3 { 0.0 } else { 12.0 };
+        let width = (room - wide * (count - 1.0)) / count;
+        Self {
+            columns: usize::from(columns.max(1)),
+            cell: (width, side + UNDER + canvas.line(name)),
+            side,
+            name,
+            gaps: (wide, ROWS),
+        }
+    }
+
+    /// Celle de l'accueil, selon la taille du texte.
+    pub fn of_home(canvas: &Canvas) -> Self {
+        if canvas.look().size == Size::Largest {
+            Self::new(canvas, 2, 68.0, text::BODY_STRONG)
+        } else {
+            Self::new(canvas, 3, 60.0, text::BODY_STRONG)
+        }
+    }
+
+    /// Hauteur de toutes les rangées.
+    pub fn height(&self, count: usize) -> f32 {
+        let rows = count.div_ceil(self.columns);
+        let height: f32 = (0..rows).map(|_| self.cell.1 + self.gaps.1).sum();
+        (height - self.gaps.1).max(0.0)
+    }
+
+    /// Places de `count` cases, dont la première est à `top`.
+    pub fn places(&self, count: usize, top: f32) -> Vec<Rect> {
+        let mut places = Vec::new();
+        let (mut x, mut y) = (MARGIN, top);
+        for index in 1..=count {
+            places.push(Rect::new(x, y, self.cell.0, self.cell.1));
+            if index % self.columns == 0 {
+                (x, y) = (MARGIN, y + self.cell.1 + self.gaps.1);
+            } else {
+                x += self.cell.0 + self.gaps.0;
+            }
+        }
+        places
+    }
+
+    /// Place de l'icône d'une case.
+    pub fn icon(&self, cell: Rect) -> Rect {
+        let x = cell.x + (cell.w - self.side) / 2.0;
+        Rect::new(x, cell.y, self.side, self.side)
+    }
+
+    /// Une appli dans sa case.
+    pub fn draw(&self, canvas: &mut Canvas, cell: Rect, entry: &Entry, pressed: bool) {
+        let paper = if pressed {
+            let around = Rect::new(cell.x, cell.y - 6.0, cell.w, cell.h + 10.0);
+            canvas.rounded(around, theme::RADIUS, theme::SURFACE_HIGH);
+            theme::SURFACE_HIGH
+        } else {
+            theme::BACKGROUND
+        };
+        let place = self.icon(cell);
+        family::tile(canvas, place, &entry.icon, entry.family.paper());
+        if entry.running {
+            family::dot(canvas, place, paper);
+        }
+        // Un peu d'air : deux noms longs ne doivent pas se toucher.
+        let room = cell.w - 6.0;
+        let style = canvas.fitted(self.name, &entry.name, room);
+        let under = self.side + UNDER;
+        let name = Rect::new(cell.x, cell.y + under, cell.w, cell.h - under);
+        canvas.centered(name, style, theme::TEXT, &entry.name);
+    }
+}
+
+/// Place de la barre de recherche, en bas.
+pub fn search_place(bottom: f32) -> Rect {
+    let top = bottom - MARGIN - SEARCH;
+    Rect::new(MARGIN, top, WIDTH - 2.0 * MARGIN, SEARCH)
+}
+
+/// Un cadre arrondi : un trait, et le fond de l'écran dedans.
+pub fn frame(canvas: &mut Canvas, place: Rect, border: theme::Color, paper: theme::Color) {
+    canvas.rounded(place, theme::RADIUS, border);
+    canvas.rounded(place.inset(2.0), theme::RADIUS - 2.0, paper);
+}
+
+/// La barre qui mène à toutes les applis.
+pub fn draw_search(canvas: &mut Canvas, place: Rect, label: &str, pressed: bool) {
+    let (border, paper, ink) = if pressed {
+        (theme::TEXT, theme::TEXT, theme::BACKGROUND)
+    } else {
+        (theme::OUTLINE, theme::BACKGROUND, theme::TEXT)
+    };
+    frame(canvas, place, border, paper);
+    let middle = place.center().y;
+    let left = place.x + MARGIN;
+    icons::draw(canvas, &icons::SEARCH, at(left, middle - 12.0), 24.0, ink);
+    let right = place.x + place.w - MARGIN - 24.0;
+    icons::draw(canvas, &icons::GRID, at(right, middle - 12.0), 24.0, ink);
+    let (x, room) = (left + 36.0, right - left - 48.0);
+    let style = canvas.fitted(text::LABEL, label, room);
+    canvas.text(at(x, middle - style.line / 2.0), style, ink, label);
 }
 
 /// Ce qui est affiché. L'écran est redessiné quand cela change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Shown {
     clock: Clock,
     pressed: Option<usize>,
-    running: Vec<bool>,
-    page: usize,
+    search: bool,
+    offset: f32,
+    entries: Vec<Option<Entry>>,
 }
 
 /// L'écran d'accueil.
 #[derive(Default)]
 pub struct Home {
     press: Press,
+    scroll: Scroll,
     shown: Option<Shown>,
-    /// Places des tuiles, connues au premier dessin.
-    places: Vec<Rect>,
-    page: usize,
-    pages: usize,
-    /// Tuile tenue, et moment où son appli se ferme.
-    held: Option<(usize, Instant)>,
+    /// Applis et places de leurs cases, en comptant depuis le haut de la page.
+    cells: Vec<(Rect, usize, Rect)>,
+    /// Fenêtre où la page se montre, et hauteur de la page.
+    window: Rect,
+    height: f32,
+    search: Rect,
+    /// Moment où l'appli tenue montre ce qu'on peut en faire.
+    held: Option<Instant>,
 }
 
 impl Home {
-    /// Traite un toucher. Renvoie l'appli à ouvrir.
+    /// Traite un toucher.
     pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
-        let chosen = self.press.handle(touch, &self.places);
-        let pressed = self.press.current();
-        if self.held.map(|(index, _)| index) != pressed {
-            self.held = pressed.map(|index| (index, Instant::now() + HOLD));
+        if self.press.handle(touch, &[self.search]).is_some() {
+            return Some(Choice::All(self.search));
         }
-        Some(Choice::Open(self.page * PAGE + chosen?))
-    }
-
-    /// Vrai s'il y a une page après celle-ci, ou avant.
-    pub fn has_page(&self, next: bool) -> bool {
-        if next {
-            self.page + 1 < self.pages
-        } else {
-            self.page > 0
+        let point = self.scroll.touch(touch, self.window, self.height);
+        if touch.phase == Phase::Down {
+            self.held = Some(Instant::now() + HOLD);
         }
+        self.held = self.held.filter(|_| self.pressed().is_some());
+        let point = point?;
+        let (_, app, icon) = self.cells.iter().find(|(cell, ..)| cell.contains(point))?;
+        let y = icon.y - self.scroll.offset();
+        Some(Choice::Open(*app, Rect { y, ..*icon }))
     }
 
-    /// Passe à la page d'après, ou d'avant.
-    pub fn turn(&mut self, next: bool) {
-        if self.has_page(next) {
-            self.page = if next { self.page + 1 } else { self.page - 1 };
-        }
+    /// Case sous le doigt.
+    fn pressed(&self) -> Option<usize> {
+        let point = self.scroll.held()?;
+        self.cells
+            .iter()
+            .position(|(cell, ..)| cell.contains(point))
     }
 
-    /// Haut et bas des tuiles : le reste ne change pas d'une page à l'autre.
-    pub fn band(&self, height: f32) -> (f32, f32) {
-        let bottom = self.bottom(height);
-        let height: f32 = (0..PAGE / 2).map(|_| TILE.1 + GAP).sum();
-        (bottom - height, bottom + 2.0)
-    }
-
-    /// Place de la tuile de cette appli, si elle est affichée.
-    pub fn place(&self, index: usize) -> Option<Rect> {
-        let index = index.checked_sub(self.page * PAGE)?;
-        self.places.get(index).copied()
+    /// Vrai si un doigt posé ici fait défiler les applis, quand le texte est très grand.
+    pub fn scrolls(&self, start: appli::canvas::Point) -> bool {
+        self.height > self.window.h + 0.5 && self.window.contains(start)
     }
 
     /// Moment où `tick` doit être appelé.
     pub fn deadline(&self) -> Option<Instant> {
-        self.held.map(|(_, when)| when)
+        self.held
     }
 
-    /// Renvoie l'appli à fermer, si sa tuile est tenue assez longtemps.
-    pub fn tick(&mut self, apps: &[Box<dyn App>]) -> Option<Choice> {
-        let (index, when) = self.held?;
-        if when > Instant::now() {
-            return None;
-        }
-        self.held = None;
-        let index = self.page * PAGE + index;
-        apps.get(index).filter(|app| app.is_running())?;
+    /// Renvoie l'appli tenue, si elle l'est depuis assez longtemps.
+    pub fn tick(&mut self) -> Option<Choice> {
+        self.held.take_if(|when| *when <= Instant::now())?;
+        let (_, app, _) = *self.cells.get(self.pressed()?)?;
         // Lever le doigt ne doit plus ouvrir l'appli.
         self.release();
-        Some(Choice::Close(index))
+        Some(Choice::Sheet(app))
     }
 
     /// Oublie les doigts posés.
     pub fn release(&mut self) {
         self.press = Press::default();
+        self.scroll.release();
         self.held = None;
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, apps: &[Box<dyn App>], full: bool) {
-        self.pages = apps.len().div_ceil(PAGE).max(1);
-        self.page = self.page.min(self.pages - 1);
+    pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, full: bool) {
+        let mut entries: Vec<_> = phone.desk.places().map(Option::<&Entry>::cloned).collect();
+        let grid = Grid::of_home(canvas);
+        if grid.columns == 2 {
+            // Les places ne se ressemblent plus : inutile de montrer les vides.
+            entries.retain(Option::is_some);
+        }
+        while entries.last().is_some_and(Option::is_none) {
+            entries.pop();
+        }
+        let height = canvas.height();
+        self.search = search_place(height);
+        self.height = grid.height(entries.len());
+        let bottom = self.search.y - ABOVE;
+        let most = grid.height(if grid.columns == 2 { 6 } else { PLACES });
+        let tall = self.height.min(most);
+        // De quoi laisser voir la pastille de la première rangée.
+        self.window = Rect::new(0.0, bottom - tall, WIDTH, tall);
+
         let shown = Shown {
-            page: self.page,
             clock: phone.status.clock,
-            pressed: self.press.current(),
-            running: apps.iter().map(|app| app.is_running()).collect(),
+            pressed: self.pressed(),
+            search: self.press.current().is_some(),
+            offset: self.scroll.offset(),
+            entries,
         };
         if !full && self.shown.as_ref() == Some(&shown) {
             return;
         }
-        let height = canvas.height();
         canvas.fill(Rect::new(0.0, BAR, WIDTH, height - BAR), theme::BACKGROUND);
         draw_clock(canvas, &shown.clock);
+        draw_search(canvas, self.search, "Chercher une appli", shown.search);
 
-        let apps: Vec<_> = apps.iter().skip(self.page * PAGE).take(PAGE).collect();
-        self.places = places(apps.len(), self.bottom(height));
-        for (index, (rect, app)) in self.places.iter().zip(apps).enumerate() {
-            let pressed = shown.pressed == Some(index);
-            tile(canvas, *rect, app.as_ref(), pressed);
-        }
-        self.dots(canvas, height);
+        self.cells.clear();
+        let places = grid.places(shown.entries.len(), self.window.y);
+        canvas.clipped(self.window.y - 10.0, bottom + 6.0, |canvas| {
+            for (index, (cell, entry)) in places.iter().zip(&shown.entries).enumerate() {
+                let Some(entry) = entry else {
+                    self.cells.push((Rect::default(), 0, Rect::default()));
+                    continue;
+                };
+                self.cells.push((*cell, entry.app, grid.icon(*cell)));
+                let y = cell.y - shown.offset;
+                let pressed = shown.pressed == Some(index);
+                grid.draw(canvas, Rect { y, ..*cell }, entry, pressed);
+            }
+        });
         self.shown = Some(shown);
-    }
-}
-
-impl Home {
-    /// Bas des tuiles. Les points des pages prennent un peu de place.
-    fn bottom(&self, height: f32) -> f32 {
-        height - MARGIN - if self.pages > 1 { 16.0 } else { 0.0 }
-    }
-
-    /// Un point par page, sous les tuiles.
-    fn dots(&self, canvas: &mut Canvas, height: f32) {
-        if self.pages < 2 {
-            return;
-        }
-        let y = height - MARGIN;
-        // Il n'y aura jamais assez de pages pour perdre en précision.
-        #[allow(clippy::cast_precision_loss)]
-        let x = |page: usize| WIDTH / 2.0 + 16.0 * (page as f32 - (self.pages - 1) as f32 / 2.0);
-        for page in 0..self.pages {
-            let (radius, color) = if page == self.page {
-                (5.0, theme::PATCH)
-            } else {
-                (3.0, theme::OUTLINE)
-            };
-            canvas.disc(at(x(page), y), radius, color);
-        }
     }
 }
 
@@ -180,53 +297,24 @@ pub fn draw_clock(canvas: &mut Canvas, clock: &Clock) -> f32 {
     date.y + style.line
 }
 
-fn tile(canvas: &mut Canvas, rect: Rect, app: &dyn App, pressed: bool) {
-    let (paper, ink) = if pressed {
-        (theme::TEXT, theme::BACKGROUND)
-    } else {
-        (theme::SURFACE, theme::TEXT)
-    };
-    canvas.rounded(rect, theme::RADIUS, paper);
-    let inner = rect.inset(MARGIN);
-    icons::draw(canvas, &app.icon(), at(inner.x, inner.y), 28.0, ink);
-    let style = canvas.fitted(text::TILE, app.name(), inner.w);
-    let name = at(inner.x, inner.y + inner.h - style.line);
-    canvas.text(name, style, ink, app.name());
-    if app.is_running() {
-        // La pastille mord le coin, comme dans le logo.
-        let center = at(rect.x + rect.w - 12.0, rect.y + 12.0);
-        canvas.disc(center, 18.0, theme::BACKGROUND);
-        canvas.disc(center, 12.0, theme::PATCH);
-    }
-}
-
-/// Places des tuiles, remplies depuis `bottom`.
-fn places(tiles: usize, bottom: f32) -> Vec<Rect> {
-    let mut row_top = bottom + GAP;
-    for _ in 0..tiles.div_ceil(2) {
-        row_top -= TILE.1 + GAP;
-    }
-    let right = MARGIN + TILE.0 + GAP;
-    let mut places = Vec::new();
-    for index in 0..tiles {
-        let x = if index % 2 == 0 { MARGIN } else { right };
-        places.push(Rect::new(x, row_top, TILE.0, TILE.1));
-        if index % 2 == 1 {
-            row_top += TILE.1 + GAP;
-        }
-    }
-    places
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn tiles_fill_from_the_bottom() {
-        let all = places(3, 764.0);
-        assert_eq!(all.len(), 3);
-        assert_eq!(all.first(), Some(&Rect::new(16.0, 528.0, 158.0, 112.0)));
-        assert_eq!(all.last(), Some(&Rect::new(16.0, 652.0, 158.0, 112.0)));
+    fn twelve_apps_fit_under_the_date() -> Result<(), &'static str> {
+        for size in Size::ALL {
+            let mut canvas = Canvas::new(720, 1560)?;
+            canvas.set_look(theme::Look { day: false, size });
+            let date = draw_clock(&mut canvas, &Clock::at(0));
+            let grid = Grid::of_home(&canvas);
+            let shown = if grid.columns == 2 { 6 } else { PLACES };
+            let top = search_place(780.0).y - ABOVE - grid.height(shown);
+            assert!(top >= date + 8.0, "{size:?} : {top} sous {date}");
+            let places = grid.places(PLACES, top);
+            let right = places.iter().map(|p| p.x + p.w).fold(0.0, f32::max);
+            assert!(right <= WIDTH - MARGIN + 0.1);
+        }
+        Ok(())
     }
 }

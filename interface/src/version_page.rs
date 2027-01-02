@@ -39,6 +39,7 @@ pub enum Exit {
     /// « Plus tard ».
     Settings,
     Wifi,
+    Journal,
 }
 
 /// L'écran, son bouton du bas et son cadran.
@@ -157,6 +158,12 @@ fn content(phone: &Phone, stage: Stage<'_>, now: i64) -> (Vec<Item<Action>>, Vec
     }
     let cable = Row::new("Installer par câble", "Avec un ordinateur", Action::Cable);
     rows.push(cable.icon(icons::USB).end(End::Open));
+    let journal = Row::new(
+        "Journal",
+        "Ce que Rustine a fait",
+        Action::Leave(Exit::Journal),
+    );
+    rows.push(journal.icon(icons::JOURNAL).end(End::Open));
     items.push(Item::Rows(rows));
     (items, buttons)
 }
@@ -343,12 +350,12 @@ fn ready(phone: &Phone, release: &Release) -> (Vec<Item<Action>>, Vec<Button<Act
 pub fn summary(updates: &Updates) -> (String, bool) {
     let (number, words) = match updates.stage() {
         Stage::UpToDate if updates.searched_at().is_some() => return ("À jour".to_owned(), false),
-        Stage::UpToDate => return ("Chercher une nouvelle version".to_owned(), false),
-        Stage::Available(release) => (release.number, "est disponible"),
-        Stage::Downloading(release, _) => (release.number, "se télécharge"),
-        Stage::Ready(release) => (release.number, "est prête"),
+        Stage::UpToDate => return ("Installée".to_owned(), false),
+        Stage::Available(release) => (release.number, "disponible"),
+        Stage::Downloading(release, _) => (release.number, "en chemin"),
+        Stage::Ready(release) => (release.number, "prête"),
     };
     // Une version déjà écartée ne se rappelle pas à l'utilisateur.
     let calls = !updates.is_skipped(number);
-    (format!("La version {number} {words}"), calls)
+    (format!("La {number} {words}"), calls)
 }

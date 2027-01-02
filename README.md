@@ -62,7 +62,7 @@ La première version s'écrit ainsi, par câble. Les suivantes arrivent par le W
 
 ## Les versions
 
-Le numéro d'une version est dans `VERSION`, et ce qu'elle apporte dans `NOUVEAUTES`. Réglages, première ligne, montre celle qui tourne. Rustine regarde une fois par jour s'il y en a une autre, et le dit une seule fois. Rien ne se télécharge ni ne s'installe sans un appui.
+Le numéro d'une version est dans `VERSION`, et ce qu'elle apporte dans `NOUVEAUTES`. Réglages, « Ce téléphone », montre celle qui tourne. Rustine regarde une fois par jour s'il y en a une autre, et le dit une seule fois. Rien ne se télécharge ni ne s'installe sans un appui.
 
 La version écrite par câble, la base, n'est jamais modifiée par le téléphone. Les suivantes sont des fichiers, rangés dans `/data/rustine`. À chaque démarrage, l'init de la base :
 
@@ -87,21 +87,23 @@ et fusionner le contenu de `systeme/` dans `main`.
 
 ## L'interface
 
-Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre applis intégrées. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
+Un second programme, `/sbin/interface`, dessine l'accueil, la liste des applis et quatre écrans intégrés. Il est séparé de l'init : s'il plante, l'init le relance et le téléphone continue.
 
 - **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler, et le dessin est gardé.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
-- **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis à internet, et version de Rustine. Les choix sont gardés dans `/data/reglages`.
+- **Journal** : le journal de l'init, en direct. Il s'ouvre depuis Réglages, « Rustine », ou par la recherche.
+- **Réglages**, en quatre groupes : Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis au micro, à internet et aux fichiers, version de Rustine, batterie et place libre. Les choix sont gardés dans `/data/reglages`.
+
+L'accueil a douze places. Neuf sont remplies au premier démarrage, et une appli installée prend la première place libre. L'ordre choisi est gardé dans `/data/accueil`, et survit aux mises à jour. La barre « Chercher une appli », ou un doigt qui glisse vers le haut, montre toutes les applis par famille. Toucher la barre une seconde fois ouvre le clavier : la recherche trouve les applis et les réglages.
 
 Pour passer d'un écran à l'autre :
 
 - glisser depuis le bord gauche revient en arrière, comme la flèche, et glisser depuis le bas ramène à l'accueil ;
 - glisser depuis le bas et s'arrêter un instant montre les applis ouvertes, avec une image de chacune. Depuis l'accueil, glisser suffit ;
 - tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité, volume et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
-- garder le doigt sur une tuile qui porte une pastille ferme son appli. Une question est posée si du travail serait perdu.
+- garder le doigt sur une appli permet de la fermer si elle est ouverte, de ranger l'accueil, ou de l'en retirer. Une question est posée si du travail serait perdu.
 
-L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et d'une page de l'accueil à l'autre. Revenir en arrière avant de lever le doigt annule.
+L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et de l'accueil à la liste des applis. Revenir en arrière avant de lever le doigt annule.
 
 L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Les Réglages permettent d'y ajouter un code de 4 à 8 chiffres. Après cinq erreurs, il faut attendre, de plus en plus longtemps. Ce code n'arrête pas quelqu'un qui branche un ordinateur : le shell par USB reste ouvert, et c'est aussi le moyen de s'en sortir si on l'oublie, avec `rm /data/code` puis un redémarrage. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
@@ -121,7 +123,9 @@ Les boutons de volume règlent celui de la musique, de la sonnerie et des alerte
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
 | `store.rs` | les questions du magasin, et ce qu'il a le droit de faire |
-| `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
+| `home.rs`, `launcher.rs`, `arrange.rs` | l'accueil, toutes les applis, et l'écran pour ranger |
+| `desk.rs`, `family.rs`, `search.rs` | les places de l'accueil, les familles et leurs couleurs, la recherche |
+| `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les autres écrans |
 | `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
 | `updates.rs`, `version_page.rs`, `poster.rs` | versions de Rustine : recherche et téléchargement, leur écran, leur affiche |
 | `grid.rs`, `process.rs` | émulateur de terminal, lancement d'un programme sans droits ou dans un pseudo-terminal |
@@ -170,11 +174,11 @@ Dépôt ouvre une porte : il affiche une adresse, à taper dans le navigateur de
 
 Seul un appareil du même réseau peut entrer, et un autre site ouvert dans le navigateur ne peut pas se servir de la page. Mais **rien n'est chiffré** : quelqu'un qui écoute le réseau peut lire les fichiers et le code. À réserver au Wi-Fi de la maison.
 
-Les fichiers vont dans `/data/fichiers/recus`. Dépôt est seul à pouvoir y écrire. Une autre appli ne peut les lire qu'avec un accord, demandé une fois comme pour internet, et qui se change dans Réglages, « Accès aux fichiers ». Dépôt garde toujours 200 Mo de libre pour le reste du téléphone.
+Les fichiers vont dans `/data/fichiers/recus`. Dépôt est seul à pouvoir y écrire. Une autre appli ne peut les lire qu'avec un accord, demandé une fois comme pour internet, et qui se change dans Réglages, « Accès ». Dépôt garde toujours 200 Mo de libre pour le reste du téléphone.
 
 ### Accès à internet
 
-Une appli n'a pas internet tant qu'on ne le lui a pas permis. Elle le demande quand elle en a besoin, avec sa raison, et la question n'est posée qu'une fois. La réponse se change dans Réglages, « Accès à internet », et reste dans `/data/autorisations`.
+Une appli n'a pas internet tant qu'on ne le lui a pas permis. Elle le demande quand elle en a besoin, avec sa raison, et la question n'est posée qu'une fois. La réponse se change dans Réglages, « Accès », et reste dans `/data/autorisations`.
 
 Sans accord, c'est le noyau qui refuse : un filtre `seccomp`, posé avant le lancement de l'appli et impossible à retirer, interdit d'ouvrir une prise réseau. Si le noyau ne connaît pas ces filtres, les Réglages le disent.
 
@@ -182,7 +186,7 @@ Une appli qui n'a pas `internet = "oui"` dans son `appli.toml` ne peut pas le de
 
 ### Accès au micro
 
-Une appli n'entend rien sans accord, demandé une fois comme pour internet, et qui se change dans Réglages, « Accès au micro ». La carte son reste à l'interface : elle écoute, et envoie le son à l'appli par un tuyau que seule une appli autorisée reçoit. Une seule écoute à la fois. Tant que ça dure, un micro orange reste en haut de l'écran, et l'écran verrouillé nomme l'appli.
+Une appli n'entend rien sans accord, demandé une fois comme pour internet, et qui se change dans Réglages, « Accès ». La carte son reste à l'interface : elle écoute, et envoie le son à l'appli par un tuyau que seule une appli autorisée reçoit. Une seule écoute à la fois. Tant que ça dure, un micro orange reste en haut de l'écran, et l'écran verrouillé nomme l'appli.
 
 ### Le magasin
 
@@ -201,6 +205,8 @@ Une appli utilise la bibliothèque `appli` : dessin, texte, boutons, clavier, et
 - `Cargo.toml`, dont le paquet porte le même nom que le dossier, et `src/main.rs` ;
 - `appli.toml` : trois lignes `id = "snake"`, `nom = "Snake"` et `version = "1"` ;
 - `icone.svg` : 24 unités de côté, un seul `<path>` en traits et au plus un `<circle>`, la pastille.
+
+La ligne `famille` de `appli.toml` dit où la ranger : `quotidien`, `ecouter`, `jouer` ou `telephone`. Sans elle, l'appli va dans « Autres ».
 
 Une appli peut aussi dire ce qu'elle fait quand elle est cachée (`Program::activity`), demander à garder l'écran allumé ou tout entier (`Program::needs`), et annoncer ce qu'elle a enregistré (`System::kept`), ce qui rassure si elle plante. Elle peut être arrêtée à tout moment : elle enregistre son travail dès que l'événement « caché » arrive.
 

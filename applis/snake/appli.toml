@@ -1,3 +1,4 @@
 id = "snake"
 nom = "Snake"
 version = "1"
+famille = "jouer"

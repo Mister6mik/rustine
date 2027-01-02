@@ -92,9 +92,11 @@ Toute la ligne réagit au doigt. La position, le plein et le mot disent la même
 
 ### Tuile
 
-<img src="images/composant-tuile.png" width="560" alt="Fermée, ouverte, pressée">
+<img src="images/composant-tuile.png" width="560" alt="Six applis de l'accueil, dont une ouverte">
 
-Une appli sur l'accueil, 158 par 112. Ouverte, sa pastille mord le coin : c'est le dessin du logo.
+Une appli sur l'accueil : 60 unités de côté, son nom dessous. La couleur est celle de sa famille : jaune pour le quotidien, bleu pour écouter et lire, rose pour jouer et créer, blanc pour le téléphone. Ouverte, sa pastille mord le coin : c'est le dessin du logo.
+
+Le même carré de couleur, plus petit, sert dans la liste complète, la recherche et les Réglages.
 
 ### Barre d'état et en-tête
 

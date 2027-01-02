@@ -35,9 +35,6 @@ const TREMBLE: f32 = 6.0;
 pub enum Way {
     Right,
     Up,
-    /// Les deux se suivent, comme deux pages, dans cette bande. Vrai si celui du dessous
-    /// arrive par la droite.
-    Side(bool, (f32, f32)),
     /// Il apparaît en grandissant depuis cette zone.
     Grow(Rect),
 }
@@ -79,7 +76,7 @@ impl Motion {
             bottom,
             place: 0.0,
             length: match way {
-                Way::Right | Way::Side(..) => WIDTH,
+                Way::Right => WIDTH,
                 Way::Up | Way::Grow(_) => bottom - BAR,
             },
             settle: None,
@@ -148,21 +145,6 @@ impl Motion {
                 let shift = (0.0, -self.place);
                 canvas.slide(&self.beneath, &self.layer, (BAR, self.bottom), shift);
                 Rect::new(0.0, self.bottom - self.place - 2.0, WIDTH, 2.0)
-            }
-            Way::Side(from_right, band) => {
-                // Le point de la page change à mi-chemin.
-                let around = if self.place < self.length / 2.0 {
-                    &self.layer
-                } else {
-                    &self.beneath
-                };
-                let (left, right, shift) = if from_right {
-                    (&self.layer, &self.beneath, self.place)
-                } else {
-                    (&self.beneath, &self.layer, self.length - self.place)
-                };
-                canvas.pages(around, (left, right), band, shift);
-                return;
             }
             Way::Grow(from) => {
                 let grown = 1.0 - self.place / self.length.max(1.0);
@@ -310,17 +292,6 @@ mod tests {
         assert!(motion.advance(Instant::now() + Duration::from_secs(1)));
         motion.draw(&mut canvas);
         assert_eq!(canvas.pixel(90.0, 40.0), under);
-        motion.way = Way::Side(true, (100.0, 700.0));
-        motion.length = WIDTH;
-        motion.follow(100.0);
-        motion.draw(&mut canvas);
-        assert_eq!(canvas.pixel(259.0, 400.0), over);
-        assert_eq!(canvas.pixel(261.0, 400.0), under, "l'autre page suit");
-        assert_eq!(canvas.pixel(300.0, 50.0), over, "le reste attend");
-        motion.way = Way::Side(false, (100.0, 700.0));
-        motion.draw(&mut canvas);
-        assert_eq!(canvas.pixel(99.0, 400.0), under);
-        assert_eq!(canvas.pixel(101.0, 400.0), over);
         motion.length = 748.0;
         motion.follow(748.0);
         motion.way = Way::Grow(Rect::new(16.0, 400.0, 158.0, 112.0));

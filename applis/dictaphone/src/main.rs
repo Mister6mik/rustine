@@ -123,9 +123,7 @@ impl App {
                 return;
             }
             (Some(Access::Refused), _) => {
-                self.say(
-                    "Le micro est refusé. Les Réglages l'autorisent, à la ligne Accès au micro.",
-                );
+                self.say("Le micro est refusé. Les Réglages l'autorisent, à la tuile Accès.");
                 return;
             }
             _ => {
@@ -368,7 +366,7 @@ impl Program for App {
                 }
             }
             Event::MicrophoneRefused => {
-                self.say("Sans le micro, rien ne s'enregistre. Les Réglages l'autorisent, à la ligne Accès au micro.");
+                self.say("Sans le micro, rien ne s'enregistre. Les Réglages l'autorisent, à la tuile Accès.");
             }
             Event::Deaf if self.take.is_some() => {
                 self.pause(true, system);
@@ -694,7 +692,7 @@ mod tests {
             }
         };
         assert!(words(None).contains("Rustine 25"));
-        assert!(words(Some(Access::Refused)).contains("Accès au micro"));
+        assert!(words(Some(Access::Refused)).contains("tuile Accès"));
         assert_eq!(words(Some(Access::Unknown)), "");
         assert!(bench.app.take.is_none());
         bench.app.access = Some(Access::Refused);

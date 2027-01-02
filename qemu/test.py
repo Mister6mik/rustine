@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time, zipfile
+import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time, unicodedata, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -157,10 +157,8 @@ def pause(seconds):
     time.sleep(seconds * float(os.environ.get("RUSTINE_LENTEUR", "1")))
 
 
-# Première page de l'accueil, puis seconde.
-TILES = {"Horloge": (95, 320), "Réveil": (265, 320), "Bloc-notes": (95, 444), "Snake": (265, 444),
-         "Magasin": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Réglages": (265, 692)}
-MORE_TILES = {"Journal": (95, 692), "Dépôt": (265, 692)}
+# La barre de l'accueil et de la liste des applis.
+SEARCH = (180, 734)
 BACK = (28, 60)
 # Un téléphone déjà pris en main : ni bienvenue, ni conseil, ni nouvelle version à présenter.
 SETTINGS = "veille jamais\nconseil vu\nbienvenue vu\nversion 99\n"
@@ -175,15 +173,15 @@ def unlock(m):
     pause(1)
 
 
-def turn_page(m, second):
-    xs = (280, 180, 80) if second else (80, 180, 280)
-    m.swipe(0, *(unit(x, 250) for x in xs))
-    pause(0.5)
-
-
 def open_app(m, name):
-    turn_page(m, name in MORE_TILES)
-    tap(m, *(TILES | MORE_TILES)[name])
+    """Depuis l'accueil, cherche une appli ou un réglage par ses premières lettres, et ouvre le premier résultat."""
+    tap(m, *SEARCH)
+    m.expect(b"interface: ouvre Applis")
+    pause(0.5)
+    tap(m, *SEARCH)
+    pause(0.5)
+    plain = unicodedata.normalize("NFD", name.lower()).encode("ascii", "ignore").decode()
+    type_text(m, plain[:4] + "\n")
     m.expect(f"interface: ouvre {name}".encode())
 
 
@@ -202,8 +200,8 @@ def type_text(m, text):
 def screen(m):
     pause(3)  # le logo cède la place à l'accueil
     color = m.screenshot()
-    seen = color(*unit(150, 480)), color(*unit(5, 480))
-    check("accueil : les tuiles sont affichées", seen == ("1e2327", "14171a"), seen + (m.tail(),))
+    seen = color(*unit(42, 518)), color(*unit(5, 480))
+    check("accueil : les applis sont affichées", seen == ("ffd23f", "14171a"), seen + (m.tail(),))
 
     open_app(m, "Dessin")
     m.swipe(0, unit(50, 200), unit(300, 200))
@@ -238,7 +236,13 @@ def screen(m):
     tap(m, *BACK)
     m.expect(b"interface: accueil")
     pause(1)
-    check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 648)) == "ff6b2c")
+    m.swipe(0, unit(180, 620), unit(180, 500), unit(180, 300))
+    m.expect(b"interface: ouvre Applis")
+    pause(1)
+    check("glisser vers le haut montre toutes les applis, et le terminal ouvert a sa pastille", m.screenshot()(*unit(245, 366)) == "ff6b2c")
+    tap(m, *BACK)
+    m.expect(b"interface: accueil")
+    pause(1)
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
@@ -253,7 +257,7 @@ def screen(m):
     m.expect(b"init: interface termine, relance")
     m.expect(b"interface: ecran :")
     pause(2)
-    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(150, 480)) == "1e2327")
+    check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(42, 518)) == "ffd23f")
     m.send(b"\n")
     m.expect(PROMPT)
 
@@ -311,7 +315,10 @@ def without_devtmpfs():
     usb(m)
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
-    tap(m, 180, 256)  # « Rustine 21 »
+    pause(1)
+    tap(m, 320, 640)  # la croix du conseil
+    pause(0.5)
+    tap(m, 95, 624)  # « Rustine 21 »
     pause(1)
     tap(m, 180, 400)  # « Installer par câble »
     pause(1)
@@ -453,8 +460,8 @@ def apps():
         for command in commands:
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
-        # Avec ces deux applis, la seconde page a une ligne de plus.
-        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Essai": (95, 692), "Météo": (265, 692)})
+        # L'accueil : Météo, Bloc-notes, Horloge, puis Réveil et Réglages. Essai n'est que dans la liste.
+        timer, dot = (294, 518), unit(324, 488)
         m = Machine(disk=disk)
         # L'ordre des installations est celui du dossier.
         for start, name in [(m.pos, name) for name in (b"essai", b"meteo")]:
@@ -468,7 +475,7 @@ def apps():
         check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai", "meteo"], out)
         pause(3)
         check("le premier démarrage souhaite la bienvenue", m.screenshot()(*unit(40, 740)) == "ff6b2c")
-        tap(m, 180, 370)  # « Affichage »
+        tap(m, 180, 370)  # « Écran »
         m.expect("interface: ouvre Réglages".encode())
         pause(1)
         m.swipe(0, unit(4, 300), unit(50, 300), unit(100, 300))
@@ -495,7 +502,7 @@ def apps():
         tap(m, *BACK)
         m.expect(b"interface: accueil")
         pause(1)
-        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 276)) == "ff6b2c")
+        check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*dot) == "ff6b2c")
 
         open_app(m, "Bloc-notes")
         pause(1)
@@ -523,9 +530,9 @@ def apps():
         m.expect(b"interface: accueil")
         open_app(m, "Réglages")
         pause(1)
-        tap(m, 180, 576)  # « Accès à internet »
+        tap(m, 265, 460)  # « Accès »
         pause(1)
-        tap(m, 180, 128)  # l'interrupteur de Météo
+        tap(m, 180, 156)  # l'interrupteur de Météo
         m.expect(b"interface: internet pour meteo : oui")
         tap(m, *BACK)
         tap(m, *BACK)
@@ -554,7 +561,7 @@ def apps():
         tap(m, *BACK)
         m.expect(b"interface: snake ne repond plus")
         check("une appli bloquée est arrêtée", True)
-        check("le minuteur planté en arrière-plan repart", shows(m, unit(162, 276), "ff6b2c"))
+        check("le minuteur planté en arrière-plan repart", shows(m, dot, "ff6b2c"))
         pause(2)
         m.swipe(0, unit(60, 10), unit(60, 100), unit(60, 200))
         pause(1)
@@ -564,14 +571,28 @@ def apps():
         tap(m, 265, 392)  # « Accueil »
         m.expect(b"interface: accueil")
         pause(1)
-        turn_page(m, False)
-        m.swipe(0, unit(*TILES["Horloge"]), hold=0.8)
+        m.swipe(0, unit(*timer), hold=0.8)
+        pause(1)
+        m.screenshot()
+        tap(m, 180, 560)  # « Fermer l'appli »
         pause(1)
         check("fermer le minuteur demande confirmation", m.screenshot()(*unit(265, 717)) == "ffa3b1")
         tap(m, 265, 740)
         m.expect(b"interface: horloge fermee")
         pause(1)
-        check("un appui long ferme l'appli", m.screenshot()(*unit(162, 276)) != "ff6b2c")
+        check("l'appui long permet de fermer l'appli", m.screenshot()(*dot) != "ff6b2c")
+        m.swipe(0, unit(*timer), hold=0.8)
+        pause(1)
+        tap(m, 180, 620)  # « Ranger l'accueil »
+        m.expect(b"interface: ouvre Applis")
+        pause(1)
+        m.swipe(0, unit(294, 310), unit(180, 320), unit(66, 310))
+        pause(1)
+        tap(m, 330, 60)  # « Fini »
+        m.expect(b"interface: accueil")
+        pause(1)
+        order = said(m, "cat /data/accueil")
+        check("une appli glissée change de place", "0 horloge" in order and "2 meteo" in order and "vue essai" in order, order)
         # Deux applis quittées de nuit : un programme à part, et un écran de l'interface.
         open_app(m, "Bloc-notes")
         pause(1)
@@ -579,9 +600,9 @@ def apps():
         m.expect(b"interface: accueil")
         pause(1)
         open_app(m, "Réglages")
-        tap(m, 180, 384)  # « Affichage »
+        tap(m, 90, 300)  # « Écran »
         pause(1)
-        tap(m, 180, 284)  # « Jour »
+        tap(m, 293, 258)  # « Jour »
         pause(1)
         tap(m, *BACK)
         tap(m, *BACK)
@@ -616,13 +637,24 @@ def apps():
         out = m.sh("cat /data/reglages")
         check("l'affichage choisi est gardé", m.screenshot()(*unit(5, 480)) == "e9eef0", out)
 
-        turn_page(m, True)
-        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 660)) == "ffffff")
+        check("l'accueil rangé est gardé", said(m, "cat /data/accueil") == order)
+
+        def added():
+            """La couleur de la place d'Essai dans la liste, après Snake et Dessin."""
+            tap(m, *SEARCH)
+            m.expect(b"interface: ouvre Applis")
+            pause(1)
+            color = m.screenshot()(*unit(203, 268))
+            tap(m, *BACK)
+            m.expect(b"interface: accueil")
+            pause(1)
+            return color
+
+        check("l'appli ajoutée est dans la liste", added() != "e9eef0")
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
         pause(4)
-        turn_page(m, True)
-        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
+        check("une appli retirée quitte la liste", added() == "e9eef0")
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -776,7 +808,7 @@ def update():
         def open_page(m):
             open_app(m, "Réglages")
             pause(1)
-            tap(m, 180, 256)  # « Rustine 21 », première ligne
+            tap(m, 95, 624)  # « Rustine 21 »
             pause(1)
 
         poster = unit(40, 200)
@@ -887,7 +919,6 @@ def patchwork():
         pause(3)
         m.send(b"\n")
         m.expect(PROMPT)
-        MORE_TILES["Rapièce"] = (95, 692)
         open_app(m, "Rapièce")
         pause(1)
         check("la règle est montrée avant de jouer", shows(m, unit(45, 220), "ffd23f") and shows(m, unit(40, 740), "ff6b2c"))
@@ -945,7 +976,6 @@ def lists():
         pause(3)
         m.send(b"\n")
         m.expect(PROMPT)
-        MORE_TILES["Listes"] = (95, 692)
         open_app(m, "Listes")
         pause(1)
         tap(m, 180, 740)  # « Nouvelle liste »
@@ -1003,7 +1033,6 @@ def drums():
             seen = m.screenshot()
             return next((step for step in range(8) if seen(*unit(34 + step * 41.7, y)) == "ff6b2c"), None)
 
-        MORE_TILES["Rythme"] = (95, 692)
         open_app(m, "Rythme")
         pause(1)
         check("le premier motif est posé, et rien ne joue", shows(m, unit(34, 180), "ffd23f") and beat(108) is None)
@@ -1061,7 +1090,6 @@ def mines():
             """Une case du petit terrain, comptée depuis le haut à gauche."""
             tap(m, 47.5 + 53 * (index % 6), 168 + 53 * (index // 6))
 
-        MORE_TILES["Démineur"] = (95, 692)
         open_app(m, "Démineur")
         pause(1)
         check("le grand terrain attend, prêt à creuser", shows(m, unit(40, 160), "2a3036") and shows(m, unit(40, 740), "ff6b2c"))
@@ -1133,7 +1161,6 @@ def radio():
             speed = (last - first) / (end - start)
             return 7000 < speed < 9200, f"{speed:.0f} octets par seconde"
 
-        MORE_TILES["Radio"] = (95, 692)
         open_app(m, "Radio")
         pause(2)
         tap(m, 265, 740)  # « Autoriser »
@@ -1221,7 +1248,6 @@ def music():
             # La lecture avance par blocs de 32 Ko.
             return 3000 < speed < 14000, f"{speed:.0f} octets par seconde"
 
-        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Musique": (95, 692)})
         open_app(m, "Musique")
         pause(2)
         m.screenshot()
@@ -1287,7 +1313,6 @@ def dictaphone():
             out = said(m, "cat /data/donnees/dictaphone/voix/* | wc -c")
             return int(re.search(r"\d+", out)[0])
 
-        MORE_TILES["Dictaphone"] = (95, 692)
         open_app(m, "Dictaphone")
         pause(1)
         tap(m, 180, 692)  # le micro
@@ -1368,7 +1393,6 @@ def reading():
         m.expect(PROMPT)
         kept = lambda: json.loads(said(m, "cat /data/donnees/lecture/marque-pages.json"))
 
-        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Lecture": (95, 692)})
         open_app(m, "Lecture")
         pause(2)
         tap(m, 265, 740)  # « Autoriser »
@@ -1540,7 +1564,7 @@ def store():
         out = said(m, "cd /applis/magasin; tar -x -f /data/essai/magasin.tar appli; grep -c data/essai appli; cd /")
         check("le magasin d'essai est en place", out and out.split() != ["0"], out)
         pause(2)
-        check("l'accueil est affiché", shows(m, unit(300, 660), "1e2327"))
+        check("l'accueil est affiché", shows(m, unit(42, 518), "ffd23f"))
 
         def install(y):
             """Ouvre la fiche à cette hauteur, et dit oui."""
@@ -1581,8 +1605,7 @@ def store():
         check("quitter le magasin n'arrête pas le téléchargement", True)
         out = said(m, "ls /data/applis")
         check("les deux applis sont là", out.split() == ["calculatrice", "meteo"], out)
-        turn_page(m, True)
-        check("elles ont leur tuile", shows(m, unit(300, 536), "1e2327"))
+        check("elles ont pris les places libres de l'accueil", shows(m, unit(156, 624), "ffd23f") and shows(m, unit(270, 624), "ffd23f"))
 
         open_app(m, "Magasin")
         pause(1)
@@ -1807,7 +1830,7 @@ def wifi():
         check("après un plantage, la radio ne se rallume pas seule", "udhcpc -f" not in out and "eteint" in out, out)
         m.sh("wifi --oublier 'Chez Ferris'")
         open_app(m, "Réglages")
-        tap(m, 180, 320)  # « Wi-Fi »
+        tap(m, 120, 156)  # « Wi-Fi »
         pause(1)
         tap(m, 300, 128)  # l'interrupteur
         m.expect(b"a portee")
