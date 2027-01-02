@@ -1,0 +1,4 @@
+id = "musique"
+nom = "Musique"
+version = "1.0.0"
+fichiers = "lire"

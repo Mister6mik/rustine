@@ -1022,6 +1022,82 @@ def radio():
         m.finish(b"reboot: Power down")
 
 
+def music():
+    """Un fichier reçu devient un disque, avec sa pochette, et joue écran éteint."""
+    print("--- musique", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk, samples = here("data.img"), os.path.join(HERE, "..", "applis")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "musique", here("musique.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        # Les étiquettes et la pochette du premier, puis deux minutes de la.
+        with open(here("grues.mp3"), "wb") as file:
+            for name, times in (("musique/samples/grues.mp3", 1), ("radio/samples/la.mp3", 30)):
+                with open(os.path.join(samples, name), "rb") as sound:
+                    file.write(sound.read() * times)
+        for command in ("mkdir applis", "mkdir fichiers", "mkdir fichiers/recus", f"write {here('reglages')} reglages",
+                        f"write {here('musique.rustine')} applis/musique.rustine",
+                        f"write {here('grues.mp3')} fichiers/recus/grues.mp3",
+                        *(f"write {samples}/musique/samples/{name} fichiers/recus/{name}" for name in ("train.flac", "ecume.m4a"))):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli musique installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+
+        def place():
+            """Heure, et endroit du fichier où en est l'appli."""
+            out = said(m, "cat /proc/uptime; p=$(pidof appli); ls -l /proc/$p/fd | grep -q grues.mp3 && grep -h pos "
+                          "$(ls -l /proc/$p/fd | grep grues.mp3 | sed \"s|.* \\([0-9]*\\) ->.*|/proc/$p/fdinfo/\\1|\")")
+            read = re.search(r"pos:\s*(\d+)", out)
+            return float(out.split()[0]), int(read[1]) if read else None
+
+        def plays():
+            (start, first), _, (end, last) = place(), pause(8), place()
+            if None in (first, last):
+                return False, (first, last)
+            speed = (last - first) / (end - start)
+            # La lecture avance par blocs de 32 Ko.
+            return 3000 < speed < 14000, f"{speed:.0f} octets par seconde"
+
+        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Musique": (95, 692)})
+        open_app(m, "Musique")
+        pause(2)
+        m.screenshot()
+        tap(m, 265, 740)  # « Autoriser »
+        m.expect(b"interface: fichiers pour musique : oui")
+        pause(1)  # elle redémarre
+        groups, filtered = status_of(m, "/data/applis/musique/appli")
+        check("elle lit les fichiers reçus, sans internet", groups == "9001" and filtered == "2", (groups, filtered))
+        check("le premier disque est posé, avec son bouton", shows(m, unit(180, 575), "ff6b2c"))
+        tap(m, 315, 60)  # « Disques »
+        sleeve = lambda at: all(abs(a - b) < 8 for a, b in zip(bytes.fromhex(m.screenshot()(*at)), (0x0b, 0x64, 0x78)))
+        pause(2)
+        check("les deux disques sont là, dont un avec son image", sleeve(unit(200, 130)))
+        tap(m, 265, 170)  # « Quai 7 »
+        m.expect(b"interface: Musique joue")
+        pause(6)  # le premier titre dure deux secondes
+        check("le titre suivant commence, avec la même pochette", sleeve(unit(40, 130)))
+        check("le son sort de la carte", *plays())
+        m.press("power")
+        pause(2)
+        check("il continue écran éteint", *plays())
+        m.press("power")
+        pause(1)
+        seen = m.screenshot()
+        button = next((y for y in range(210, 500) if seen(*unit(296, y)) == "2a3036"), None)
+        check("l'écran verrouillé a un bouton pause", button, button)
+        tap(m, 308, button + 4)
+        m.expect(b"interface: plus rien ne joue")
+        kept = json.loads(said(m, "cat /data/donnees/musique/lecture.json"))
+        check("elle sait où reprendre", kept["file"] == "grues.mp3" and kept["place"] > 10, kept)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 # Les chiffres du code de Dépôt, réduits à six colonnes et huit lignes.
 DIGITS = {0x39ecf3cf379e: 0, 0x3fffcf3cf3cf: 1, 0x7bfcc319ce3f: 2, 0xf8631c0c3ede: 3, 0x38e792dbf1c2: 4,
           0xffec3f4c3fde: 5, 0x79fc36ef37de: 6, 0xfff18630c718: 7, 0x7bfcde7b3fde: 8, 0x7becf76c3fde: 9}
@@ -1446,6 +1522,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()
