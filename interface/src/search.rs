@@ -94,7 +94,7 @@ pub static SETTINGS: [Setting; 17] = [
         Errand::Settings(Place::Access),
     ),
     setting(
-        "Version de Rustine",
+        "Version et mise à jour",
         PHONE,
         icons::RUSTINE,
         Errand::Settings(Place::Version),
@@ -145,52 +145,54 @@ fn fold(text: &str) -> Vec<char> {
 }
 
 /// Où ces lettres sont dans un nom : d'abord le début du nom, puis celui d'un mot, puis le reste.
-fn rank(name: &str, wanted: &[char]) -> Option<(u8, usize)> {
+/// Ni les espaces ni les traits d'union ne comptent : « wifi » trouve « Wi-Fi ».
+fn rank(name: &str, wanted: &[char]) -> Option<(u8, Mark)> {
     let name = fold(name);
-    let found = name.windows(wanted.len()).enumerate();
+    let letters = name.iter().copied().enumerate();
+    let letters: Vec<_> = letters.filter(|(_, c)| c.is_alphanumeric()).collect();
+    let found = letters.windows(wanted.len());
+    let found = found.filter(|window| window.iter().map(|(_, c)| c).eq(wanted));
     found
-        .filter(|(_, window)| *window == wanted)
-        .map(|(start, _)| {
+        .filter_map(|window| {
+            let (start, end) = (window.first()?.0, window.last()?.0);
             let before = start.checked_sub(1).and_then(|index| name.get(index));
             let class = match before {
                 None => 0,
                 Some(c) if !c.is_alphanumeric() => 1,
                 Some(_) => 2,
             };
-            (class, start)
+            Some((class, (start, end - start + 1)))
         })
         .min()
 }
 
-/// Ce qui correspond, le mieux d'abord, avec le début des lettres trouvées.
-fn best<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, wanted: &[char]) -> Vec<(&'a T, usize)> {
+/// Première lettre trouvée dans un nom, et nombre de lettres à souligner.
+type Mark = (usize, usize);
+
+/// Ce qui correspond, le mieux d'abord.
+fn best<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, wanted: &[char]) -> Vec<(&'a T, Mark)> {
     let ranked = all.iter().filter_map(|x| Some((x, rank(name(x), wanted)?)));
     let mut ranked: Vec<_> = ranked.collect();
     ranked.sort_by_key(|(_, rank)| *rank);
-    ranked
-        .into_iter()
-        .map(|(x, (_, start))| (x, start))
-        .collect()
+    ranked.into_iter().map(|(x, (_, mark))| (x, mark)).collect()
 }
 
 /// Applis et réglages trouvés, avec la place des lettres dans leur nom.
 pub struct Found<'a> {
-    pub apps: Vec<(&'a Entry, usize)>,
-    pub settings: Vec<(&'static Setting, usize)>,
-    /// Nombre de lettres trouvées.
-    pub length: usize,
+    pub apps: Vec<(&'a Entry, Mark)>,
+    pub settings: Vec<(&'static Setting, Mark)>,
 }
 
 /// Cherche ces lettres. `None` si rien n'est écrit.
 pub fn search<'a>(entries: &'a [Entry], text: &str) -> Option<Found<'a>> {
-    let wanted = fold(text.trim());
+    let mut wanted = fold(text);
+    wanted.retain(|c| c.is_alphanumeric());
     if wanted.is_empty() {
         return None;
     }
     Some(Found {
         apps: best(entries, |entry| &entry.name, &wanted),
         settings: best(&SETTINGS, |setting| setting.name, &wanted),
-        length: wanted.len(),
     })
 }
 
@@ -227,6 +229,10 @@ mod tests {
         assert_eq!(names("bloc n"), ["Bloc-notes"]);
         assert_eq!(names("ecr"), ["Écran"]);
         assert_eq!(names("texte"), ["Taille du texte"]);
+        assert_eq!(names("wifi"), ["Wi-Fi"]);
+        assert_eq!(names("wi-f"), ["Wi-Fi"]);
+        assert_eq!(names("mise a jour"), ["Version et mise à jour"]);
+        assert_eq!(rank("Wi-Fi", &['w', 'i', 'f']), Some((0, (0, 4))));
         assert!(names("  ").is_empty() && names("zzz").is_empty());
     }
 }

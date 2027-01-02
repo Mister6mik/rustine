@@ -194,9 +194,8 @@ impl Launcher {
             self.first = None;
             return false;
         };
-        let length = found.length;
         let mut items = Vec::new();
-        let apps = found.apps.iter().map(|(entry, start)| {
+        let apps = found.apps.iter().map(|(entry, mark)| {
             let row = Row::new(
                 &entry.name,
                 entry.family.name(),
@@ -204,13 +203,13 @@ impl Launcher {
             );
             let row = row.tile(entry.icon.clone(), entry.family.paper(), 44.0);
             Row {
-                mark: Some((*start, length)),
+                mark: Some(*mark),
                 ..row.dot(entry.running)
             }
         });
         let apps: Vec<_> = apps.collect();
-        let settings = found.settings.iter().map(|(setting, start)| Row {
-            mark: Some((*start, length)),
+        let settings = found.settings.iter().map(|(setting, mark)| Row {
+            mark: Some(*mark),
             ..Row::new(setting.name, setting.group, setting.errand).icon(setting.icon.clone())
         });
         let settings: Vec<_> = settings.collect();
