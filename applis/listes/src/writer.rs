@@ -10,6 +10,8 @@ use appli::{
     widgets::{Phase, Touch},
 };
 
+use crate::store::MOST_ITEMS;
+
 const ROOM: f32 = WIDTH - 2.0 * MARGIN;
 const FIELD: Rect = Rect::new(MARGIN, 8.0, ROOM, 56.0);
 
@@ -63,6 +65,8 @@ impl Purpose {
 pub struct Writer {
     pub purpose: Purpose,
     text: String,
+    /// La liste est pleine : rien ne s'ajoute plus.
+    full: bool,
     keyboard: Keyboard,
     /// Haut du clavier.
     bottom: f32,
@@ -76,11 +80,24 @@ impl Writer {
         Self {
             purpose,
             text: text.to_owned(),
+            full: false,
             keyboard: Keyboard::prose(),
             bottom: f32::MAX,
             changed: true,
             keyboard_changed: true,
         }
+    }
+
+    /// La liste est pleine : rend le mot qui n'a pas pu être ajouté.
+    pub fn refuse(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+        self.full = true;
+        self.changed = true;
+    }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     pub fn release(&mut self) {
@@ -140,8 +157,13 @@ impl Writer {
             self.draw_field(canvas);
             canvas.clipped(0.0, bottom, |canvas| {
                 let mut y = FIELD.y + FIELD.h + 12.0;
-                let help = self.purpose.help();
-                y += canvas.paragraph(at(MARGIN, y), text::DETAIL, theme::TEXT_SOFT, help, ROOM);
+                let (color, help) = if self.full {
+                    let words = format!("La liste est pleine : {MOST_ITEMS} lignes au plus.");
+                    (theme::DANGER, words)
+                } else {
+                    (theme::TEXT_SOFT, self.purpose.help().to_owned())
+                };
+                y += canvas.paragraph(at(MARGIN, y), text::DETAIL, color, &help, ROOM);
                 y += 12.0;
                 let style = canvas.sized(text::BODY);
                 for name in written.rev() {

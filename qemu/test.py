@@ -980,6 +980,65 @@ def lists():
         m.finish(b"reboot: Power down")
 
 
+def drums():
+    """Rythme : le motif tourne sur une fausse carte son, on joue par-dessus, et tout s'arrête avec l'appli."""
+    print("--- rythme", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "rythme", here("rythme.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        for command in ("mkdir applis", f"write {here('reglages')} reglages", f"write {here('rythme.rustine')} applis/rythme.rustine"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli rythme installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+
+        def beat(y):
+            """La case sous la pastille, sur une image."""
+            seen = m.screenshot()
+            return next((step for step in range(8) if seen(*unit(34 + step * 41.7, y)) == "ff6b2c"), None)
+
+        MORE_TILES["Rythme"] = (95, 692)
+        open_app(m, "Rythme")
+        pause(1)
+        check("le premier motif est posé, et rien ne joue", shows(m, unit(34, 180), "ffd23f") and beat(108) is None)
+        tap(m, 270, 740)  # « Lancer »
+        m.expect(b"interface: Rythme joue")
+        pause(1.5)
+        seen = set()
+        for _ in range(6):
+            pause(0.4)
+            seen.add(beat(108))
+        check("la pastille bat la mesure", len(seen) > 2 and None not in seen, seen)
+        out = said(m, "ls -l /proc/[0-9]*/fd | grep snd")
+        check("le son sort de la carte", "pcmC0D0p" in out, out)
+        tap(m, 320, 60)  # « Jouer »
+        pause(0.5)
+        for _ in range(3):
+            tap(m, 270, 400)  # « Clap »
+        pause(0.5)
+        tap(m, 270, 740)  # « Garder »
+        pause(0.5)
+        m.screenshot()
+        tap(m, *BACK)
+        pause(2.5)
+        claps = said(m, "cat /data/donnees/rythme/motifs").split()[5]
+        check("les frappes sont sur la grille", len(claps) == 8 and claps.count("x") > 1, claps)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        m.expect(b"interface: plus rien ne joue")
+        pause(4)
+        out = said(m, "ls -l /proc/[0-9]*/fd | grep snd")
+        check("quitter l'appli éteint le haut-parleur", "pcmC0D0p" not in out, out)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def radio():
     """Une fausse station, écoutée écran éteint sur une fausse carte son, puis mise en pause depuis l'écran verrouillé."""
     print("--- radio", flush=True)
@@ -1574,6 +1633,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

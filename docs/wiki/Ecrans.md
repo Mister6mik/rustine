@@ -104,6 +104,14 @@ Le grand chiffre dit ce qui reste, pas le total. Un appui n'importe où sur la l
 | :---: | :---: | :---: | :---: |
 | <img src="images/listes-cartes.png" width="200" alt="Quatre cartes de couleur, avec un grand chiffre ou une coche"> | <img src="images/listes-courses.png" width="200" alt="Huit points, cinq lignes à faire et trois cochées"> | <img src="images/listes-fini.png" width="200" alt="Toutes les lignes cochées, et le bouton Recommencer"> | <img src="images/listes-supprime.png" width="200" alt="Une ligne supprimée, et le mot Annuler"> |
 
+### Rythme
+
+Huit cases par son, et la pastille avance au-dessus de la grille. Les quatre sons sont calculés par l'appli, sans fichier. Huit motifs sont gardés, et trois sont déjà remplis. L'appli est dans le magasin.
+
+| La grille | Jouer par-dessus | À l'arrêt |
+| :---: | :---: | :---: |
+| <img src="images/rythme-grille.png" width="200" alt="Quatre rangées de huit cases, la vitesse et huit motifs"> | <img src="images/rythme-touches.png" width="200" alt="Quatre grandes touches, dont deux frappées"> | <img src="images/rythme-arret.png" width="200" alt="Les quatre touches, et le bouton Lancer"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.
