@@ -15,6 +15,19 @@
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8.5 7.5h7M8.5 12.5h3M8.5 16.5h3\"/>\n  <circle cx=\"15.5\" cy=\"16.5\" r=\"2\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     },
     {
+      "id": "demineur",
+      "nom": "Démineur",
+      "version": "1.0.0",
+      "internet": false,
+      "phrase": "Douze mines, douze pastilles.",
+      "description": "Creuse sans toucher une mine, et pose une pastille là où tu en devines une. Un appui long fait l'autre geste. Deux tailles de grille, et un record pour chacune.",
+      "couleur": "bleu",
+      "nouveau": "",
+      "taille": 706560,
+      "sha256": "41c3112d50b1ea2ef47830bc4d646511c8a45f44221eaac3d9f981c4559f7463",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 4v16M4 12h16\"/>\n  <circle cx=\"16\" cy=\"16\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
       "id": "listes",
       "nom": "Listes",
       "version": "1.0.1",

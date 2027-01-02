@@ -112,6 +112,14 @@ Huit cases par son, et la pastille avance au-dessus de la grille. Les quatre son
 | :---: | :---: | :---: |
 | <img src="images/rythme-grille.png" width="200" alt="Quatre rangées de huit cases, la vitesse et huit motifs"> | <img src="images/rythme-touches.png" width="200" alt="Quatre grandes touches, dont deux frappées"> | <img src="images/rythme-arret.png" width="200" alt="Les quatre touches, et le bouton Lancer"> |
 
+### Démineur
+
+Chaque pastille posée marque une mine. Le bouton orange dit ce que fait un appui, et un appui long fait l'autre geste. Le premier coup ne tombe jamais sur une mine. L'appli est dans le magasin.
+
+| Marquer | Touché | Le petit terrain | Gagné |
+| :---: | :---: | :---: | :---: |
+| <img src="images/demineur-grand.png" width="200" alt="Huit cases sur onze, des chiffres et deux pastilles"> | <img src="images/demineur-perdu.png" width="200" alt="La mine touchée sur fond rose, et les autres"> | <img src="images/demineur-petit.png" width="200" alt="Six cases sur huit, plus grandes, et cinq pastilles"> | <img src="images/demineur-gagne.png" width="200" alt="Une affiche claire avec le temps et six pastilles"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.
