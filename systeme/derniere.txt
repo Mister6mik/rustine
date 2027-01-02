@@ -1,7 +1,6 @@
-version 23
-taille 6015283
-sha256 8ad0d38b16d215a923b46c87e9763e6142e80f0e4545347fa1da4eeeaeeef720
-nouveau Une appli peut jouer de la musique, même cachée, et même écran éteint.
-nouveau L'écran verrouillé dit ce qui joue, avec un bouton pause.
-nouveau Une sonnerie ou une alerte baisse la musique, puis la laisse revenir.
-nouveau La Radio, qui s'en sert, est dans le magasin.
+version 24
+taille 6480823
+sha256 8527ab428e7773216663a4cde56150c1cd90a992a5059d4b62202a3f5ee85d23
+nouveau Dépôt reçoit les fichiers de ton ordinateur par le Wi-Fi, sans rien y installer.
+nouveau Il affiche une adresse et un code, à taper dans le navigateur de l'ordinateur.
+nouveau Une appli ne lit les fichiers reçus qu'avec ton accord, comme pour internet.
