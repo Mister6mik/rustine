@@ -95,14 +95,14 @@
     {
       "id": "rythme",
       "nom": "Rythme",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "internet": false,
       "phrase": "Quatre sons, huit cases, et ça tourne.",
       "description": "Pose les sons sur la grille, règle la vitesse, et la pastille bat la mesure. Ou tape dessus avec deux doigts, et garde ce que tu joues. Huit motifs sont gardés. Il faut Rustine 23.",
       "couleur": "jaune",
       "nouveau": "",
       "taille": 737280,
-      "sha256": "b5c1fe71549e4b03e634c7fe4b159bb2fb8819fa8059dcad09aa4734252f2de4",
+      "sha256": "2ba941e41108b44d5cd0890dbc24e1f51cc201b5c85721631e6df633cfc1a3bc",
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M4 10v8M9.5 14v4M15 6v12M20 12v6\"/>\n  <circle cx=\"9.5\" cy=\"7\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     }
   ]
