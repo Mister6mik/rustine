@@ -528,9 +528,9 @@ def apps():
         m.swipe(0, unit(60, 10), unit(60, 100), unit(60, 200))
         time.sleep(1)
         check("le volet s'ouvre depuis la barre d'état", m.screenshot()(*unit(300, 60)) != "14171a")
-        tap(m, 300, 240)  # « Tout retirer »
+        tap(m, 300, 304)  # « Tout retirer »
         time.sleep(1)
-        tap(m, 265, 240)  # « Accueil »
+        tap(m, 265, 304)  # « Accueil »
         m.expect(b"interface: accueil")
         time.sleep(1)
         turn_page(m, False)
@@ -561,10 +561,13 @@ def apps():
         out = m.sh("cat /data/reglages")
         check("l'affichage choisi est gardé", m.screenshot()(*unit(5, 480)) == "e9eef0", out)
 
+        turn_page(m, True)
+        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 660)) == "ffffff")
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
         time.sleep(4)
-        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 700)) == "e9eef0")
+        turn_page(m, True)
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
