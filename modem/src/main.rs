@@ -73,7 +73,13 @@ fn look() -> io::Result<()> {
     let end = Instant::now() + PATIENCE;
     loop {
         thread::sleep(Duration::from_millis(500));
-        let state = State::read().unwrap_or_default();
+        // Juste après un démarrage, le service n'a encore rien publié.
+        let Some(state) = State::read() else {
+            if Instant::now() > end {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            continue;
+        };
         let waiting = state.phase == Phase::Starting
             || state.phase == Phase::On && state.card == commun::modem::Card::Unknown;
         if !waiting || Instant::now() > end {
