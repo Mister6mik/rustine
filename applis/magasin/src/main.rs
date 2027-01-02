@@ -732,11 +732,7 @@ impl Program for App {
                 self.work = None;
                 fetch::clean(&self.folders.own);
             }
-            Event::Action
-            | Event::Refused
-            | Event::Snoozed(_)
-            | Event::Play(_)
-            | Event::Volume(_) => {}
+            _ => {}
         }
     }
 

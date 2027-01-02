@@ -1,4 +1,4 @@
-//! Accès à internet, donné ou refusé à chaque appli.
+//! Accès à internet et aux fichiers reçus, donné ou refusé à chaque appli.
 //!
 //! Une appli sans accès ne peut pas ouvrir de prise réseau : le noyau refuse, grâce à un
 //! filtre des appels système posé avant qu'elle démarre, et qu'elle ne peut pas retirer.
@@ -14,8 +14,49 @@ use nix::{
     },
 };
 
-/// Où les réponses sont gardées : une ligne `id oui Nom` par appli.
-pub const FILE: &str = "/data/autorisations";
+/// Ce qu'une appli ne peut pas faire sans accord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// Aller sur internet.
+    Internet,
+    /// Lire les fichiers reçus.
+    Files,
+}
+
+impl Right {
+    /// Où les réponses sont gardées : une ligne `id oui Nom` par appli.
+    pub const fn file(self) -> &'static str {
+        match self {
+            Self::Internet => "/data/autorisations",
+            Self::Files => "/data/autorisations-fichiers",
+        }
+    }
+
+    /// Son nom, dans le journal.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Internet => "internet",
+            Self::Files => "fichiers",
+        }
+    }
+}
+
+/// Ce qu'une appli a le droit de faire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    pub internet: Access,
+    pub files: Access,
+    /// Écrire aussi dans le dossier des fichiers reçus.
+    pub writes: bool,
+}
+
+impl Rights {
+    /// Ce que le noyau laisse faire à son programme.
+    pub fn given(self) -> (bool, bool, bool) {
+        let allowed = |access| access == Access::Allowed;
+        (allowed(self.internet), allowed(self.files), self.writes)
+    }
+}
 
 /// Groupe qui a le droit d'ouvrir des prises réseau sur certains noyaux d'Android.
 pub const INTERNET_GROUP: u32 = 3003;

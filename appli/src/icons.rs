@@ -197,6 +197,13 @@ pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15
 /// Ajouter par adresse.
 pub const LINK: Icon =
     sign("M10 14l4-4M9 9l-3 3a4.2 4.2 0 0 0 6 6l3-3M15 15l3-3a4.2 4.2 0 0 0-6-6L9 9");
+/// Fichiers reçus.
+pub const INBOX: Icon = icon(
+    "M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5M12 9v7M8.5 13l3.5 3.5 3.5-3.5",
+    12.0,
+    5.0,
+    2.5,
+);
 /// C'est fait.
 pub const DONE: Icon = sign("M4 13l5 5L20 7");
 

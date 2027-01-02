@@ -19,8 +19,8 @@ use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
     protocol::{
-        About, Access, Activity, FromApp, Header, INTERNET, Media, Needs, Outcome, SIZE, SOUND,
-        ToApp, post, receive,
+        About, Access, Activity, FILES, FromApp, Header, INTERNET, Media, Needs, Outcome, SIZE,
+        SOUND, ToApp, post, receive,
     },
     theme::{self, Look, Rgb},
     widgets::Touch,
@@ -36,6 +36,7 @@ use nix::{
 };
 
 use crate::{
+    access::{Right, Rights},
     app::{App, Order, Request, TOP},
     log::log,
     packages::{Package, data_folder},
@@ -74,7 +75,7 @@ pub struct External {
     /// Une réponse est attendue avant ce moment.
     answer_before: Option<Instant>,
     look: Look,
-    access: Access,
+    rights: Rights,
     media: Media,
     /// Dernier volume qu'elle connaît.
     volume: Option<u8>,
@@ -107,7 +108,7 @@ impl External {
             requests: Vec::new(),
             answer_before: None,
             look,
-            access: Access::default(),
+            rights: Rights::default(),
             media: Media::Off,
             volume: None,
             image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
@@ -143,12 +144,14 @@ impl External {
             .stdin(Stdio::from(theirs))
             .stdout(Stdio::from(screen.try_clone()?))
             .stderr(errors);
-        match self.access {
-            Access::Unknown => {}
-            Access::Refused => drop(command.env(INTERNET, "non")),
-            Access::Allowed => drop(command.env(INTERNET, "oui")),
+        for (name, access) in [(INTERNET, self.rights.internet), (FILES, self.rights.files)] {
+            match access {
+                Access::Unknown => {}
+                Access::Refused => drop(command.env(name, "non")),
+                Access::Allowed => drop(command.env(name, "oui")),
+            }
         }
-        confine(&mut command, user, self.access == Access::Allowed);
+        confine(&mut command, user, self.rights);
         hand_over(&mut command, played.into());
         let child = command.spawn()?;
         // Notre bout d'écriture part avec `command` : sinon la fin de l'appli passerait inaperçue.
@@ -245,7 +248,12 @@ impl External {
             FromApp::Vibrate(time) => self.requests.push(Request::Vibrate(time)),
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),
-            FromApp::AskNetwork(reason) => self.requests.push(Request::Network(reason)),
+            FromApp::AskNetwork(reason) => {
+                self.requests.push(Request::Access(Right::Internet, reason));
+            }
+            FromApp::AskFiles(reason) => {
+                self.requests.push(Request::Access(Right::Files, reason));
+            }
             FromApp::Ask(wanted) => self.requests.push(Request::Store(Order::Ask(wanted))),
             FromApp::Install(from) => self.requests.push(Request::Store(Order::Install(from))),
             FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
@@ -310,14 +318,18 @@ impl App for External {
         self.post(ToApp::Look(look));
     }
 
-    fn set_access(&mut self, access: Access) {
-        let online = self.access == Access::Allowed;
-        if self.access == access {
+    fn set_access(&mut self, rights: Rights) {
+        if self.rights == rights {
             return;
         }
-        self.access = access;
-        if online == (access == Access::Allowed) {
-            self.refuse_network();
+        let old = std::mem::replace(&mut self.rights, rights);
+        if old.given() == rights.given() {
+            if old.internet != rights.internet {
+                self.refuse(Right::Internet);
+            }
+            if old.files != rights.files {
+                self.refuse(Right::Files);
+            }
             return;
         }
         // Les droits d'un programme se décident à son lancement.
@@ -334,8 +346,11 @@ impl App for External {
         }
     }
 
-    fn refuse_network(&mut self) {
-        self.post(ToApp::Network(false));
+    fn refuse(&mut self, right: Right) {
+        self.post(match right {
+            Right::Internet => ToApp::Network(false),
+            Right::Files => ToApp::Files(false),
+        });
     }
 
     fn packages_changed(&mut self, outcome: Outcome) {

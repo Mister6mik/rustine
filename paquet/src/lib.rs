@@ -60,6 +60,21 @@ pub struct Manifest {
     pub version: String,
     /// Vrai si l'appli demandera internet. Sinon, elle ne pourra pas le demander.
     pub internet: bool,
+    /// Ce qu'elle fera des fichiers reçus. Sans rien dire, elle ne pourra pas les demander.
+    pub files: Sharing,
+}
+
+/// Ce qu'une appli fait des fichiers reçus par le téléphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sharing {
+    /// Rien.
+    #[default]
+    Nothing,
+    /// `fichiers = "lire"`.
+    Read,
+    /// `fichiers = "ecrire"`. Réservé aux applis livrées avec Rustine : une autre ne fera que
+    /// les lire.
+    Write,
 }
 
 impl Manifest {
@@ -70,7 +85,7 @@ impl Manifest {
     /// Si une ligne est incorrecte, ou s'il manque l'identifiant, le nom ou la version.
     pub fn parse(text: &str) -> io::Result<Self> {
         let (mut id, mut name, mut version) = (None, None, None);
-        let mut internet = false;
+        let (mut internet, mut files) = (false, Sharing::Nothing);
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -88,6 +103,13 @@ impl Manifest {
                 "nom" => name = Some(value),
                 "version" => version = Some(value),
                 "internet" => internet = value == "oui",
+                "fichiers" => {
+                    files = match value.as_str() {
+                        "lire" => Sharing::Read,
+                        "ecrire" => Sharing::Write,
+                        _ => Sharing::Nothing,
+                    }
+                }
                 // Une clé d'une version future ne doit pas bloquer l'appli.
                 _ => {}
             }
@@ -104,6 +126,7 @@ impl Manifest {
                 .filter(short)
                 .ok_or_else(|| invalid("appli.toml : version absente ou trop longue"))?,
             internet,
+            files,
         })
     }
 }
@@ -322,6 +345,10 @@ mod tests {
         let online = |line: &str| Manifest::parse(&format!("{TOML}{line}")).map(|m| m.internet);
         assert!(matches!(online(""), Ok(false)));
         assert!(matches!(online("internet = \"oui\""), Ok(true)));
+        let files = |line: &str| Manifest::parse(&format!("{TOML}{line}")).map(|m| m.files);
+        assert!(matches!(files(""), Ok(Sharing::Nothing)));
+        assert!(matches!(files("fichiers = \"lire\""), Ok(Sharing::Read)));
+        assert!(matches!(files("fichiers = \"ecrire\""), Ok(Sharing::Write)));
     }
 
     #[test]

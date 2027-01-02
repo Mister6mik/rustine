@@ -14,15 +14,17 @@ use nix::{
 };
 
 use crate::{
-    access::{self, Grants},
+    access::{Grants, Right},
     alarms::{self, Alarms},
     code::{self, Code, Tries},
+    files,
     log::log,
     packages::data_is_mounted,
     preferences::{self, Preferences},
     updates::Updates,
     version_page,
 };
+use appli::protocol::RECEIVED;
 use appli::{
     clock::Clock,
     theme::{Color, GLUE, Look, VALVE},
@@ -98,6 +100,8 @@ pub struct Phone {
     tries: Tries,
     /// Applis qui ont demandé internet, et réponses.
     grants: Grants,
+    /// Applis qui ont demandé les fichiers reçus, et réponses.
+    readers: Grants,
     /// Joue les sons. `None` tant que rien n'a sonné.
     player: Option<Player>,
     /// Ce qu'on entend en continu.
@@ -128,7 +132,12 @@ impl Phone {
             self.code = Code::read(Path::new(code::FILE));
             self.updates.open(Path::new(versions::FOLDER));
             self.alarms.open(Path::new(alarms::FILE));
-            self.grants = Grants::read(Path::new(access::FILE)).unwrap_or_default();
+            let answers = |right: Right| Grants::read(Path::new(right.file())).unwrap_or_default();
+            self.grants = answers(Right::Internet);
+            self.readers = answers(Right::Files);
+            if let Err(e) = files::prepare(Path::new(RECEIVED)) {
+                log(&format!("fichiers recus : {e}"));
+            }
             if let Ok(text) = fs::read_to_string(preferences::FILE) {
                 self.preferences = Preferences::parse(&text);
             } else if self.preferences != Preferences::default() {
@@ -167,27 +176,39 @@ impl Phone {
         }
     }
 
-    pub fn grants(&self) -> &Grants {
-        &self.grants
+    pub fn grants(&self, right: Right) -> &Grants {
+        match right {
+            Right::Internet => &self.grants,
+            Right::Files => &self.readers,
+        }
     }
 
-    /// Donne ou retire internet à une appli, et garde la réponse.
-    pub fn grant(&mut self, id: &str, name: &str, allowed: bool) {
+    fn grants_mut(&mut self, right: Right) -> &mut Grants {
+        match right {
+            Right::Internet => &mut self.grants,
+            Right::Files => &mut self.readers,
+        }
+    }
+
+    /// Donne ou retire un droit à une appli, et garde la réponse.
+    pub fn grant(&mut self, right: Right, id: &str, name: &str, allowed: bool) {
         let answer = if allowed { "oui" } else { "non" };
-        log(&format!("internet pour {id} : {answer}"));
-        self.grants.set(id, name, allowed);
-        self.save_grants();
+        log(&format!("{} pour {id} : {answer}", right.name()));
+        self.grants_mut(right).set(id, name, allowed);
+        self.save_grants(right);
     }
 
     /// Oublie ce qui a été répondu à cette appli.
     pub fn forget_grant(&mut self, id: &str) {
-        self.grants.forget(id);
-        self.save_grants();
+        for right in [Right::Internet, Right::Files] {
+            self.grants_mut(right).forget(id);
+            self.save_grants(right);
+        }
     }
 
-    fn save_grants(&self) {
+    fn save_grants(&self, right: Right) {
         if data_is_mounted()
-            && let Err(e) = self.grants.save(Path::new(access::FILE))
+            && let Err(e) = self.grants(right).save(Path::new(right.file()))
         {
             log(&format!("autorisations : {e}"));
         }

@@ -23,13 +23,14 @@ pub use crate::protocol::{
 use crate::{
     alarm::Alarm,
     canvas::Canvas,
-    protocol::{FromApp, INTERNET, SIZE, ToApp, post, receive},
+    protocol::{DEPOT, FILES, FromApp, INTERNET, SIZE, ToApp, post, receive},
     theme,
     widgets::Touch,
 };
 
 /// Ce qui arrive à une appli, en dehors des touchers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// Elle est affichée.
     Show,
@@ -44,6 +45,9 @@ pub enum Event {
     /// L'accès à internet est refusé. Accordé, l'appli est relancée, et
     /// [`System::access`] le dit.
     Refused,
+    /// Les fichiers reçus sont refusés. Accordés, l'appli est relancée, et [`System::files`] le
+    /// dit.
+    FilesRefused,
     /// Une installation ou un retrait demandé par le magasin avance, ou est fini.
     Packages(Outcome),
     /// Réponse à [`System::about`].
@@ -103,6 +107,7 @@ pub trait Program {
 pub struct System {
     requests: Vec<FromApp>,
     access: Access,
+    files: Access,
 }
 
 impl System {
@@ -111,6 +116,7 @@ impl System {
     pub fn with_access(access: Access) -> Self {
         Self {
             access,
+            files: access,
             ..Self::default()
         }
     }
@@ -147,6 +153,24 @@ impl System {
     /// qu'une fois : après un refus, la réponse est [`Event::Refused`], tout de suite.
     pub fn ask_network(&mut self, reason: &str) {
         self.requests.push(FromApp::AskNetwork(reason.to_owned()));
+    }
+
+    /// Ce que l'utilisateur a répondu sur les fichiers reçus : le dossier
+    /// [`RECEIVED`](crate::protocol::RECEIVED).
+    #[must_use]
+    pub fn files(&self) -> Access {
+        self.files
+    }
+
+    /// Demande à lire les fichiers reçus, comme [`System::ask_network`]. Après un refus, la
+    /// réponse est [`Event::FilesRefused`].
+    pub fn ask_files(&mut self, reason: &str) {
+        self.requests.push(FromApp::AskFiles(reason.to_owned()));
+    }
+
+    /// Ouvre Dépôt, pour recevoir des fichiers.
+    pub fn open_depot(&mut self) {
+        self.open(DEPOT);
     }
 
     /// Demande à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger. La
@@ -238,12 +262,14 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
     let socket = input.as_fd();
     let image = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let mut canvas = Canvas::new(width, height).map_err(io::Error::other)?;
+    let answer = |name| match env::var(name).as_deref() {
+        Ok("oui") => Access::Allowed,
+        Ok(_) => Access::Refused,
+        Err(_) => Access::Unknown,
+    };
     let mut system = System {
-        access: match env::var(INTERNET).as_deref() {
-            Ok("oui") => Access::Allowed,
-            Ok(_) => Access::Refused,
-            Err(_) => Access::Unknown,
-        },
+        access: answer(INTERNET),
+        files: answer(FILES),
         ..System::default()
     };
     let (mut visible, mut full, mut waiting) = (false, false, false);
@@ -271,27 +297,10 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                     system.requests.push(FromApp::Hidden);
                 }
                 ToApp::Shown => waiting = false,
-                ToApp::Back => program.event(Event::Back, &mut system),
-                ToApp::Action => program.event(Event::Action, &mut system),
                 ToApp::Close => {
                     program.event(Event::Close, &mut system);
                     return Ok(());
                 }
-                ToApp::Network(allowed) => {
-                    if allowed {
-                        system.access = Access::Allowed;
-                    } else {
-                        system.access = Access::Refused;
-                        program.event(Event::Refused, &mut system);
-                    }
-                }
-                ToApp::Packages(outcome) => {
-                    program.event(Event::Packages(outcome), &mut system);
-                }
-                ToApp::About(about) => program.event(Event::About(about), &mut system),
-                ToApp::Snoozed(at) => program.event(Event::Snoozed(at), &mut system),
-                ToApp::Play(play) => program.event(Event::Play(play), &mut system),
-                ToApp::Volume(volume) => program.event(Event::Volume(volume), &mut system),
                 ToApp::Touch(touch) => {
                     // Une appli apprend la place de ses boutons en se dessinant : un appui
                     // arrivé avant serait perdu.
@@ -301,6 +310,7 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                     }
                     program.touch(touch, &mut system);
                 }
+                message => pass_on(message, &mut program, &mut system),
             }
         }
         program.tick(&mut system);
@@ -333,6 +343,48 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
             waiting = send_image(&mut canvas, &image, socket, width)?;
         }
     }
+}
+
+/// Transmet un message qui ne change que l'appli.
+fn pass_on(message: ToApp, program: &mut impl Program, system: &mut System) {
+    let answer = |allowed| {
+        if allowed {
+            Access::Allowed
+        } else {
+            Access::Refused
+        }
+    };
+    let event = match message {
+        ToApp::Back => Event::Back,
+        ToApp::Action => Event::Action,
+        ToApp::Packages(outcome) => Event::Packages(outcome),
+        ToApp::About(about) => Event::About(about),
+        ToApp::Snoozed(at) => Event::Snoozed(at),
+        ToApp::Play(play) => Event::Play(play),
+        ToApp::Volume(volume) => Event::Volume(volume),
+        ToApp::Network(allowed) => {
+            system.access = answer(allowed);
+            if allowed {
+                return;
+            }
+            Event::Refused
+        }
+        ToApp::Files(allowed) => {
+            system.files = answer(allowed);
+            if allowed {
+                return;
+            }
+            Event::FilesRefused
+        }
+        // Ceux-là changent aussi la boucle, qui les a déjà traités.
+        ToApp::Look(_)
+        | ToApp::Show
+        | ToApp::Hide
+        | ToApp::Shown
+        | ToApp::Close
+        | ToApp::Touch(_) => return,
+    };
+    program.event(event, system);
 }
 
 /// Écrit les lignes changées. Renvoie `false` s'il n'y en avait pas.

@@ -9,12 +9,16 @@ use appli::{
     alarm::Alarm,
     canvas::Canvas,
     icons::Icon,
-    protocol::{About, Access, Activity, Header, Media, Needs, Outcome, Wanted},
+    protocol::{About, Activity, Header, Media, Needs, Outcome, Wanted},
     theme::Look,
     widgets::Touch,
 };
 
-use crate::{packages::Package, phone::Phone};
+use crate::{
+    access::{Right, Rights},
+    packages::Package,
+    phone::Phone,
+};
 
 /// Encoche du Wiko : zone invisible, centrée en haut de l'écran.
 #[cfg(test)]
@@ -40,8 +44,8 @@ pub enum Request {
     Forward,
     /// Revenir à l'accueil, si l'appli est affichée.
     Home,
-    /// Accéder à internet, pour cette raison.
-    Network(String),
+    /// Obtenir ce droit, pour cette raison.
+    Access(Right, String),
     /// Une demande du magasin.
     Store(Order),
     /// Les réveils qui doivent sonner.
@@ -127,13 +131,15 @@ pub trait App {
         let _ = (look, height);
     }
 
-    /// Dit à l'appli si elle peut aller sur internet. Elle redémarre si cela change ses droits.
-    fn set_access(&mut self, access: Access) {
-        let _ = access;
+    /// Dit à l'appli ce qu'elle peut faire. Elle redémarre si cela change pour son programme.
+    fn set_access(&mut self, rights: Rights) {
+        let _ = rights;
     }
 
     /// Redit un refus à une appli qui demande encore.
-    fn refuse_network(&mut self) {}
+    fn refuse(&mut self, right: Right) {
+        let _ = right;
+    }
 
     /// Dit au magasin où en est ce qu'il demandait.
     fn packages_changed(&mut self, outcome: Outcome) {

@@ -38,12 +38,21 @@ pub const INTERNET: &str = "RUSTINE_INTERNET";
 /// joue. Absente avant Rustine 23. Voir [`audio`](crate::audio).
 pub const SOUND: &str = "RUSTINE_SON";
 
+/// Variable d'environnement qui dit si l'appli peut ouvrir le dossier [`RECEIVED`] : `oui` ou
+/// `non`. Absente, la question n'a pas encore été posée.
+pub const FILES: &str = "RUSTINE_FICHIERS";
+/// Dossier des fichiers reçus, partagé entre les applis autorisées.
+pub const RECEIVED: &str = "/data/fichiers/recus";
+
 /// Fichier où le magasin laisse, dans son dossier, le paquet à installer.
 pub const DOWNLOADED: &str = "paquet.rustine";
 /// Origine des applis du magasin. Les autres viennent d'une adresse, qui commence par `https`.
 pub const STORE: &str = "magasin";
 /// Identifiant de l'appli Réveil, la seule qui peut faire sonner le système.
 pub const ALARMS: &str = "reveil";
+/// Identifiant de l'appli Dépôt, la seule qui écrit dans [`RECEIVED`], et que toutes peuvent
+/// ouvrir.
+pub const DEPOT: &str = "depot";
 /// Longueur maximale d'une origine, en octets : elle doit tenir dans un message.
 pub const LONGEST_ORIGIN: usize = 200;
 
@@ -82,7 +91,8 @@ pub enum Outcome {
     Failed,
 }
 
-/// Ce que l'utilisateur a répondu à une appli qui veut aller sur internet.
+/// Ce que l'utilisateur a répondu à une appli qui veut aller sur internet, ou lire les fichiers
+/// reçus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Access {
     /// La question n'a pas été posée, ou reste sans réponse.
@@ -128,6 +138,8 @@ pub enum ToApp {
     Close,
     /// Réponse à [`FromApp::AskNetwork`]. Un accès accordé relance l'appli.
     Network(bool),
+    /// Réponse à [`FromApp::AskFiles`]. Un accès accordé relance l'appli.
+    Files(bool),
     /// Réponse à [`FromApp::Ask`], à [`FromApp::Install`] ou à [`FromApp::Remove`].
     Packages(Outcome),
     /// Réponse à [`FromApp::About`].
@@ -167,6 +179,8 @@ pub enum FromApp {
     Home,
     /// Demander l'accès à internet, avec sa raison en une phrase.
     AskNetwork(String),
+    /// Demander à lire les fichiers reçus, avec sa raison en une phrase.
+    AskFiles(String),
     /// Demander à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger.
     /// Ce message et les suivants sont réservés au magasin de Rustine.
     Ask(Wanted),
@@ -175,9 +189,9 @@ pub enum FromApp {
     Install(String),
     /// Retirer l'appli de cet identifiant.
     Remove(String),
-    /// Ouvrir l'appli de cet identifiant.
+    /// Ouvrir l'appli de cet identifiant. Seul [`DEPOT`] n'est pas réservé au magasin.
     Open(String),
-    /// Ouvrir les réglages du Wi-Fi.
+    /// Ouvrir les réglages du Wi-Fi. Toutes les applis le peuvent.
     Wifi,
     /// Ce que le téléphone sait de l'appli de cet identifiant.
     About(String),
@@ -295,6 +309,7 @@ impl Message for ToApp {
             Self::Action => vec![4],
             Self::Close => vec![7],
             Self::Network(allowed) => vec![8, (*allowed).into()],
+            Self::Files(allowed) => vec![14, (*allowed).into()],
             Self::Packages(outcome) => {
                 let number = match outcome {
                     Outcome::Done => 0,
@@ -350,6 +365,7 @@ impl Message for ToApp {
             [4] => Self::Action,
             [7] => Self::Close,
             [8, allowed] => Self::Network(*allowed != 0),
+            [14, allowed] => Self::Files(*allowed != 0),
             [9, 0] => Self::Packages(Outcome::Done),
             [9, 1] => Self::Packages(Outcome::Declined),
             [9, 2] => Self::Packages(Outcome::Failed),
@@ -448,6 +464,7 @@ impl Message for FromApp {
             Self::Home => vec![6],
             Self::Ring => vec![10],
             Self::AskNetwork(text) => tagged(9, text),
+            Self::AskFiles(text) => tagged(21, text),
             Self::Install(text) => tagged(11, text),
             Self::Remove(text) => tagged(12, text),
             Self::Ask(wanted) => {
@@ -532,6 +549,7 @@ impl Message for FromApp {
             [4, low, high] => Self::Vibrate(u16::from_le_bytes([*low, *high])),
             [5] => Self::Forward,
             [6] => Self::Home,
+            [21, reason @ ..] => Self::AskFiles(str::from_utf8(reason).ok()?.to_owned()),
             [9, reason @ ..] => Self::AskNetwork(str::from_utf8(reason).ok()?.to_owned()),
             [11, origin @ ..] => Self::Install(str::from_utf8(origin).ok()?.to_owned()),
             [12, id @ ..] => Self::Remove(str::from_utf8(id).ok()?.to_owned()),
@@ -628,6 +646,7 @@ mod tests {
             ToApp::Action,
             ToApp::Close,
             ToApp::Network(true),
+            ToApp::Files(false),
             ToApp::Packages(Outcome::Done),
             ToApp::Packages(Outcome::Declined),
             ToApp::Packages(Outcome::Failed),
@@ -700,6 +719,7 @@ mod tests {
             FromApp::Wifi,
             FromApp::About("jeu".into()),
             FromApp::AskNetwork("Pour recevoir la météo.".into()),
+            FromApp::AskFiles("Pour jouer ta musique.".into()),
         ] {
             assert_eq!(FromApp::decode(&message.encode()), Some(message));
         }
