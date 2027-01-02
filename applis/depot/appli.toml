@@ -1,0 +1,5 @@
+id = "depot"
+nom = "Dépôt"
+version = "1"
+internet = "oui"
+fichiers = "ecrire"

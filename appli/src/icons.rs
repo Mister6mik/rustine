@@ -197,6 +197,22 @@ pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15
 /// Ajouter par adresse.
 pub const LINK: Icon =
     sign("M10 14l4-4M9 9l-3 3a4.2 4.2 0 0 0 6 6l3-3M15 15l3-3a4.2 4.2 0 0 0-6-6L9 9");
+/// De la musique.
+pub const MUSIC: Icon = icon(
+    "M10 17V5l9-2v11M16.5 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z",
+    7.5,
+    17.0,
+    3.0,
+);
+/// Un livre.
+pub const BOOK: Icon = icon(
+    "M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v18",
+    13.5,
+    9.0,
+    2.5,
+);
+/// Un fichier quelconque.
+pub const FILE: Icon = icon("M6 3h8l5 5v13H6ZM14 3v5h5", 12.0, 15.0, 2.5);
 /// Fichiers reçus.
 pub const INBOX: Icon = icon(
     "M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5M12 9v7M8.5 13l3.5 3.5 3.5-3.5",

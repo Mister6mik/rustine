@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dépôt</title>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<main>
+<h1><i></i>Dépôt</h1>
+
+<form id="entree">
+  <label for="code">Tape le code affiché sur le téléphone</label>
+  <input id="code" inputmode="numeric" autocomplete="off" maxlength="5" autofocus>
+  <p id="refus" role="alert"></p>
+</form>
+
+<section id="dedans" hidden>
+  <label id="zone">
+    <input id="choix" type="file" multiple>
+    <b>Dépose tes fichiers ici</b>
+    <span>ou clique pour les choisir</span>
+  </label>
+  <div id="envoi" role="status" hidden>
+    <p><b id="ou"></b> <span id="quoi"></span></p>
+    <progress id="barre" max="1" value="0"></progress>
+  </div>
+  <p id="souci" role="alert"></p>
+  <h2>Sur le téléphone</h2>
+  <ul id="liste"></ul>
+  <p id="vide">Rien pour l'instant.</p>
+  <p id="place" class="doux"></p>
+</section>
+
+<p class="doux">Le trajet n'est pas chiffré : n'utilise pas Dépôt sur un Wi-Fi public.</p>
+</main>
+</body>
+</html>

@@ -298,7 +298,7 @@ impl Ui {
         &self.apps
     }
 
-    /// Ajoute les applis livrées avec Rustine, devant les autres.
+    /// Ajoute les applis livrées avec Rustine, autour des écrans du système.
     pub fn add_system_apps(&mut self) {
         let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
         // L'ordre de la maquette, puis les autres.
@@ -311,7 +311,12 @@ impl Ui {
             let id = app.package().map(|package| package.id.as_str());
             id.and_then(rank).unwrap_or(usize::MAX)
         });
+        // Dépôt va derrière : les Réglages gardent leur place sur la première page.
+        let is_depot = |app: &dyn App| app.package().is_some_and(|package| package.id == DEPOT);
+        let depot = apps.iter().position(|app| is_depot(app.as_ref()));
+        let depot = depot.map(|index| apps.remove(index));
         apps.append(&mut self.apps);
+        apps.extend(depot);
         self.apps = apps;
     }
 

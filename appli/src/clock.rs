@@ -37,14 +37,18 @@ pub struct Clock {
     month: i64,
 }
 
+/// L'heure qu'il est, en secondes depuis 1970.
+#[must_use]
+pub fn seconds() -> i64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    i64::try_from(elapsed.unwrap_or_default().as_secs()).unwrap_or(0)
+}
+
 impl Clock {
     /// L'heure qu'il est.
     #[must_use]
     pub fn now() -> Self {
-        let elapsed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self::at(i64::try_from(elapsed.as_secs()).unwrap_or(0))
+        Self::at(seconds())
     }
 
     /// Temps qui reste avant la minute suivante.

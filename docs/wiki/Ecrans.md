@@ -76,6 +76,18 @@ Un vieux poste : chaque station gardée a son trait sur la réglette, et on glis
 | :---: | :---: | :---: | :---: |
 | <img src="images/radio-joue.png" width="200" alt="Un haut-parleur clair, une réglette et trois boutons ronds"> | <img src="images/radio-postes.png" width="200" alt="Cinq postes, celui qui joue porte une pastille"> | <img src="images/radio-chercher.png" width="200" alt="Un nom à taper et les postes trouvés"> | <img src="images/radio-verrou.png" width="200" alt="Le poste et ce qu'il joue, avec un bouton pause"> |
 
+### Dépôt
+
+Les fichiers de l'ordinateur arrivent par le Wi-Fi, sans câble et sans rien installer : une adresse et un code, à taper dans son navigateur. La porte se ferme dès qu'on quitte l'écran. L'adresse, le code et les fichiers montrés ici sont inventés.
+
+| La porte est ouverte | Ça arrive | Tout est là | Mes fichiers |
+| :---: | :---: | :---: | :---: |
+| <img src="images/depot-porte.png" width="200" alt="Une affiche bleue, une adresse et un code en grands chiffres"> | <img src="images/depot-arrive.png" width="200" alt="Un cadran de points, et 1 sur 3 fichiers reçus"> | <img src="images/depot-recus.png" width="200" alt="Les derniers fichiers reçus, sous le code"> | <img src="images/depot-fichiers.png" width="200" alt="La liste des fichiers, avec leur taille"> |
+
+Et la page que l'ordinateur ouvre :
+
+<img src="images/depot-page.png" width="600" alt="Une grande zone où déposer ses fichiers, et la liste de ceux du téléphone">
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.
