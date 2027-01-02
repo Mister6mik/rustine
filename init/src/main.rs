@@ -8,6 +8,7 @@
 //! Chaque erreur est donc écrite dans le journal du noyau, puis on continue.
 
 mod alive;
+mod archive;
 mod battery;
 mod devices;
 mod log;
@@ -18,8 +19,9 @@ mod services;
 mod shell;
 mod storage;
 mod usb;
+mod version;
 
-use std::{convert::Infallible, process::ExitCode, thread, time::Duration};
+use std::{convert::Infallible, env, process::ExitCode, thread, time::Duration};
 
 use log::log;
 use nix::{
@@ -39,6 +41,9 @@ use shell::{Session, Terminal};
 const RETRY_SECONDS: u32 = 1;
 
 fn main() -> ExitCode {
+    if env::args().nth(1).as_deref() == Some(version::TRY) {
+        return ExitCode::SUCCESS;
+    }
     if Pid::this().as_raw() != 1 {
         eprintln!("init: ce programme doit être lancé par le noyau (PID 1)");
         return ExitCode::FAILURE;
@@ -63,6 +68,8 @@ fn main() -> ExitCode {
 
     mounts::setup();
     log("Rustine demarre");
+    version::restart_on_panic();
+    version::choose();
     storage::start();
     services::start();
     battery::start();

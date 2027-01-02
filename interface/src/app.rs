@@ -65,6 +65,8 @@ pub enum Order {
 pub enum Place {
     Wifi,
     Display,
+    /// La version de Rustine.
+    Version,
 }
 
 /// Une appli de l'écran d'accueil.

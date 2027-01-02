@@ -19,6 +19,15 @@ pub fn millions(bytes: u64) -> String {
     format!("{},{}", tenths / 10, tenths % 10)
 }
 
+/// « 0,7 sur 1,2 Mo », ou « 0,7 Mo reçus ».
+#[must_use]
+pub fn amount((received, total): (u64, Option<u64>)) -> String {
+    match total {
+        Some(total) => format!("{} sur {}\u{a0}Mo", millions(received), millions(total)),
+        None => format!("{}\u{a0}Mo reçus", millions(received)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,5 +44,8 @@ mod tests {
             assert_eq!(size(bytes), text);
         }
         assert_eq!(millions(700_000), "0,7");
+        let words = amount((700_000, Some(1_200_000)));
+        assert_eq!(words, "0,7 sur 1,2\u{a0}Mo");
+        assert_eq!(amount((700_000, None)), "0,7\u{a0}Mo reçus");
     }
 }

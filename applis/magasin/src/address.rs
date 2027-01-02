@@ -49,11 +49,12 @@ pub fn complete(typed: &str) -> Result<String, &'static str> {
         }
         Some(_) => return Err(WRONG),
     };
-    let host = host(&address).ok_or(WRONG)?;
-    if !host.contains('.') || address.len() > LONGEST_ORIGIN {
+    let dotted = host(&address).ok_or(WRONG)?.contains('.');
+    let address = raw(&address).unwrap_or(address);
+    if !dotted || address.len() > LONGEST_ORIGIN {
         return Err(WRONG);
     }
-    Ok(raw(&address).unwrap_or(address))
+    Ok(address)
 }
 
 /// La page d'un fichier sur GitHub n'est pas le fichier : voici où il est.
@@ -234,5 +235,18 @@ mod tests {
             assert!(complete(bad).is_err(), "{bad}");
         }
         assert!(complete("http://example.org").is_err_and(|why| why.contains("https")));
+    }
+
+    #[test]
+    fn a_github_page_counts_with_the_address_of_its_file() {
+        let page = |length: usize| {
+            let start = "https://github.com/a/b/blob/";
+            format!("{start}{}", "c".repeat(length - start.len()))
+        };
+        assert_eq!(
+            complete(&page(LONGEST_ORIGIN - 10)).map(|address| address.len()),
+            Ok(LONGEST_ORIGIN)
+        );
+        assert!(complete(&page(LONGEST_ORIGIN - 9)).is_err());
     }
 }

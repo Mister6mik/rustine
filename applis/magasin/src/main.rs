@@ -5,7 +5,6 @@
 
 mod address;
 mod catalogue;
-mod dial;
 mod fetch;
 mod list;
 mod poster;
@@ -22,6 +21,7 @@ use std::{
 
 use appli::{
     canvas::Canvas,
+    dial::{self, Dial},
     icons::{self, Icon},
     program::{About, Access, Activity, Event, Header, Needs, Outcome, Program, System, Wanted},
     protocol::STORE,
@@ -35,7 +35,6 @@ use reseau::{download, get};
 
 use address::{Address, complete};
 use catalogue::{Entry, Installed, Paper, State, installed};
-use dial::Dial;
 use fetch::{Failure, Fetch, Found, Promise, Source};
 use list::{List, Listing, Wish};
 use poster::Label;
@@ -248,7 +247,7 @@ impl App {
         };
         let progress = fetch.progress();
         let words = dial::percent(progress).map_or_else(
-            || fetch::amount(progress),
+            || units::amount(progress),
             |percent| format!("{percent}\u{a0}%"),
         );
         if self.progress != words {
@@ -761,7 +760,7 @@ impl Program for App {
         let full = full | std::mem::take(&mut self.redraw);
         let mut dial = std::mem::take(&mut self.dial);
         if let Some(view) = self.dial_view() {
-            dial.draw(canvas, &view, full);
+            dial.draw(canvas, 0.0, &view, full);
             self.dial = dial;
             return;
         }

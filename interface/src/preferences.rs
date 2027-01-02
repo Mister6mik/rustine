@@ -89,6 +89,8 @@ pub struct Preferences {
     pub tip_seen: bool,
     /// L'écran de bienvenue est passé.
     pub welcomed: bool,
+    /// Dernière version de Rustine présentée à l'utilisateur.
+    pub version: u32,
 }
 
 impl Default for Preferences {
@@ -101,6 +103,7 @@ impl Default for Preferences {
             sleep: Sleep::default(),
             tip_seen: false,
             welcomed: false,
+            version: 0,
         }
     }
 }
@@ -128,6 +131,7 @@ impl Preferences {
                 "veille" => found.sleep = named(&SLEEPS, value).unwrap_or_default(),
                 "conseil" => found.tip_seen = value == "vu",
                 "bienvenue" => found.welcomed = value == "vu",
+                "version" => found.version = value.parse().unwrap_or_default(),
                 "volume" => {
                     let volume = value.parse().ok().filter(|volume| *volume <= LOUDEST);
                     found.volume = volume.unwrap_or(found.volume);
@@ -142,7 +146,7 @@ impl Preferences {
     fn to_text(self) -> String {
         let seen = |seen: bool| if seen { "vu" } else { "non" };
         format!(
-            "couleurs {}\ntexte {}\nvibration {}\nvolume {}\nveille {}\nconseil {}\nbienvenue {}\n",
+            "couleurs {}\ntexte {}\nvibration {}\nvolume {}\nveille {}\nconseil {}\nbienvenue {}\nversion {}\n",
             name(&COLORS, self.colors),
             name(&SIZES, self.size),
             if self.vibration { "oui" } else { "non" },
@@ -150,6 +154,7 @@ impl Preferences {
             name(&SLEEPS, self.sleep),
             seen(self.tip_seen),
             seen(self.welcomed),
+            self.version,
         )
     }
 
@@ -190,6 +195,7 @@ mod tests {
                             sleep,
                             tip_seen: vibration,
                             welcomed: !vibration,
+                            version: 21,
                         };
                         assert_eq!(Preferences::parse(&wanted.to_text()), wanted);
                     }

@@ -18,6 +18,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 son = { path = "../son" }
 sha2 = { version = "0.10", default-features = false }
 subtle = "2"
+versions = { path = "../versions" }
 vte = "0.15"
 
 [dev-dependencies]

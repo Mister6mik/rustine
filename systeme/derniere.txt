@@ -1,0 +1,6 @@
+version 21
+taille 5575103
+sha256 872c0669cd205e37ace49bdb6f7b453bc1b2be45bf4e86af85cc5ffef3e7b4f2
+nouveau Rustine se met à jour par le Wi-Fi, depuis les Réglages.
+nouveau La version d'avant revient seule si la nouvelle ne démarre pas.
+nouveau Le numéro de la version se lit tout en haut des Réglages.

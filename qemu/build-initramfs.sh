@@ -11,8 +11,11 @@ mkdir -p "$root"/bin "$root"/sbin "$root"/usr/bin "$root"/usr/sbin "$root"/dev "
 bin=$here/../target/armv7-unknown-linux-musleabihf/release
 install -m 755 "$bin/init" "$root/init"
 install -m 755 "$bin/interface" "$root/sbin/interface"
+install -m 755 "$bin/mise-a-jour" "$root/sbin/mise-a-jour"
 install -m 755 "$bin/wifi" "$root/bin/wifi"
 install -m 755 "$bin/son" "$root/bin/son"
+install -m 644 "$here/../VERSION" "$root/etc/version"
+install -m 644 "$here/../NOUVEAUTES" "$root/etc/nouveautes"
 install -m 755 "$here/adresse.sh" "$root/etc/adresse.sh"
 for manifest in "$here"/../applis/*/appli.toml; do
     folder=$(dirname "$manifest")

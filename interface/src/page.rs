@@ -13,6 +13,8 @@ use appli::{
     widgets::{self, Kind, Phase, SWITCH, TOUCH, Touch},
 };
 
+use crate::poster::{self, Poster};
+
 /// Espace entre deux groupes, et sous le titre d'un groupe.
 const GROUPS: f32 = 24.0;
 const UNDER_HEADING: f32 = 8.0;
@@ -27,6 +29,8 @@ const ROOM: f32 = WIDTH - 2.0 * MARGIN;
 /// Côté de l'icône d'une ligne, et du signe qui l'ouvre.
 const ICON: f32 = 24.0;
 const OPEN: f32 = 20.0;
+/// Début du texte d'un avis, après son icône.
+const NOTICE: f32 = 36.0;
 /// Espace entre deux étapes.
 const STEPS: f32 = 12.0;
 /// Le doigt peut trembler d'autant sans faire défiler.
@@ -67,6 +71,8 @@ pub struct Row<A> {
     /// Mot à droite. Peut être vide.
     pub word: &'static str,
     pub end: End,
+    /// La pastille, devant la fin : quelque chose attend derrière.
+    pub dot: bool,
     /// Ce que fait un appui. Sans action, la ligne se lit seulement.
     pub action: Option<A>,
     /// Grisée : elle n'est pas disponible.
@@ -83,6 +89,7 @@ impl<A> Row<A> {
             word: "",
             end: End::Nothing,
             action: Some(action),
+            dot: false,
             dim: false,
         }
     }
@@ -97,8 +104,14 @@ impl<A> Row<A> {
             word: "",
             end: End::Nothing,
             action: None,
+            dot: false,
             dim: false,
         }
+    }
+
+    pub fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -133,6 +146,11 @@ pub enum Item<A> {
     /// Étapes d'un travail en cours, et le numéro de celle où il en est.
     Steps(Vec<&'static str>, usize),
     Text(String, Color),
+    /// Ce qui va se passer, ou ce qui l'empêche.
+    Notice(Icon, String, String),
+    /// L'affiche d'une version de Rustine, et ses nouveautés.
+    Poster(Poster),
+    News(Vec<String>),
     /// Un niveau à lire : son nom, son état et la couleur de cet état.
     Level(&'static str, String, Color, u8),
     /// Un curseur de luminosité.
@@ -180,6 +198,8 @@ pub enum Hit<A> {
 #[derive(Clone, Copy, Debug)]
 enum Zone<A> {
     Action(A),
+    /// Un bouton qui ne sert pas pour l'instant.
+    Nothing,
     Slider(Gauge),
 }
 
@@ -299,6 +319,7 @@ impl<A: Clone + PartialEq> Page<A> {
                 self.changed = true;
                 match &self.zones.get(drag.zone?)?.1 {
                     Zone::Slider(gauge) => Some(Hit::Released(*gauge)),
+                    Zone::Nothing => None,
                     Zone::Action(_) if drag.moved => None,
                     Zone::Action(action) => Some(Hit::Chosen(action.clone())),
                 }
@@ -377,7 +398,10 @@ impl<A: Clone + PartialEq> Page<A> {
                         2 => widgets::pair(top).to_vec(),
                         _ => vec![Rect::new(MARGIN, top, ROOM, TOUCH)],
                     };
-                    let actions = buttons.iter().map(|b| Zone::Action(b.action.clone()));
+                    let actions = buttons.iter().map(|b| match b.kind {
+                        Kind::Disabled => Zone::Nothing,
+                        _ => Zone::Action(b.action.clone()),
+                    });
                     self.zones.extend(places.into_iter().zip(actions));
                 }
                 _ => {}
@@ -405,6 +429,12 @@ fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
             steps.iter().map(|_| line).sum::<f32>() - STEPS
         }
         Item::Text(content, _) => lines(canvas, text::BODY, content, ROOM),
+        Item::Notice(_, title, detail) => notice(canvas, title, detail).0,
+        Item::Poster(_) => poster::HEIGHT,
+        Item::News(news) => {
+            let title = canvas.line(text::LABEL) + UNDER_HEADING;
+            title + poster::news(canvas, at(MARGIN, 0.0), news, None)
+        }
         Item::Level(name, state, ..) => words_height(canvas, name, state) + 8.0 + 8.0,
         Item::Slider(gauge, percent) => {
             words_height(canvas, gauge.name(), &percentage(*percent)) + TOUCH - 8.0
@@ -412,6 +442,13 @@ fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
         Item::Rows(rows) => rows.iter().map(|row| row_height(canvas, row)).sum(),
         Item::Buttons(_) | Item::HeadingButton(..) => TOUCH,
     }
+}
+
+/// Hauteur d'un avis, puis celle de son titre.
+fn notice(canvas: &mut Canvas, title: &str, detail: &str) -> (f32, f32) {
+    let title = lines(canvas, text::LABEL, title, ROOM - NOTICE);
+    let detail = lines(canvas, text::DETAIL, detail, ROOM - NOTICE);
+    (title + detail, title)
 }
 
 fn percentage(percent: u8) -> String {
@@ -469,6 +506,9 @@ fn text_span<A>(canvas: &mut Canvas, row: &Row<A>) -> (f32, f32) {
         End::Open => OPEN + 12.0,
         End::Switch(_) => SWITCH.0 + 12.0,
     };
+    if row.dot {
+        right -= 22.0;
+    }
     if !row.word.is_empty() {
         right -= canvas.measure(text::DETAIL, row.word) + 12.0;
     }
@@ -517,6 +557,21 @@ fn draw_item<A>(
         Item::Text(content, color) => {
             canvas.paragraph(at(MARGIN, y), text::BODY, *color, content, ROOM);
         }
+        Item::Notice(icon, title, detail) => {
+            let (_, under) = notice(canvas, title, detail);
+            let corner = at(MARGIN, y + (height - ICON) / 2.0);
+            icons::draw(canvas, icon, corner, ICON, theme::TEXT);
+            let (x, room) = (MARGIN + NOTICE, ROOM - NOTICE);
+            canvas.paragraph(at(x, y), text::LABEL, theme::TEXT, title, room);
+            let place = at(x, y + under);
+            canvas.paragraph(place, text::DETAIL, theme::TEXT_SOFT, detail, room);
+        }
+        Item::Poster(poster) => poster.draw(canvas, at(MARGIN, y)),
+        Item::News(news) => {
+            canvas.text(at(MARGIN, y), text::LABEL, theme::TEXT, "Nouveau");
+            let top = y + canvas.line(text::LABEL) + UNDER_HEADING;
+            poster::news(canvas, at(MARGIN, top), news, Some(theme::TEXT));
+        }
         Item::Level(name, state, color, percent) => {
             draw_words(canvas, y, name, state, *color);
             let track = Rect::new(MARGIN, y + height - 8.0, ROOM, 8.0);
@@ -552,6 +607,7 @@ fn draw_item<A>(
         Item::Buttons(buttons) => {
             for (button, (place, pressed)) in buttons.iter().zip(zones) {
                 let (label, icon) = (button.label, button.icon.clone());
+                let pressed = pressed && button.kind != Kind::Disabled;
                 widgets::button(canvas, place, button.kind, icon, label, pressed);
             }
         }
@@ -650,6 +706,10 @@ fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f3
             widgets::switch(canvas, at(right, middle - SWITCH.1 / 2.0), on);
             right -= 12.0;
         }
+    }
+    if row.dot {
+        canvas.disc(at(right - 5.0, middle), 5.0, theme::PATCH);
+        right -= 22.0;
     }
     if !row.word.is_empty() {
         let x = right - canvas.measure(text::DETAIL, row.word);

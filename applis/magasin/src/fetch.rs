@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use appli::{icons::Icon, protocol::DOWNLOADED, units};
+use appli::{icons::Icon, protocol::DOWNLOADED};
 use nix::sys::statvfs::statvfs;
 use paquet::{LARGEST, Manifest, Package};
 use reseau::Trouble;
@@ -274,18 +274,6 @@ fn check_room(folder: &Path, size: u64) -> Result<(), Failure> {
     }
 }
 
-/// « 0,7 sur 1,2 Mo », ou « 0,7 Mo reçus ».
-pub fn amount((received, total): (u64, Option<u64>)) -> String {
-    match total {
-        Some(total) => format!(
-            "{} sur {}\u{a0}Mo",
-            units::millions(received),
-            units::millions(total)
-        ),
-        None => format!("{}\u{a0}Mo reçus", units::millions(received)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{env, process, time::Duration};
@@ -398,11 +386,5 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         fs::remove_dir(folder)
-    }
-
-    #[test]
-    fn amounts_read_well() {
-        assert_eq!(amount((700_000, Some(1_200_000))), "0,7 sur 1,2\u{a0}Mo");
-        assert_eq!(amount((700_000, None)), "0,7\u{a0}Mo reçus");
     }
 }

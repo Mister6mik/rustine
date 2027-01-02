@@ -1,4 +1,4 @@
-//! Un programme dans un pseudo-terminal.
+//! Lancer un programme : sans aucun droit, ou dans un pseudo-terminal.
 
 use std::{
     fs::File,
@@ -14,10 +14,17 @@ use nix::{
     fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
     libc::STDIN_FILENO,
     pty::{Winsize, openpty},
-    unistd::{setsid, tcgetpgrp},
+    sys::{
+        prctl::{set_no_new_privs, set_pdeathsig},
+        signal::Signal,
+    },
+    unistd::{Gid, Uid, getppid, setgid, setgroups, setsid, setuid, tcgetpgrp},
 };
 
-use crate::log::log;
+use crate::{
+    access::{INTERNET_GROUP, cut_network, is_enforced},
+    log::log,
+};
 
 nix::ioctl_write_int_bad!(
     /// Fait du terminal le terminal de contrôle de la session (pour Ctrl+C).
@@ -31,6 +38,37 @@ nix::ioctl_write_ptr_bad!(
     nix::libc::TIOCSWINSZ,
     Winsize
 );
+
+/// Ce programme tournera sous l'utilisateur `user`, sans aucun droit, et s'arrêtera avec
+/// l'interface. Sans `online`, le noyau lui refuse internet.
+pub fn confine(command: &mut Command, user: u32, online: bool) {
+    let parent = std::process::id();
+    let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
+    let groups = [Gid::from_raw(INTERNET_GROUP)];
+    let filtered = !online && is_enforced();
+    // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
+    // permises. La closure ne fait que des appels système directs, et n'alloue pas :
+    // convertir un errno ou un `ErrorKind` en io::Error ne réserve pas de mémoire.
+    unsafe {
+        command.pre_exec(move || {
+            // Les groupes et l'utilisateur d'abord : après, l'appli n'en a plus le droit.
+            setgroups(if online { &groups } else { &[] })?;
+            setgid(group)?;
+            setuid(user)?;
+            set_no_new_privs()?;
+            // Un programme bloqué ne doit pas survivre à l'interface.
+            set_pdeathsig(Signal::SIGKILL)?;
+            // L'interface a pu mourir juste avant cet appel.
+            if getppid().as_raw().cast_unsigned() != parent {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            if filtered {
+                cut_network()?;
+            }
+            Ok(())
+        });
+    }
+}
 
 /// Un programme lancé, et notre côté de son terminal.
 #[derive(Debug)]

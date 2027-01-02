@@ -1,0 +1,18 @@
+[package]
+name = "mise-a-jour"
+description = "Télécharge l'annonce et l'image d'une version de Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+reseau = { path = "../reseau" }
+versions = { path = "../versions" }
+
+[features]
+# Lit les fichiers de /data/essai au lieu de GitHub, pour les essais dans QEMU.
+essai = []

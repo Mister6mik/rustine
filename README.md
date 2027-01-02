@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis` et `magasin` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -41,7 +41,7 @@ Il faut Python 3.9 ou plus. La même commande marche avec la partition `boot`, p
 
 `telephone/fabriquer_data.sh rustine-data.img` fabrique le système de fichiers de `/data`, vide, à écrire dans une partition dont tu n'as pas besoin. Cela efface tout ce qu'elle contient. Sur le Wiko, `vendor_boot` est vide d'origine et fait la bonne taille. Dans une partition plus grande, Rustine agrandit le système de fichiers au premier démarrage. Si plusieurs partitions portent le nom `RUSTINE`, la plus grande est utilisée.
 
-Pour installer la version suivante, ouvre Réglages puis « Installer une version », ou tape `fastboot` dans un shell de Rustine. Le téléphone redémarre dans son chargeur, prêt pour la commande `fastboot flash` de l'ordinateur.
+La première version s'écrit ainsi, par câble. Les suivantes arrivent par le Wi-Fi, voir « Les versions ». Pour en écrire une autre par câble, ouvre Réglages, « Rustine », « Installer par câble », ou tape `fastboot` dans un shell de Rustine. Le téléphone redémarre dans son chargeur, prêt pour la commande `fastboot flash` de l'ordinateur.
 
 ## Ce que fait l'init
 
@@ -57,7 +57,33 @@ Pour installer la version suivante, ouvre Réglages puis « Installer une versio
 | `battery.rs` | suit la batterie, et arrête le téléphone quand elle est vide |
 | `services.rs` | lance les programmes de `/data/services` et les relance |
 | `storage.rs` | monte `/data` et y tient le journal |
+| `version.rs`, `archive.rs` | choisissent la version à démarrer, la déballent en mémoire et lui passent la main |
 | `power.rs` | `poweroff` et `reboot` propres |
+
+## Les versions
+
+Le numéro d'une version est dans `VERSION`, et ce qu'elle apporte dans `NOUVEAUTES`. Réglages, première ligne, montre celle qui tourne. Rustine regarde une fois par jour s'il y en a une autre, et le dit une seule fois. Rien ne se télécharge ni ne s'installe sans un appui.
+
+La version écrite par câble, la base, n'est jamais modifiée par le téléphone. Les suivantes sont des fichiers, rangés dans `/data/rustine`. À chaque démarrage, l'init de la base :
+
+1. lit dans `/data/rustine/etat` quelle version démarrer, et note ce démarrage ;
+2. vérifie l'empreinte SHA-256 de son image, la déballe en mémoire et essaie de lancer son init ;
+3. lui passe la main. À la moindre erreur, il prend la version d'avant, et pour finir la base.
+
+Une nouvelle version fait ses preuves quand son interface tient 20 secondes avec un écran. Sinon, le téléphone redémarre après deux minutes sur la version d'avant, et le dit. Une version qui marchait et ne démarre plus trois fois de suite laisse la place à la base. L'écran « Rustine » permet aussi de revenir soi-même à la version d'avant.
+
+Le noyau ne change pas ainsi : il reste celui de la partition de démarrage. Une base plus récente, écrite par câble, l'emporte sur les versions rangées.
+
+Télécharger est le travail d'un programme à part, `mise-a-jour`, sans aucun droit. L'interface, qui est root, ne va pas sur internet : elle vérifie ce qu'il donne. Une coupure garde ce qui est reçu. Les images ne sont pas signées : Rustine fait confiance à `https` et à la branche `main` de ce dépôt.
+
+Pour publier une version : changer `VERSION` et `NOUVEAUTES` (une à cinq phrases courtes), puis
+
+```sh
+sudo -E qemu/build-initramfs.sh
+systeme/publier.py
+```
+
+et fusionner le contenu de `systeme/` dans `main`.
 
 ## L'interface
 
@@ -66,7 +92,7 @@ Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre app
 - **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler, et le dessin est gardé.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis à internet, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
+- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis à internet, et version de Rustine. Les choix sont gardés dans `/data/reglages`.
 
 Pour passer d'un écran à l'autre :
 
@@ -96,7 +122,8 @@ Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le
 | `store.rs` | les questions du magasin, et ce qu'il a le droit de faire |
 | `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
 | `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
-| `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
+| `updates.rs`, `version_page.rs`, `poster.rs` | versions de Rustine : recherche et téléchargement, leur écran, leur affiche |
+| `grid.rs`, `process.rs` | émulateur de terminal, lancement d'un programme sans droits ou dans un pseudo-terminal |
 | `display.rs`, `input.rs`, `phone.rs` | `/dev/fb0`, tactile et boutons, batterie et luminosité |
 
 Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test` y enregistre des images PPM.
@@ -210,8 +237,9 @@ La puce du Wiko a trois sorties, et un amplificateur à part pour le haut-parleu
 - L'affichage demande un écran `fbdev` en 32 bits par pixel.
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès, même avec un code de verrouillage.
 - Le magasin est essayé dans QEMU avec la vraie liste, lue sur le disque : le téléchargement depuis GitHub ne se vérifie que sur un téléphone.
+- La mise à jour est essayée de bout en bout dans QEMU, avec ses pannes, mais ses fichiers sont lus sur le disque au lieu de GitHub.
 - La météo n'a pas d'essai automatique avec le vrai serveur : ses essais utilisent des réponses inventées, au format de la documentation.
 
 ## Licence
 
-Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `appli/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](appli/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2).
+Le code de ce dépôt est sous licence [MIT](LICENSE). Les polices de `appli/polices`, Bricolage Grotesque et Atkinson Hyperlegible Mono, sont sous licence [OFL](appli/polices). Le noyau Linux et BusyBox, compilés séparément, restent sous leur propre licence (GPL v2). Les images publiées dans `systeme/` contiennent BusyBox, dont les sources sont dans `systeme/sources`.

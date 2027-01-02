@@ -69,6 +69,13 @@ pub const WIFI: Icon = icon(
 pub const ALERT: Icon = icon("M12 4v9", 12.0, 19.0, 2.5);
 /// Éteindre.
 pub const POWER_OFF: Icon = icon("M7 6.5a8 8 0 1 0 10 0", 12.0, 5.0, 2.5);
+/// Le téléphone et sa rustine : le système.
+pub const RUSTINE: Icon = icon(
+    "M12 4H8a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-6",
+    17.0,
+    7.0,
+    3.5,
+);
 /// Redémarrer.
 pub const REBOOT: Icon = icon("M19 12a7 7 0 1 1-2.2-5.1M17 3v4h-4", 12.0, 12.0, 2.5);
 /// Affichage et luminosité.

@@ -12,9 +12,10 @@ use crate::{
     code_panel::CodePanel,
     packages::data_is_mounted,
     page::{Button, End, Gauge, Hit, Item, Lead, Page, Row},
-    phone::{Phone, Stop, battery_state},
+    phone::{Errand, Phone, Stop, battery_state},
     preferences::{Colors, Preferences, Sleep},
     shade::{brightness_percent, volume_percent},
+    version_page::{self, Exit, VersionPage},
     wifi::Panel,
 };
 use appli::{
@@ -28,6 +29,7 @@ use appli::{
 /// Ce que fait un appui.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
+    OpenVersion,
     OpenWifi,
     OpenDisplay,
     OpenSleep,
@@ -49,6 +51,7 @@ enum Action {
 enum Inner {
     #[default]
     Nothing,
+    Version(Box<VersionPage>),
     Wifi(Box<Panel>),
     Display,
     Sleep,
@@ -67,6 +70,8 @@ pub struct Settings {
     storage: Option<(u64, u64)>,
     /// L'écran a été demandé d'ailleurs : la flèche y ramène.
     direct: bool,
+    /// Le Wi-Fi a été ouvert depuis l'écran de la version : la flèche y ramène.
+    for_version: bool,
     /// Un écran vient de s'ouvrir ou de se fermer.
     redraw: bool,
 }
@@ -81,6 +86,10 @@ impl Settings {
     fn act(&mut self, action: Action, phone: &mut Phone) {
         let preferences = phone.preferences();
         match action {
+            Action::OpenVersion => {
+                phone.updates.forget_problem();
+                self.show(Inner::Version(Box::default()));
+            }
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
             Action::OpenSleep => self.show(Inner::Sleep),
@@ -97,7 +106,7 @@ impl Settings {
                 sleep,
                 ..preferences
             }),
-            Action::Stop(stop) => phone.wanted_stop = Some(stop),
+            Action::Stop(stop) => phone.errand = Some(Errand::Stop(stop)),
             Action::ToggleVibration => {
                 phone.set_preferences(Preferences {
                     vibration: !preferences.vibration,
@@ -130,6 +139,7 @@ impl App for Settings {
     fn header(&self) -> Header {
         match &self.inner {
             Inner::Nothing => Header::new(self.name()),
+            Inner::Version(page) => page.header(),
             Inner::Wifi(panel) => panel.header(),
             Inner::Code(_) => CodePanel::header(),
             Inner::Display => Header {
@@ -154,9 +164,18 @@ impl App for Settings {
     fn back(&mut self) -> bool {
         let stays = match &mut self.inner {
             Inner::Nothing => return false,
-            Inner::Wifi(panel) => panel.back(),
+            Inner::Wifi(panel) => {
+                let stays = panel.back();
+                if !stays && std::mem::take(&mut self.for_version) {
+                    self.show(Inner::Version(Box::default()));
+                    return true;
+                }
+                stays
+            }
             Inner::Code(panel) => panel.back(),
-            Inner::Display | Inner::Sleep | Inner::Network | Inner::Sound => false,
+            Inner::Version(_) | Inner::Display | Inner::Sleep | Inner::Network | Inner::Sound => {
+                false
+            }
         };
         if !stays && self.direct {
             return false;
@@ -172,6 +191,7 @@ impl App for Settings {
         self.show(match place {
             Place::Wifi => Inner::Wifi(Box::default()),
             Place::Display => Inner::Display,
+            Place::Version => Inner::Version(Box::default()),
         });
     }
 
@@ -191,6 +211,7 @@ impl App for Settings {
     fn sleep(&mut self) {
         self.page.release();
         match &mut self.inner {
+            Inner::Version(page) => page.release(),
             Inner::Wifi(panel) => panel.release(),
             Inner::Code(panel) => panel.release(),
             _ => {}
@@ -216,11 +237,26 @@ impl App for Settings {
 
     fn close(&mut self) {
         self.direct = false;
+        self.for_version = false;
         self.show(Inner::Nothing);
     }
 
     fn touch(&mut self, touch: Touch, phone: &mut Phone) {
         match &mut self.inner {
+            Inner::Version(page) => {
+                match page.touch(touch, phone) {
+                    Some(Exit::Settings) => {
+                        self.direct = false;
+                        self.show(Inner::Nothing);
+                    }
+                    Some(Exit::Wifi) => {
+                        self.show(Inner::Wifi(Box::default()));
+                        self.for_version = true;
+                    }
+                    None => {}
+                }
+                return;
+            }
             Inner::Wifi(panel) => {
                 panel.touch(touch, self.height);
                 return;
@@ -243,6 +279,10 @@ impl App for Settings {
         self.height = canvas.height();
         let full = std::mem::take(&mut self.redraw) || full;
         let items = match &mut self.inner {
+            Inner::Version(page) => {
+                page.draw(canvas, phone, full);
+                return;
+            }
             Inner::Wifi(panel) => {
                 panel.draw(canvas, full);
                 return;
@@ -413,7 +453,11 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
         "{colors}, texte {}",
         size_name(preferences.size).to_lowercase()
     );
-    let version = concat!("Rustine ", env!("CARGO_PKG_VERSION"));
+    let (version, waiting) = version_page::summary(&phone.updates);
+    let name = (phone.updates.running()).map_or_else(
+        || "Rustine".to_owned(),
+        |number| format!("Rustine {number}"),
+    );
     let button = |label, icon, stop| Button {
         label,
         icon: Some(icon),
@@ -424,6 +468,10 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
         battery,
         storage,
         Item::Rows(vec![
+            Row::new(name, version, Action::OpenVersion)
+                .icon(icons::RUSTINE)
+                .dot(waiting)
+                .end(End::Open),
             Row::new("Wi-Fi", wifi_state(phone.wifi.as_ref()), Action::OpenWifi)
                 .icon(icons::WIFI)
                 .end(End::Open),
@@ -454,13 +502,6 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
                     icons::MUTE
                 })
                 .end(End::Open),
-            Row::new(
-                "Installer une version",
-                version,
-                Action::Stop(Stop::Fastboot),
-            )
-            .icon(icons::USB)
-            .end(End::Open),
         ]),
         Item::Buttons(vec![
             button("Redémarrer", icons::REBOOT, Stop::Reboot),
