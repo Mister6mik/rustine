@@ -60,6 +60,14 @@ Un point du cadran vaut douze minutes de la nuit qui reste. C'est le système qu
 | :---: | :---: | :---: |
 | <img src="images/calcul-fini.png" width="200" alt="De grosses touches et un grand résultat"> | <img src="images/calcul-ruban.png" width="200" alt="Les calculs gardés"> | <img src="images/calcul-jour-grand.png" width="200" alt="La calculatrice en couleurs de jour"> |
 
+### Rapièce
+
+Des pièces de tissu tombent, et un rang plein est recousu. Deux pièces de la même couleur se cousent si la pastille les touche : ça compte double. L'appli est dans le magasin.
+
+| La règle | En jeu | Un rang recousu | Nouveau record |
+| :---: | :---: | :---: | :---: |
+| <img src="images/rapiece-regle.png" width="200" alt="Deux pièces jaunes cousues, et la règle en trois phrases"> | <img src="images/rapiece-jeu.png" width="200" alt="Une pièce avec sa pastille, la pile et quatre boutons"> | <img src="images/rapiece-couture.png" width="200" alt="Un fil passe dans le rang plein"> | <img src="images/rapiece-record.png" width="200" alt="Une affiche bleue avec le score"> |
+
 ### Météo
 
 Chaque ciel est une affiche. La pastille est le soleil le jour, la lune la nuit. Les données viennent d'[Open-Meteo.com](https://open-meteo.com/), et l'appli ne localise pas le téléphone.

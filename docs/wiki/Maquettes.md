@@ -1,8 +1,8 @@
-**Sauf le Réveil, rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms et les stations sont inventés.
+**Sauf le Réveil et Rapièce, rien sur cette page n'existe encore sur le téléphone.** Ce sont des dessins, qui peuvent changer. Les noms et les stations sont inventés.
 
 ## Dix applis à venir
 
-Elles sont codées une par une, dans cet ordre. Le Réveil est fait : ses vrais écrans sont sur la page [Écrans](Ecrans.md).
+Elles sont codées une par une, dans cet ordre. Le Réveil et Rapièce sont faits : leurs vrais écrans sont sur la page [Écrans](Ecrans.md).
 
 <img src="images/top10-1.png" width="900" alt="Réveil, Rapièce, Radio, Dépôt et Musique">
 
@@ -11,7 +11,7 @@ Elles sont codées une par une, dans cet ordre. Le Réveil est fait : ses vrais 
 | | Appli | L'idée | Ce qu'il faut en plus |
 | --- | --- | --- | --- |
 | 1 | Réveil | Un cadran montre la nuit qui reste | Fait |
-| 2 | Rapièce | Des pièces de tissu tombent, on recoud l'étoffe | Rien |
+| 2 | Rapièce | Des pièces de tissu tombent, on recoud l'étoffe | Fait |
 | 3 | Radio | Un vieux poste avec sa réglette | Lire un flux, jouer écran éteint |
 | 4 | Dépôt | Envoyer des fichiers depuis l'ordinateur, sans câble | Partager un dossier entre applis |
 | 5 | Musique | Un disque qui sort de sa pochette | Dépôt, jouer écran éteint |

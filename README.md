@@ -29,7 +29,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis`, `magasin`, `rapiece`, `versions` et `mise-a-jour` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -139,6 +139,7 @@ Ces applis sont dans le dossier `applis` du dépôt :
 - **Magasin** : voir plus bas.
 - **Calculatrice** (dans le magasin) : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
 - **Météo** (dans le magasin) : le temps des villes qu'on ajoute, cinq au plus, avec les données d'[Open-Meteo.com](https://open-meteo.com/). Elle ne localise pas le téléphone. Seuls partent le nom cherché et les coordonnées de la ville affichée.
+- **Rapièce** (dans le magasin) : des pièces de tissu tombent, et un rang plein est recousu. Poser une pièce dont la pastille touche la même couleur les coud ensemble, et compte double.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
@@ -167,7 +168,7 @@ Le magasin est une appli comme les autres, sans droits particuliers. Il téléch
 
 Retirer une appli laisse le choix de garder ses fichiers. Ils ne sont rendus qu'à une appli de la même origine.
 
-Une appli est dans le magasin, et non dans l'image, si son dossier contient `magasin.toml` : `phrase` (pour l'affiche), `description`, `couleur` (`jaune`, `bleu`, ou rien) et `nouveau` (ce que la version apporte). Pour publier, changer `version` dans `appli.toml`, lancer `applis/publier.py`, puis fusionner le contenu de `magasin/` dans `main`.
+Une appli est dans le magasin, et non dans l'image, si son dossier contient `magasin.toml` : `phrase` (pour l'affiche), `description`, `couleur` (`jaune`, `bleu`, `rose`, ou rien) et `nouveau` (ce que la version apporte). Pour publier, changer `version` dans `appli.toml`, lancer `applis/publier.py <appli>`, puis fusionner le contenu de `magasin/` dans `main`.
 
 ### Écrire une appli
 

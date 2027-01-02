@@ -26,6 +26,19 @@
       "taille": 1710080,
       "sha256": "789da5cecb6aa75b28b6b3cdb6498252bb3f1d71109e4474da7d464ddaa53c3c",
       "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M7 20a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z\"/>\n  <circle cx=\"17.5\" cy=\"6\" r=\"3\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
+    },
+    {
+      "id": "rapiece",
+      "nom": "Rapièce",
+      "version": "1.0.0",
+      "internet": false,
+      "phrase": "Recouds l'étoffe, rang par rang.",
+      "description": "Des pièces de tissu tombent. Un rang plein est recousu et s'en va. Deux pièces de la même couleur se cousent si la pastille les touche, et ça compte double.",
+      "couleur": "rose",
+      "nouveau": "",
+      "taille": 716800,
+      "sha256": "f19110a7011aa980e1f256e16bf93515ec0334bfdd5864494f6c10d019509913",
+      "icone": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#7a868f\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <path d=\"M5 3h6a1 1 0 0 1 1 1v8h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z\"/>\n  <circle cx=\"8\" cy=\"16.5\" r=\"2.5\" fill=\"#7a868f\" stroke=\"none\"/>\n</svg>\n"
     }
   ]
 }
