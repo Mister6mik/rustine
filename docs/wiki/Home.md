@@ -9,7 +9,7 @@
 | [Les écrans](Ecrans.md) | Ce qui marche aujourd'hui : l'accueil, les réglages, les applis, le magasin |
 | [Le design system](Design-system.md) | Le logo, les couleurs, les polices, les icônes, les composants et les principes |
 | [Les maquettes](Maquettes.md) | Ce qui vient : dix nouvelles applis, codées une par une |
-| [Le réseau mobile](Reseau-mobile.md) | Plus tard : Messages, Téléphone, les contacts et la carte SIM |
+| [Le réseau mobile](Reseau-mobile.md) | Premier essai de la puce, puis plus tard Messages, Téléphone et les contacts |
 
 Pour compiler Rustine ou écrire une appli, tout est dans le [README du dépôt](https://github.com/Mister6mik/rustine#readme).
 

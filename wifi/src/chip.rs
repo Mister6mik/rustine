@@ -21,8 +21,9 @@ use nix::{
     kmod::{ModuleInitFlags, finit_module},
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
+use puces::partitions::device;
 
-use crate::{partitions::device, report::say};
+use crate::report::say;
 
 pub const FIRMWARE: &str = "/vendor/firmware";
 const MODULES: &str = "/vendor/lib/modules";

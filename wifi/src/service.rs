@@ -23,12 +23,12 @@ use nix::{
         signalfd::{SfdFlags, SignalFd},
     },
 };
+use puces::partitions;
 
 use crate::{
     chip::{self, Chip},
     known::{Access, Mark, Memory},
     packets::Packets,
-    partitions,
     radio::{self, Event, INTERFACE, Radio},
     report::{self, say},
     scan::Borne,

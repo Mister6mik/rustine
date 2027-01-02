@@ -34,6 +34,12 @@ Les réglages répondent à quatre questions : se connecter, voir et entendre, p
 | :---: | :---: | :---: | :---: |
 | <img src="images/wifi-connecte.png" width="200" alt="Le réseau connecté et ceux à portée"> | <img src="images/wifi-etapes.png" width="200" alt="Les trois étapes de la connexion"> | <img src="images/wifi-refus.png" width="200" alt="La saisie est gardée après un refus"> | <img src="images/eteindre.png" width="200" alt="Redémarrer, Éteindre ou Annuler"> |
 
+| Réseau mobile | Le réveil a raté |
+| :---: | :---: |
+| <img src="images/mobile-reveille.png" width="200" alt="La puce répond : pas de carte SIM, et sa version"> | <img src="images/mobile-echec.png" width="200" alt="Le problème, et un bouton pour copier le compte rendu"> |
+
+Le réseau mobile en est à son [premier essai](Reseau-mobile.md) : l'écran réveille la puce du téléphone et dit si elle voit une carte SIM, rien de plus.
+
 ## La mise à jour de Rustine
 
 Chaque version est une affiche avec son grand numéro. Rustine cherche une fois par jour, et n'installe rien toute seule. Si une version démarre mal, celle d'avant revient. Les numéros et les nouveautés de ces images sont inventés.

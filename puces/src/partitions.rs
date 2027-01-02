@@ -1,6 +1,6 @@
 //! Retrouve la partition `vendor` d'Android, rangée avec d'autres dans `super`.
 //!
-//! Le pilote et le firmware du Wi-Fi appartiennent au fabricant : on les lit là où ils sont
+//! Les pilotes et les firmwares appartiennent au fabricant : on les lit là où ils sont
 //! déjà, en lecture seule, sans jamais les copier.
 
 use std::{
@@ -63,6 +63,10 @@ fn field<'a>(uevent: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Crée `/dev/<name>` si le noyau connaît ce périphérique : celui du Wiko ne le fait pas.
+///
+/// # Errors
+///
+/// Si le noyau ne connaît pas ce périphérique.
 pub fn device(name: &str) -> io::Result<PathBuf> {
     let path = Path::new("/dev").join(name);
     if path.exists() {
@@ -130,6 +134,10 @@ fn mount_read_only(device: &Path, target: &str) -> io::Result<()> {
 }
 
 /// Monte la partition de ce nom, en lecture seule.
+///
+/// # Errors
+///
+/// Si elle n'existe pas, ou si ce n'est pas de l'ext4.
 pub fn mount_partition(name: &str, target: &str) -> io::Result<()> {
     if mounted(target) {
         return Ok(());
@@ -138,6 +146,10 @@ pub fn mount_partition(name: &str, target: &str) -> io::Result<()> {
 }
 
 /// Monte la partition logique `vendor` de `super`, en lecture seule.
+///
+/// # Errors
+///
+/// Si `super` manque ou si sa table est illisible.
 pub fn mount_vendor(target: &str) -> io::Result<()> {
     if mounted(target) {
         return Ok(());

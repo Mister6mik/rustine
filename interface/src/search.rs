@@ -31,12 +31,18 @@ const PROTECT: &str = "Protéger";
 const PHONE: &str = "Ce téléphone";
 
 /// Tout ce qui se règle, dans l'ordre des Réglages.
-pub static SETTINGS: [Setting; 17] = [
+pub static SETTINGS: [Setting; 18] = [
     setting(
         "Wi-Fi",
         "Se connecter",
         icons::WIFI,
         Errand::Settings(Place::Wifi),
+    ),
+    setting(
+        "Réseau mobile, carte SIM",
+        "Se connecter",
+        icons::SIM,
+        Errand::Settings(Place::Mobile),
     ),
     setting("Écran", SEE, icons::SUN, Errand::Settings(Place::Display)),
     setting(

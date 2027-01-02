@@ -7,7 +7,6 @@ mod chip;
 mod known;
 mod netlink;
 mod packets;
-mod partitions;
 mod radio;
 mod report;
 mod scan;

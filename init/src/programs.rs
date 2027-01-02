@@ -1,5 +1,5 @@
-//! L'interface et le Wi-Fi tournent dans des programmes à part : si l'un plante, PID 1 le
-//! relance et le téléphone continue.
+//! L'interface, le Wi-Fi et le réseau mobile tournent dans des programmes à part : si l'un
+//! plante, PID 1 le relance et le téléphone continue.
 
 use std::{
     fs::OpenOptions,
@@ -34,12 +34,13 @@ pub struct Program {
 
 impl Program {
     /// Les programmes du système, pas encore lancés.
-    pub fn all() -> [Self; 2] {
+    pub fn all() -> [Self; 3] {
         // L'interface ne montre le logo qu'au démarrage, pas après un plantage.
         let interface = Self::new("interface", "/sbin/interface", None, Some("--logo"));
         [
             interface,
             Self::new("wifi", "/bin/wifi", Some("--service"), None),
+            Self::new("modem", "/bin/modem", Some("--service"), None),
         ]
     }
 

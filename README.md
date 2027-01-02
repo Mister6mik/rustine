@@ -125,7 +125,7 @@ Les boutons de volume règlent celui de la musique, de la sonnerie et des alerte
 | `store.rs` | les questions du magasin, et ce qu'il a le droit de faire |
 | `home.rs`, `launcher.rs`, `arrange.rs` | l'accueil, toutes les applis, et l'écran pour ranger |
 | `desk.rs`, `family.rs`, `search.rs` | les places de l'accueil, les familles et leurs couleurs, la recherche |
-| `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les autres écrans |
+| `settings.rs`, `wifi.rs`, `mobile.rs`, `drawing.rs`, `terminal.rs` | les autres écrans |
 | `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
 | `updates.rs`, `version_page.rs`, `poster.rs` | versions de Rustine : recherche et téléchargement, leur écran, leur affiche |
 | `grid.rs`, `process.rs` | émulateur de terminal, lancement d'un programme sans droits ou dans un pseudo-terminal |
@@ -255,7 +255,6 @@ Un service, `wifi --service`, fait tout le travail. L'init le lance et le relanc
 | Fichier de `wifi/src` | Rôle |
 |---|---|
 | `service.rs` | le service : allume, se connecte, se reconnecte |
-| `partitions.rs` | trouve `vendor` dans `super` et la monte |
 | `chip.rs` | charge le pilote, allume la puce et lui donne son firmware |
 | `netlink.rs`, `radio.rs` | commandent la radio par `nl80211` |
 | `scan.rs` | lit ce qu'annoncent les bornes |
@@ -263,9 +262,29 @@ Un service, `wifi --service`, fait tout le travail. L'init le lance et le relanc
 | `known.rs` | garde les réseaux connus dans `/data/wifi`, lisible par root seulement |
 | `report.rs` | écrit le déroulement dans `/data/wifi.txt` et le journal, sans mot de passe ni nom de réseau |
 
+La bibliothèque `puces`, commune au Wi-Fi et au réseau mobile, trouve `vendor` dans `super`, la monte, et cache ce qui identifie le téléphone dans les comptes rendus.
+
 L'adresse IP vient de `udhcpc`, de BusyBox, avec le script `qemu/adresse.sh`. Le mot de passe n'est pas gardé, mais la clé qui en est tirée suffit pour entrer sur ce réseau.
 
 Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus dans une sauvegarde de `super`.
+
+## Le réseau mobile
+
+C'est un premier essai : Rustine sait demander à la puce mobile de se réveiller, puis lui demander sa version et l'état de la carte SIM. L'antenne reste éteinte. Dans les réglages, « Réseau mobile » commande la puce. Elle ne se réveille jamais toute seule. Dans un shell, `modem` la réveille et `modem --non` l'endort.
+
+Sous Android, trois programmes du fabricant servent la puce : elle n'a pas de mémoire à elle, et leur demande ses fichiers un par un. Ici, un seul les remplace. La puce lit et écrit dans une **copie** de ses réglages d'usine, dans `/data/modem`, lisible par root seulement. Les partitions d'usine sont montées en lecture seule.
+
+| Fichier de `modem/src` | Rôle |
+|---|---|
+| `service.rs` | le service : reçoit les ordres, lance un réveil et l'arrête s'il se bloque |
+| `session.rs` | un réveil, du début à la fin, dans un programme à part |
+| `monitor.rs` | démarre et surveille la puce par `/dev/ccci_monitor` |
+| `wire.rs`, `files.rs`, `drives.rs`, `failure.rs` | servent ses fichiers par `/dev/ccci_fs` |
+| `properties.rs` | répond à ses questions sur le téléphone par `/dev/ccci_rpc` |
+| `at.rs` | lui parle par `/dev/ttyC0` |
+| `report.rs` | écrit le déroulement dans `/data/modem.txt`, en cachant les longs nombres |
+
+Le code est propre à Rustine. Le protocole n'est pas documenté par MediaTek : il a été compris grâce au noyau publié et à des projets libres, surtout [cheip-os](https://github.com/cheipstudio-cmyk/cheip-os), [bf7-linux](https://github.com/annel0/bf7-linux) et [mtk-oss](https://github.com/nomorecoolnicknames/mtk-oss).
 
 ## Le son
 
@@ -287,6 +306,7 @@ Le micro suit le chemin décrit par le fabricant, lu dans `/vendor` quand il est
 - Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès, même avec un code de verrouillage.
 - Le magasin est essayé dans QEMU avec la vraie liste, lue sur le disque : le téléchargement depuis GitHub ne se vérifie que sur un téléphone.
 - La mise à jour est essayée de bout en bout dans QEMU, avec ses pannes, mais ses fichiers sont lus sur le disque au lieu de GitHub.
+- Le noyau de test n'a pas de puce mobile. Les essais automatiques jouent son rôle pour ses fichiers, ses questions et ses réponses, mais seul un téléphone peut la démarrer.
 - La météo n'a pas d'essai automatique avec le vrai serveur : ses essais utilisent des réponses inventées, au format de la documentation.
 
 ## Licence

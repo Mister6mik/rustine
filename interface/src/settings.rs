@@ -12,6 +12,8 @@ use crate::{
     app::{App, Place, TOP},
     code_panel::CodePanel,
     family::{BLUE, PINK, WHITE, YELLOW},
+    log::log,
+    mobile::{self, Copied},
     packages::data_is_mounted,
     page::{Button, Choice, End, Gauge, Hit, Item, Lead, Page, Row, Sample, Tile},
     phone::{Errand, Phone, Stop, battery_state},
@@ -35,6 +37,9 @@ enum Action {
     OpenWifi,
     /// Allumer ou couper le Wi-Fi sur place.
     ToggleWifi,
+    OpenMobile,
+    ToggleMobile,
+    CopyReport,
     OpenDisplay,
     OpenSleep,
     OpenCode,
@@ -58,6 +63,7 @@ enum Inner {
     Nothing,
     Version(Box<VersionPage>),
     Wifi(Box<Panel>),
+    Mobile(Copied),
     Display,
     Sleep,
     Code(Box<CodePanel>),
@@ -97,6 +103,12 @@ impl Settings {
                 self.show(Inner::Version(Box::default()));
             }
             Action::ToggleWifi => toggle_wifi(phone),
+            Action::OpenMobile => self.show(Inner::Mobile(Copied::No)),
+            Action::ToggleMobile => {
+                mobile::toggle(phone.modem.as_ref());
+                self.show(Inner::Mobile(Copied::No));
+            }
+            Action::CopyReport => self.inner = Inner::Mobile(copy_report()),
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
             Action::OpenSleep => self.show(Inner::Sleep),
@@ -150,6 +162,7 @@ impl App for Settings {
             Inner::Version(page) => return page.header(),
             Inner::Wifi(panel) => return panel.header(),
             Inner::Code(_) => return CodePanel::header(),
+            Inner::Mobile(_) => "Réseau mobile",
             Inner::Display => "Écran",
             Inner::Access => "Accès des applis",
             Inner::Sound => "Son et vibration",
@@ -193,6 +206,7 @@ impl App for Settings {
         self.direct = true;
         self.show(match place {
             Place::Wifi => Inner::Wifi(Box::default()),
+            Place::Mobile => Inner::Mobile(Copied::No),
             Place::Display => Inner::Display,
             Place::Version => Inner::Version(Box::default()),
             Place::Sound => Inner::Sound,
@@ -302,6 +316,10 @@ impl App for Settings {
                 return;
             }
             Inner::Nothing => main_items(phone, self.storage),
+            Inner::Mobile(copied) => {
+                let modem = phone.modem.as_ref();
+                mobile::items(modem, *copied, Action::ToggleMobile, Action::CopyReport)
+            }
             Inner::Display => display_items(phone),
             Inner::Sleep => sleep_items(phone),
             Inner::Access => access_items(phone),
@@ -310,6 +328,16 @@ impl App for Settings {
         };
         self.page.set(items);
         self.page.draw(canvas, (TOP, self.height), full);
+    }
+}
+
+fn copy_report() -> Copied {
+    match mobile::copy_report() {
+        Ok(()) => Copied::Done,
+        Err(e) => {
+            log(&format!("compte rendu : {e}"));
+            Copied::Failed
+        }
     }
 }
 
@@ -574,9 +602,13 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
             .tile(icons::WIFI, BLUE, 36.0)
             .end(End::Switch(on))
     };
+    let mobile = mobile::summary(phone.modem.as_ref());
+    let mobile = Row::new("Réseau mobile", mobile, Action::OpenMobile)
+        .tile(icons::SIM, BLUE, 36.0)
+        .end(End::Open);
     let mut items = vec![
         Item::Heading("Se connecter".to_owned()),
-        Item::Rows(vec![wifi]),
+        Item::Rows(vec![wifi, mobile]),
     ];
     // Un texte très grand ne tient pas dans des tuiles : elles deviennent des lignes.
     let wide = preferences.size == Size::Largest;
