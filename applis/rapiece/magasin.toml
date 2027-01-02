@@ -1,0 +1,4 @@
+phrase = "Recouds l'étoffe, rang par rang."
+description = "Des pièces de tissu tombent. Un rang plein est recousu et s'en va. Deux pièces de la même couleur se cousent si la pastille les touche, et ça compte double."
+couleur = "rose"
+nouveau = ""

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import gzip, hashlib, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
+import glob, gzip, hashlib, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -871,8 +871,65 @@ def update():
         m.finish(b"reboot: Power down")
 
 
+def patchwork():
+    """Rapièce, telle qu'elle est publiée dans le magasin."""
+    print("--- rapiece", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk, settings = os.path.join(folder, "data.img"), os.path.join(folder, "reglages")
+        [package] = glob.glob(os.path.join(HERE, "..", "magasin", "rapiece-*.rustine"))
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        with open(settings, "w") as file:
+            file.write(SETTINGS)
+        for command in ("mkdir applis", f"write {settings} reglages", f"write {package} applis/rapiece.rustine"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli rapiece installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+        MORE_TILES["Rapièce"] = (265, 692)
+        open_app(m, "Rapièce")
+        pause(1)
+        check("la règle est montrée avant de jouer", shows(m, unit(45, 220), "ffd23f") and shows(m, unit(40, 740), "ff6b2c"))
+        tap(m, 180, 740)  # « Jouer »
+        pause(0.5)
+        check("les quatre boutons remplacent « Jouer »", shows(m, unit(40, 720), "14171a"))
+        # Deux piles côte à côte : quel que soit le tirage, elles restent basses.
+        for column in (0, 4, 0, 4):
+            for _ in range(8):
+                tap(m, 58, 732)  # à gauche toute
+            for _ in range(column):
+                tap(m, 302, 732)
+            tap(m, 221, 732)  # poser
+        # Une appli qui suit le doigt : un appui pour tourner, un glissement pour poser.
+        tap(m, 180, 300)
+        m.swipe(0, unit(180, 300), unit(182, 330), unit(184, 380))
+        pause(0.5)
+        m.screenshot()
+        tap(m, 320, 60)  # « Pause »
+        pause(1)
+        check("la pause propose de reprendre", shows(m, unit(40, 740), "ff6b2c"))
+        kept = said(m, "cat /data/donnees/rapiece/partie").split()
+        check("la partie en pause est gardée", len(kept) == 21 and int(kept[1]) >= 25, kept)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        pause(1)
+        open_app(m, "Rapièce")
+        pause(1)
+        check("la partie est encore là", shows(m, unit(40, 740), "ff6b2c"))
+        tap(m, 180, 740)  # « Reprendre »
+        for _ in range(20):
+            tap(m, 221, 732)
+        pause(1.5)
+        check("la pile pleine finit sur un record", shows(m, unit(300, 110), "5cc8de"))
+        kept = said(m, "ls /data/donnees/rapiece")
+        check("il reste le record, plus la partie", kept == "record", kept)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def store():
-    """Le magasin, avec la vraie liste du dépôt lue sur le disque au lieu de GitHub."""
+    """Le magasin, avec deux applis de la vraie liste du dépôt, lues sur le disque au lieu de GitHub."""
     print("--- magasin", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         shop = os.path.join(HERE, "..", "magasin")
@@ -885,9 +942,16 @@ def store():
         # Ce que la calculatrice livrée avec l'image d'avant a laissé.
         with open(os.path.join(folder, "ruban"), "w") as file:
             file.write("ancien ruban")
+        # Deux applis seulement : la place des affiches ne change pas quand le magasin grandit.
+        with open(os.path.join(shop, "liste.json")) as file:
+            listing = json.load(file)
+        listing["applis"] = [app for app in listing["applis"] if app["id"] in ("calculatrice", "meteo")]
+        with open(os.path.join(folder, "liste.json"), "w") as file:
+            json.dump(listing, file)
         commands = ["mkdir essai", "mkdir donnees", "mkdir donnees/calculatrice", f"write {folder}/reglages reglages",
                     f"write {folder}/ruban donnees/calculatrice/ruban", f"write {trial} essai/magasin.tar",
-                    *(f"write {shop}/{name} essai/{name}" for name in os.listdir(shop))]
+                    f"write {folder}/liste.json essai/liste.json",
+                    *(f"write {shop}/{name} essai/{name}" for name in os.listdir(shop) if name != "liste.json")]
         for command in commands:
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
@@ -1183,6 +1247,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

@@ -465,6 +465,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rapiece"
+version = "0.1.0"
+dependencies = [
+ "appli",
+]
+
+[[package]]
 name = "reseau"
 version = "0.1.0"
 dependencies = [

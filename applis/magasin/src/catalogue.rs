@@ -18,6 +18,7 @@ const LARGEST: u64 = paquet::LARGEST;
 /// Teintes des affiches, les mêmes de nuit et de jour.
 const YELLOW: Rgb = [0xff, 0xd2, 0x3f];
 const BLUE: Rgb = [0x5c, 0xc8, 0xde];
+const PINK: Rgb = [0xff, 0xa3, 0xb1];
 const PALE: Rgb = [0xee, 0xf2, 0xf4];
 /// Réservée aux applis ajoutées par adresse.
 const GREY: Rgb = [0xb9, 0xc4, 0xca];
@@ -36,7 +37,7 @@ impl Paper {
 
     /// Vrai si une pastille orange s'y voit mal sans contour.
     pub fn needs_ring(self) -> bool {
-        self.0 == YELLOW || self.0 == GREY
+        [YELLOW, PINK, GREY].contains(&self.0)
     }
 }
 
@@ -109,6 +110,7 @@ fn entry(value: serde_json::Value) -> Option<Entry> {
         paper: Paper(match raw.couleur.as_str() {
             "jaune" => YELLOW,
             "bleu" => BLUE,
+            "rose" => PINK,
             _ => PALE,
         }),
         id: raw.id,
