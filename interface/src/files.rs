@@ -10,9 +10,18 @@ use std::{
     path::Path,
 };
 
+use commun::contacts;
+
 /// Groupe de ceux qui lisent, et de ceux qui écrivent. Les applis commencent à 10000.
 pub const READERS: u32 = 9001;
 pub const WRITERS: u32 = 9002;
+
+/// Prépare le dossier du carnet de contacts, que ses applis lisent et écrivent.
+pub fn prepare_book(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    chown(folder, Some(0), Some(contacts::GROUP))?;
+    fs::set_permissions(folder, Permissions::from_mode(0o2770))
+}
 
 /// Prépare le dossier, sans toucher à ce qu'il contient.
 pub fn prepare(received: &Path) -> io::Result<()> {

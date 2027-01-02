@@ -11,8 +11,11 @@ use appli::{
 
 use crate::{
     app::{BAR, TOP},
-    phone::{self, Status},
+    phone::{self, Antenna, Status},
 };
+
+/// Début de l'encoche du Wiko.
+const NOTCH: f32 = WIDTH / 2.0 - 48.0;
 
 /// Zone de la flèche retour, dans l'en-tête. Elle déborde vers les bords de l'écran.
 pub const BACK: Rect = Rect::new(0.0, BAR, 56.0, 56.0);
@@ -102,6 +105,16 @@ pub fn status(
         icons::draw(canvas, &icons::WIFI, at(x, 6.0), 20.0, ink);
         x += 24.0;
     }
+    // Entre l'heure et l'encoche, il reste peu de place, et le micro passe avant le signal.
+    let room = NOTCH - 20.0 - if status.microphone { 24.0 } else { 0.0 };
+    if status.mobile != Antenna::Off && x <= room {
+        let mobile = match status.mobile {
+            Antenna::Found(level) => Some(level),
+            Antenna::Off | Antenna::Alone => None,
+        };
+        signal(canvas, (x, 6.0), 20.0, mobile, ink, tint(theme::TEXT_SOFT));
+        x += 24.0;
+    }
     // Personne n'est écouté à son insu.
     if status.microphone {
         let color = tint(theme::PATCH);
@@ -140,6 +153,41 @@ pub fn status(
             20.0,
             tint(theme::VALVE),
         );
+    }
+}
+
+/// La force du signal : quatre barres, et une pastille sur la dernière. Sans réseau, une carte
+/// barrée.
+pub fn signal(
+    canvas: &mut Canvas,
+    (x, y): (f32, f32),
+    side: f32,
+    level: Option<u8>,
+    ink: Color,
+    soft: Color,
+) {
+    let unit = side / 20.0;
+    let Some(level) = level else {
+        icons::draw(canvas, &icons::SIM, at(x, y), side, soft);
+        let slash = [
+            at(x + 2.0 * unit, y + 2.0 * unit),
+            at(x + 18.0 * unit, y + 18.0 * unit),
+        ];
+        canvas.stroke(&slash, 2.0 * unit, ink);
+        return;
+    };
+    let mut left = x + 2.5 * unit;
+    for (rank, height) in (1_u8..).zip([5.0, 8.0, 11.0, 12.0]) {
+        let color = if rank <= level { ink } else { soft };
+        // Une barre absente se voit à peine, mais garde sa place.
+        let width = if rank <= level { 2.5 } else { 1.0 } * unit;
+        let height = height * unit;
+        let bar = Rect::new(left - width / 2.0, y + 17.0 * unit - height, width, height);
+        canvas.rounded(bar, width / 2.0, color);
+        if rank == 4 {
+            canvas.disc(at(left, y + 3.5 * unit), 2.0 * unit, color);
+        }
+        left += 5.0 * unit;
     }
 }
 

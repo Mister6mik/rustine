@@ -19,6 +19,7 @@ use crate::{
     phone::{Errand, Phone, Stop, battery_state},
     preferences::{Colors, Preferences, Sleep},
     shade::{brightness_percent, volume_percent},
+    sim_panel::{self, SimPanel},
     version_page::{self, Exit, VersionPage},
     wifi::Panel,
 };
@@ -40,6 +41,7 @@ enum Action {
     OpenMobile,
     ToggleMobile,
     CopyReport,
+    OpenSim,
     OpenDisplay,
     OpenSleep,
     OpenCode,
@@ -64,6 +66,8 @@ enum Inner {
     Version(Box<VersionPage>),
     Wifi(Box<Panel>),
     Mobile(Copied),
+    /// Le code de la carte SIM.
+    Sim(Box<SimPanel>),
     Display,
     Sleep,
     Code(Box<CodePanel>),
@@ -108,6 +112,7 @@ impl Settings {
                 mobile::toggle(phone.modem.as_ref());
                 self.show(Inner::Mobile(Copied::No));
             }
+            Action::OpenSim => self.show(Inner::Sim(Box::default())),
             Action::CopyReport => self.inner = Inner::Mobile(copy_report()),
             Action::OpenWifi => self.show(Inner::Wifi(Box::default())),
             Action::OpenDisplay => self.show(Inner::Display),
@@ -163,6 +168,7 @@ impl App for Settings {
             Inner::Wifi(panel) => return panel.header(),
             Inner::Code(_) => return CodePanel::header(),
             Inner::Mobile(_) => "Réseau mobile",
+            Inner::Sim(_) => "Carte SIM",
             Inner::Display => "Écran",
             Inner::Access => "Accès des applis",
             Inner::Sound => "Son et vibration",
@@ -187,6 +193,10 @@ impl App for Settings {
                 stays
             }
             Inner::Code(panel) => panel.back(),
+            Inner::Sim(_) if !self.direct => {
+                self.show(Inner::Mobile(Copied::No));
+                return true;
+            }
             Inner::Sleep if !self.direct => {
                 self.show(Inner::Display);
                 return true;
@@ -207,6 +217,7 @@ impl App for Settings {
         self.show(match place {
             Place::Wifi => Inner::Wifi(Box::default()),
             Place::Mobile => Inner::Mobile(Copied::No),
+            Place::Sim => Inner::Sim(Box::default()),
             Place::Display => Inner::Display,
             Place::Version => Inner::Version(Box::default()),
             Place::Sound => Inner::Sound,
@@ -237,6 +248,7 @@ impl App for Settings {
             Inner::Version(page) => page.release(),
             Inner::Wifi(panel) => panel.release(),
             Inner::Code(panel) => panel.release(),
+            Inner::Sim(panel) => panel.release(),
             _ => {}
         }
     }
@@ -289,6 +301,12 @@ impl App for Settings {
                 panel.touch(touch, phone);
                 return;
             }
+            Inner::Sim(panel) => {
+                if panel.touch(touch) {
+                    self.show(Inner::Mobile(Copied::No));
+                }
+                return;
+            }
             _ => {}
         }
         match self.page.touch(touch) {
@@ -301,6 +319,11 @@ impl App for Settings {
 
     fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, full: bool) {
         self.height = canvas.height();
+        // La carte a accepté son code, ou la puce s'est arrêtée.
+        let open = matches!(&self.inner, Inner::Sim(_));
+        if open && !sim_panel::is_wanted(phone.modem.as_ref()) {
+            self.show(Inner::Mobile(Copied::No));
+        }
         let full = std::mem::take(&mut self.redraw) || full;
         let items = match &mut self.inner {
             Inner::Version(page) => {
@@ -315,10 +338,24 @@ impl App for Settings {
                 panel.draw(canvas, phone, full);
                 return;
             }
+            Inner::Sim(panel) => {
+                if let Some(state) = &phone.modem {
+                    panel.draw(canvas, state, full);
+                }
+                return;
+            }
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Mobile(copied) => {
                 let modem = phone.modem.as_ref();
-                mobile::items(modem, *copied, Action::ToggleMobile, Action::CopyReport)
+                mobile::items(
+                    modem,
+                    *copied,
+                    mobile::Actions {
+                        toggle: Action::ToggleMobile,
+                        code: Action::OpenSim,
+                        copy: Action::CopyReport,
+                    },
+                )
             }
             Inner::Display => display_items(phone),
             Inner::Sleep => sleep_items(phone),

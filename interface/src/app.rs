@@ -81,6 +81,8 @@ pub enum Place {
     Wifi,
     /// Le réseau mobile.
     Mobile,
+    /// Le code de la carte SIM.
+    Sim,
     Display,
     /// La version de Rustine.
     Version,

@@ -56,6 +56,8 @@ pub struct Rights {
     /// Écrire aussi dans le dossier des fichiers reçus.
     pub writes: bool,
     pub microphone: Access,
+    /// Lire les SMS, en envoyer, et tenir le carnet de contacts.
+    pub messages: bool,
 }
 
 impl Rights {
@@ -67,22 +69,21 @@ impl Rights {
             reads: allowed(self.files),
             writes: self.writes && allowed(self.files),
             microphone: allowed(self.microphone),
+            messages: self.messages,
         }
     }
 }
 
 /// Ce que le noyau laisse faire à un programme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "quatre droits sans lien entre eux"
-)]
+#[allow(clippy::struct_excessive_bools, reason = "droits sans lien entre eux")]
 pub struct Given {
     pub internet: bool,
     pub reads: bool,
     pub writes: bool,
     /// Seulement lire le tuyau où arrive le son : la carte son reste à l'interface.
     pub microphone: bool,
+    pub messages: bool,
 }
 
 /// Groupe qui a le droit d'ouvrir des prises réseau sur certains noyaux d'Android.

@@ -170,6 +170,8 @@ impl<'a, T: Read + Write + AsFd, P: Read + AsFd, W: Write> Talk<'a, T, P, W> {
         }
         say(&format!("carte SIM : {card:?}"));
         self.state.card = card;
+        // Une erreur de code PIN ne dit rien du code PUK.
+        self.state.check = Check::None;
         if card != Card::Ready {
             self.state.network = None;
         }

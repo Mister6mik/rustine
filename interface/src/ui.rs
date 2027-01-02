@@ -11,7 +11,8 @@ use appli::{
     dialog::{self, Answer, Dialog},
     icons,
     protocol::{
-        ALARMS, About, Access, Activity, DEPOT, Header, Media, Needs, Outcome, STORE, Wanted,
+        ALARMS, About, Access, Activity, DEPOT, Header, MESSAGES, Media, Needs, Outcome, STORE,
+        Wanted,
     },
     theme, units,
     widgets::{Kind, Phase, Press, Touch},
@@ -36,6 +37,7 @@ use crate::{
     launcher,
     lock::{self, Lock},
     log::log,
+    mail::Mail,
     motion::{self, Lead, Motion, Way},
     packages::{self, Package},
     phone::{self, Errand, Phone, Stop},
@@ -208,6 +210,7 @@ pub struct Ui {
     locked: bool,
     alerts: Alerts,
     watch: Watch,
+    mail: Mail,
     /// Identifiant de l'appli qu'on entend.
     heard: Option<String>,
     /// Appli qui écoute le micro, et le fil qui l'écoute pour elle.
@@ -271,6 +274,7 @@ impl Ui {
             locked,
             alerts: Alerts::default(),
             watch: Watch::default(),
+            mail: Mail::default(),
             heard: None,
             ear: None,
             motion: None,
@@ -747,6 +751,7 @@ impl Ui {
                     files: access(package.files != Sharing::Nothing, Right::Files),
                     microphone: access(package.microphone, Right::Microphone),
                     writes: trusted && package.files == Sharing::Write,
+                    messages: package.is_system() && package.id == MESSAGES,
                 };
                 app.set_access(rights);
             }
@@ -1173,7 +1178,13 @@ impl Ui {
         // `/data` vient de s'ouvrir, et un code y est gardé.
         self.locked |= !known && self.phone.code().is_some();
         let unread = self.alerts.unread();
-        if self.watch.look(&self.phone, &mut self.alerts) && !self.phone.is_asleep() {
+        let reading = self.reads_messages();
+        let news = self.mail.look(&self.phone, &mut self.alerts, reading);
+        if news && self.phone.is_asleep() {
+            self.phone.vibrate(NOTICE);
+            self.phone.play(Sound::Notice);
+        }
+        if (self.watch.look(&self.phone, &mut self.alerts) || news) && !self.phone.is_asleep() {
             self.phone.vibrate(NOTICE);
             self.phone.play(Sound::Notice);
         }
@@ -1219,6 +1230,15 @@ impl Ui {
             self.phone.wake();
             self.ask_how_to_stop();
         }
+    }
+
+    /// Vrai si l'appli Messages est sous les yeux.
+    fn reads_messages(&self) -> bool {
+        let app = self.current.and_then(|index| self.apps.get(index));
+        let messages = app.and_then(|app| app.package());
+        messages.is_some_and(|package| package.is_system() && package.id == MESSAGES)
+            && self.cover.is_none()
+            && !self.phone.is_asleep()
     }
 
     /// Moment où le doigt qui ramène à l'accueil demandera les applis ouvertes, s'il reste
@@ -1925,6 +1945,12 @@ impl Ui {
                 match remedy.filter(|_| reply == Reply::Act) {
                     Some(Remedy::Dim) => self.phone.set_brightness(THRIFTY),
                     Some(Remedy::See) => self.open_settings(Some(Place::Version)),
+                    Some(Remedy::Code) => self.open_settings(Some(Place::Sim)),
+                    Some(Remedy::Read) => {
+                        if let Some(index) = self.place_of(MESSAGES) {
+                            self.show_screen(Some(index));
+                        }
+                    }
                     None => {}
                 }
             }
@@ -2300,6 +2326,8 @@ impl Ui {
                 button: urgent.remedy.map(|remedy| match remedy {
                     Remedy::Dim => "Baisser la luminosité",
                     Remedy::See => "Voir",
+                    Remedy::Read => "Lire",
+                    Remedy::Code => "Taper le code",
                 }),
             };
             return Some((content, Anchor::Top(top + 4.0)));
@@ -3133,7 +3161,7 @@ mod tests {
 
     #[test]
     fn the_mobile_page_tells_each_step() -> Result<(), &'static str> {
-        use commun::modem::{Card, Phase, State};
+        use commun::modem::{Card, Network, Phase, State};
 
         let mut ui = ui()?;
         let states = [
@@ -3152,7 +3180,30 @@ mod tests {
                     phase: Phase::On,
                     card: Card::Absent,
                     version: Some("MOLY.ESSAI.V1".to_owned()),
-                    problem: None,
+                    ..State::default()
+                }),
+            ),
+            (
+                "connecte",
+                Some(State {
+                    phase: Phase::On,
+                    card: Card::Ready,
+                    network: Some(Network {
+                        name: "Mobile du quai".to_owned(),
+                        signal: 3,
+                        kind: "4G".to_owned(),
+                    }),
+                    version: Some("MOLY.ESSAI.V1".to_owned()),
+                    ..State::default()
+                }),
+            ),
+            (
+                "code",
+                Some(State {
+                    phase: Phase::On,
+                    card: Card::Pin,
+                    version: Some("MOLY.ESSAI.V1".to_owned()),
+                    ..State::default()
                 }),
             ),
             (
@@ -3168,6 +3219,39 @@ mod tests {
             ui.phone.modem = state;
             sizes(&mut ui, &format!("mobile-{name}"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_sim_card_asks_for_its_code() -> Result<(), &'static str> {
+        use commun::modem::{Card, Check, Phase, State};
+
+        let mut ui = ui()?;
+        let state = |card, tries, check| {
+            Some(State {
+                phase: Phase::On,
+                card,
+                tries: Some(tries),
+                check,
+                ..State::default()
+            })
+        };
+        ui.phone.modem = state(Card::Pin, 3, Check::None);
+        ui.phone.status.mobile = phone::Antenna::Alone;
+        ui.open_settings(Some(Place::Sim));
+        sizes(&mut ui, "sim-code");
+        ui.phone.modem = state(Card::Pin, 1, Check::Refused);
+        sizes(&mut ui, "sim-erreur");
+        ui.phone.modem = state(Card::Puk, 10, Check::Refused);
+        sizes(&mut ui, "sim-bloquee");
+        // « Taper le PUK », à droite.
+        tap(&mut ui, 264.0, 744.0);
+        sizes(&mut ui, "sim-puk");
+        ui.phone.modem = state(Card::Ready, 3, Check::None);
+        ui.phone.status.mobile = phone::Antenna::Found(3);
+        ui.draw();
+        ui.draw();
+        assert_eq!(ui.header.title, "Réseau mobile");
         Ok(())
     }
 

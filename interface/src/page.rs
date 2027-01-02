@@ -14,7 +14,7 @@ use appli::{
 };
 
 use crate::{
-    family,
+    bars, family,
     poster::{self, Poster},
 };
 
@@ -66,6 +66,8 @@ pub enum End {
     Switch(bool),
     /// Un appui met en pause, ou fait jouer si c'est faux.
     Pause(bool),
+    /// La force du signal mobile, à lire.
+    Signal(u8),
 }
 
 /// Une ligne d'une liste.
@@ -715,6 +717,7 @@ fn text_span<A>(canvas: &mut Canvas, row: &Row<A>) -> (f32, f32) {
         End::Open => OPEN + 12.0,
         End::Switch(_) => SWITCH.0 + 12.0,
         End::Pause(_) => PLAY + 12.0,
+        End::Signal(_) => ICON + 12.0,
     };
     if row.dot {
         right -= 22.0;
@@ -842,6 +845,15 @@ fn draw_item<A>(
     height
 }
 
+/// Le bouton pause d'une ligne, ou celui qui la fait jouer.
+fn draw_play(canvas: &mut Canvas, left: f32, middle: f32, playing: bool) {
+    let center = at(left + PLAY / 2.0, middle);
+    canvas.disc(center, PLAY / 2.0, theme::SURFACE_HIGH);
+    let icon = if playing { icons::PAUSE } else { icons::PLAY };
+    let corner = at(center.x - ICON / 2.0, center.y - ICON / 2.0);
+    icons::draw(canvas, &icon, corner, ICON, theme::TEXT);
+}
+
 /// Chaque étape et son disque : plein si elle est faite, pastille si elle est en cours.
 fn draw_steps(canvas: &mut Canvas, mut y: f32, steps: &[&str], current: usize) {
     let line = canvas.line(text::BODY);
@@ -945,13 +957,15 @@ fn draw_row<A>(canvas: &mut Canvas, row: &Row<A>, top: f32, pressed: bool) -> f3
             widgets::switch(canvas, at(right, middle - SWITCH.1 / 2.0), on);
             right -= 12.0;
         }
+        End::Signal(level) => {
+            right -= ICON;
+            let corner = (right, middle - ICON / 2.0);
+            bars::signal(canvas, corner, ICON, Some(level), theme::TEXT, soft);
+            right -= 12.0;
+        }
         End::Pause(playing) => {
             right -= PLAY;
-            let center = at(right + PLAY / 2.0, middle);
-            canvas.disc(center, PLAY / 2.0, theme::SURFACE_HIGH);
-            let icon = if playing { icons::PAUSE } else { icons::PLAY };
-            let corner = at(center.x - ICON / 2.0, center.y - ICON / 2.0);
-            icons::draw(canvas, &icon, corner, ICON, theme::TEXT);
+            draw_play(canvas, right, middle, playing);
             right -= 12.0;
         }
     }
