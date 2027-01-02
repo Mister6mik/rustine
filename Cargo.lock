@@ -501,6 +501,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "messages"
+version = "0.1.0"
+dependencies = [
+ "appli",
+ "commun",
+]
+
+[[package]]
 name = "meteo"
 version = "0.1.0"
 dependencies = [

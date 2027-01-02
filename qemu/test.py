@@ -2,17 +2,19 @@
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
 import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time, unicodedata, zipfile
 
+from puce import Chip
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
 PROMPT = b"/ # "
 
 
 class Machine:
-    def __init__(self, *options, disk="", port=""):
+    def __init__(self, *options, disk="", port="", chip=""):
         self.dir = tempfile.TemporaryDirectory()
         self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk, "RUSTINE_PORT": port,
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk, "RUSTINE_PORT": port, "RUSTINE_PUCE": chip,
                                                                     "RUSTINE_HEURE": "2027-01-01T21:00:00"})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
@@ -1891,6 +1893,118 @@ def mobile():
         check("un réveil interrompu se dit, et ne recommence pas seul", "endormie" in out and "probleme" in out and "essai" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "dictaphone": dictaphone, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi, "mobile": mobile}
+def sms():
+    print("--- SMS", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk, settings, path = (os.path.join(folder, name) for name in ("data.img", "reglages", "puce"))
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        with open(settings, "w") as file:
+            file.write(SETTINGS)
+        subprocess.run(["debugfs", "-w", "-R", f"write {settings} reglages", disk], check=True, capture_output=True)
+
+        def start(chip):
+            m = Machine(disk=disk, chip=path)
+            chip.start()
+            m.expect(b"interface: entree event0")
+            m.send(b"\n")
+            m.expect(PROMPT)
+            return m
+
+        def settled(wanted, seconds=20):
+            """Attend que ce soit vrai."""
+            end = time.time() + seconds
+            while not (found := wanted()) and time.time() < end:
+                time.sleep(0.3)
+            return found
+
+        def code(digits):
+            """Tape un code de la carte SIM, et le valide."""
+            for digit in map(int, digits):
+                tap(m, *((180, 672) if digit == 0 else (68 + 112 * ((digit - 1) % 3), 456 + 72 * ((digit - 1) // 3))))
+                pause(0.15)
+            tap(m, 292, 672)
+
+        def kept(text):
+            """Les messages gardés, s'il y a ce texte dedans."""
+            out = said(m, "cat /data/messages/messages.txt")
+            return out if text in out else ""
+
+        chip = Chip(path, pin="1234")
+        m = start(chip)
+        pause(5)
+        open_app(m, "Réglages")
+        pause(1)
+        tap(m, 120, 220)  # « Réseau mobile »
+        pause(1)
+        tap(m, 300, 128)  # l'interrupteur
+        m.expect(b"modem: carte SIM : Pin")
+        pause(3)
+        tap(m, 180, 180)  # « Taper le code », dans l'alerte
+        pause(1)
+        code("0000")
+        settled(lambda: chip.tries == 2)
+        pause(1)
+        check("un mauvais code se dit, et ne se redonne pas", chip.tries == 2 and shows(m, (43, 306), "ffa3b1"), chip.commands)
+        code("1234")
+        found = settled(lambda: "AT+CFUN=1" in chip.commands)
+        check("le bon code allume l'antenne, et jamais avant", found and "AT+CFUN=1" not in chip.commands[:chip.commands.index('AT+CPIN="1234"')], chip.commands)
+        chip.covered = True
+        m.expect(b"modem: reseau : Reseau Essai")
+        chip.receive("33639980110", "Salut ! On se retrouve où ?")
+        check("le tout premier SMS s'annonce", shows(m, unit(180, 92), "87929a") and not chip.stored, (m.tail(), chip.stored))
+        pause(1)  # elle finit de descendre
+        tap(m, 180, 200)  # « Lire »
+        m.expect(b"interface: ouvre Messages")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        out = kept("retrouve")
+        check("il est gardé comme non lu", "nouveau" in out and "+33639980110" in out, out)
+        pause(2)
+        tap(m, 180, 120)  # la conversation
+        check("l'ouvrir le marque lu", settled(lambda: "\tlu\t" in kept("retrouve")), m.tail())
+        m.send(b"\n")
+        m.expect(PROMPT)
+        tap(m, 150, 740)  # le champ
+        pause(1)
+        type_text(m, "oui merci")
+        pause(1)
+        tap(m, 326, 468)  # envoyer
+        settled(lambda: chip.sent)
+        check("la réponse part, avec sa majuscule", chip.sent == [("0639980110", "Oui merci")] and settled(lambda: "parti" in kept("Oui merci")), chip.sent)
+        chip.refused = "0639980110"
+        type_text(m, "encore")
+        pause(1)
+        tap(m, 326, 468)
+        check("un refus du réseau se voit", settled(lambda: "rate" in kept("Encore")), said(m, "cat /data/messages/messages.txt"))
+        chip.refused, chip.covered = "", False
+        m.expect(b"modem: reseau : aucun", timeout=60)
+        type_text(m, "plus tard")
+        pause(1)
+        tap(m, 326, 468)
+        check("sans réseau, un message attend", settled(lambda: "attend" in kept("Plus tard")) and len(chip.sent) == 1, chip.sent)
+        chip.covered = True
+        check("et il part au retour du réseau", settled(lambda: len(chip.sent) == 2, 60) and chip.sent[1][1] == "Plus tard", chip.sent)
+        out = m.sh("ls -ld /data/messages /data/carnet; ls -l /data/messages /run/messages; ls -l /run/modem | grep etat; ps -o user,group,args")
+        check("les messages ne se lisent que par l'appli et le système", "drwxr-s---" in out and "drwxrws---" in out and out.count("-rw-r-----") == 2, out)
+        journal = m.sh("dmesg; cat /data/modem.txt /data/*journal* 2>/dev/null")
+        secrets = [word for word in ("1234\"", "retrouve", "Oui merci", "639980110") if word in journal]
+        check("ni code, ni numéro, ni texte dans les journaux", "carte SIM" in journal and not secrets, secrets)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("éteindre le téléphone endort d'abord la puce", chip.commands[-1] == "AT+CFUN=0", chip.commands[-3:])
+
+        # La carte est maintenant bloquée, et le réseau mobile se rallume avec le téléphone.
+        chip = Chip(path, pin="1234")
+        chip.tries, chip.covered = 0, True
+        m = start(chip)
+        check("bloquée, la carte le dit", settled(lambda: "carte\tpuk" in said(m, "cat /run/modem/etat")), m.tail())
+        pause(2)
+        m.screenshot()
+        check("le réseau mobile se rallume seul, et les messages sont là", kept("Plus tard"), m.tail())
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "lecture": reading, "dictaphone": dictaphone, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi, "mobile": mobile, "sms": sms}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

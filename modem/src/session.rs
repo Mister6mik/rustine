@@ -32,6 +32,7 @@ use crate::{
     monitor::{Monitor, Stage},
     properties::Properties,
     report::{save_kernel_messages, say},
+    service::hold_goodbyes,
     talk::Talk,
     wire::{Assembler, FRAME, Request},
 };
@@ -67,6 +68,8 @@ type Recent = Arc<Mutex<VecDeque<String>>>;
 pub fn run() -> io::Result<()> {
     // Le noyau n'obéit qu'à un programme de ce nom.
     prctl::set_name(c"ccci_mdinit")?;
+    // Le téléphone s'éteint : le service ferme l'entrée, et la puce range ses réglages.
+    hold_goodbyes()?;
     let recent = Recent::default();
     let mut state = State {
         phase: Phase::Starting,
@@ -87,6 +90,10 @@ pub fn run() -> io::Result<()> {
 }
 
 fn wake(state: &mut State, recent: &Recent) -> io::Result<()> {
+    if let Some(port) = simulated() {
+        say("une puce simulée");
+        return converse(port?, demands()?, state, || Ok(()));
+    }
     let missing = |_| io::Error::other("Le noyau ne montre pas de puce mobile.");
     let monitor = device("ccci_monitor").map_err(missing)?;
     for file in ["boot", "version", "md1_postfix", "lk_md"] {
@@ -98,8 +105,7 @@ fn wake(state: &mut State, recent: &Recent) -> io::Result<()> {
     serve_files(port("ccci_fs")?, files, Arc::clone(recent));
     serve_properties(port("ccci_rpc")?, properties, Arc::clone(recent));
 
-    let input = io::stdin().as_fd().try_clone_to_owned()?;
-    let mut demands = Lines::new(File::from(input));
+    let mut demands = demands()?;
     let monitor = Monitor::open(&monitor)?;
     monitor.listen()?;
     say("démarrage de la puce");
@@ -126,20 +132,45 @@ fn wake(state: &mut State, recent: &Recent) -> io::Result<()> {
     // Ouvert plus tôt, ce port ferait attendre le noyau pour rien.
     let port = port("ttyC0")?;
     raw(&port);
-    let news = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    let mut talk = Talk::new(Line::new(port), demands, news, state);
-    talk.greet()?;
-    talk.state.phase = Phase::On;
-    publish(talk.state);
-    talk.watch(|| {
+    converse(port, demands, state, || {
         if monitor.stage()? == Stage::Ready {
             return Ok(());
         }
         thread::sleep(Duration::from_secs(3));
         Err(io::Error::other("La puce s'est arrêtée toute seule."))
     })?;
-    talk.goodbye();
     monitor.stop()
+}
+
+/// Le port d'une puce jouée par l'ordinateur qui fait tourner l'essai. Un vrai téléphone n'en a
+/// jamais : seul QEMU donne ce genre de port.
+fn simulated() -> Option<io::Result<File>> {
+    let name = fs::read_to_string("/sys/class/virtio-ports/vport0p1/name").ok()?;
+    let open = |path: &str| OpenOptions::new().read(true).write(true).open(path);
+    (name.trim() == "rustine.puce").then(|| open("/dev/vport0p1"))
+}
+
+/// Ce que demande le service.
+fn demands() -> io::Result<Lines<File>> {
+    let input = io::stdin().as_fd().try_clone_to_owned()?;
+    Ok(Lines::new(File::from(input)))
+}
+
+/// Parle à une puce réveillée, jusqu'à ce que le service veuille l'endormir.
+fn converse(
+    port: File,
+    demands: Lines<File>,
+    state: &mut State,
+    alive: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let news = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let mut talk = Talk::new(Line::new(port), demands, news, state);
+    talk.greet()?;
+    talk.state.phase = Phase::On;
+    publish(talk.state);
+    talk.watch(alive)?;
+    talk.goodbye();
+    Ok(())
 }
 
 /// Attend un peu. Vrai si le service a fermé l'entrée : il veut endormir la puce, ou il est mort.

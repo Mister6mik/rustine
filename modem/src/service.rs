@@ -8,7 +8,7 @@ use std::{
         unix::{fs::PermissionsExt, net::UnixDatagram},
     },
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
+    process::{self, Child, ChildStdout, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -20,6 +20,7 @@ use commun::{
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
+    sys::signal::{SigSet, Signal},
 };
 
 use crate::{
@@ -66,8 +67,33 @@ struct Service {
     shown: String,
 }
 
+/// Ce que l'init envoie à tous quand le téléphone s'éteint.
+///
+/// # Errors
+///
+/// Si le noyau refuse de les retenir.
+pub fn hold_goodbyes() -> io::Result<SigSet> {
+    let signals: SigSet = [Signal::SIGTERM, Signal::SIGHUP].into_iter().collect();
+    signals.thread_block()?;
+    Ok(signals)
+}
+
+/// Un téléphone qu'on éteint n'est pas un téléphone qui plante : la marque n'a plus lieu d'être.
+/// Le service finit alors, et le programme qui parle à la puce a le temps de l'endormir.
+fn mind_goodbyes() -> io::Result<()> {
+    let signals = hold_goodbyes()?;
+    thread::spawn(move || {
+        while signals.wait() == Err(Errno::EINTR) {}
+        let _ = fs::remove_file(mark());
+        process::exit(0);
+    });
+    Ok(())
+}
+
 /// Fait le travail du service, sans fin.
 pub fn run() -> io::Result<()> {
+    // Avant tout autre fil : ils héritent de ce qu'on retient.
+    mind_goodbyes()?;
     fs::create_dir_all(modem::FOLDER)?;
     fs::set_permissions(modem::FOLDER, Permissions::from_mode(0o700))?;
     shared_folder(Path::new(messages::LIVE))?;

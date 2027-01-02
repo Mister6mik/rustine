@@ -44,7 +44,13 @@ fn main() -> ExitCode {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments.as_slice() {
         ["--service"] => service::run(),
-        ["--reveil"] => wake(),
+        // Sa sortie est lue par le service, et il a déjà tout raconté.
+        ["--reveil"] => {
+            return match wake() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         [] => look(),
         ["--non"] => Order::TurnOff.send(),
         _ => return fail(&format!("commandes possibles :\n{USAGE}")),

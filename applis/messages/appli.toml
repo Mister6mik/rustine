@@ -1,0 +1,5 @@
+id = "messages"
+nom = "Messages"
+version = "1"
+internet = "non"
+famille = "quotidien"

@@ -190,6 +190,43 @@ pub fn national(number: &str) -> String {
     number
 }
 
+/// Le texte avec ce que la police de Rustine sait écrire : elle n'a pas les petits dessins, et
+/// une bulle vide ne dirait rien. Les plus courants deviennent leur forme en lettres.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    let mut plain = String::new();
+    let mut last = "";
+    for c in text.chars() {
+        let word = match c {
+            // Teintes, liens et variantes accompagnent un dessin, sans rien montrer.
+            '\u{200b}'..='\u{200f}'
+            | '\u{2060}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{1f3fb}'..='\u{1f3ff}' => continue,
+            '\u{2764}' | '\u{2665}' | '\u{1f493}'..='\u{1f49f}' => "<3",
+            '\u{1f44d}' | '\u{1f44c}' => "(ok)",
+            '\u{1f602}' | '\u{1f923}' => "(rire)",
+            '\u{1f618}' | '\u{1f617}' | '\u{1f619}' | '\u{1f61a}' | '\u{1f48b}' => ":*",
+            '\u{1f609}' => ";)",
+            '\u{1f600}'..='\u{1f60f}' | '\u{1f642}' | '\u{263a}' => ":)",
+            '\u{1f61e}'..='\u{1f62d}' | '\u{1f641}' | '\u{2639}' => ":(",
+            '\u{2600}'..='\u{27bf}' | '\u{1f000}'..='\u{1faff}' => "(dessin)",
+            _ => "",
+        };
+        if word.is_empty() {
+            plain.push(c);
+        } else if word != last {
+            // Un dessin collé à un mot s'en détache.
+            if !plain.is_empty() && !plain.ends_with(char::is_whitespace) {
+                plain.push(' ');
+            }
+            plain.push_str(word);
+        }
+        last = word;
+    }
+    plain
+}
+
 /// Un numéro facile à lire : `06 39 98 41 27`.
 #[must_use]
 pub fn readable(number: &str) -> String {
@@ -271,6 +308,14 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_pictures_become_words() {
+        let text = "C'est prêt\u{1f44d}\u{1f3fd} \u{2764}\u{fe0f}\u{2764}\u{fe0f} \u{1f4e6}";
+        assert_eq!(plain(text), "C'est prêt (ok) <3 (dessin)");
+        assert_eq!(plain("\u{1f602}"), "(rire)");
+        assert_eq!(plain("L'été « 3 € »…"), "L'été « 3 € »…");
+    }
 
     #[test]
     fn messages_survive_a_round_trip_and_damage() {

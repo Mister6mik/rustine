@@ -46,6 +46,11 @@ impl Scroll {
         self.drag = None;
     }
 
+    /// Remonte la page d'autant. À l'écran de s'arrêter à sa fin.
+    pub fn jump(&mut self, offset: f32) {
+        self.offset = offset.max(0.0);
+    }
+
     /// Suit un doigt posé dans `window`, sur une page haute de `height`. Renvoie le point de
     /// la page qu'un simple appui a touché.
     pub fn touch(&mut self, touch: Touch, window: Rect, height: f32) -> Option<Point> {

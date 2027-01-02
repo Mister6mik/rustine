@@ -37,6 +37,10 @@ impl Mail {
         let card = self.card(phone, alerts);
         let path = messages::path();
         let stamp = path.metadata().and_then(|info| info.modified()).ok();
+        // Le tout premier message n'est pas un ancien.
+        if stamp.is_none() && Path::new(messages::FOLDER).is_dir() {
+            self.last.get_or_insert(0);
+        }
         if !phone.is_open() || stamp == self.stamp {
             return card;
         }
@@ -76,12 +80,14 @@ impl Mail {
             .map_or_else(|| readable(&message.number), |c| c.name.clone());
         let detail = match unread.len() {
             1 => "Nouveau message".to_owned(),
-            count => format!("{count} messages non lus"),
+            2 => "et un autre non lu".to_owned(),
+            count => format!("et {} autres non lus", count - 1),
         };
         let alert = alert(phone, MAIL, icons::MESSAGE, &name, detail);
         if fresh {
-            let text: String = message.text.chars().take(GLIMPSE).collect();
-            let cut = message.text.chars().count() > GLIMPSE;
+            let text = messages::plain(&message.text);
+            let cut = text.chars().count() > GLIMPSE;
+            let text: String = text.chars().take(GLIMPSE).collect();
             let advice = text.replace('\n', " ") + if cut { "…" } else { "" };
             alerts.announce(alert, &advice, Some(Remedy::Read));
         } else {
