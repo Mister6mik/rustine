@@ -6,7 +6,7 @@ use appli::{
     icons,
     scroll::Scroll,
     text,
-    theme::{self, MARGIN, Rgb},
+    theme::{self, Look, MARGIN, Rgb},
     widgets::{self, Kind, Press, TOUCH, Touch},
 };
 
@@ -21,7 +21,8 @@ const TOP: f32 = BAR + 56.0;
 /// Une appli visitée, et pas encore fermée.
 struct Recent {
     name: String,
-    picture: Option<Picture>,
+    /// Son écran en petit, et les couleurs qu'il avait.
+    picture: Option<(Picture, Look)>,
 }
 
 /// Les applis visitées, de la plus récente à la plus ancienne.
@@ -48,8 +49,15 @@ impl Recents {
     pub fn picture(&mut self, name: &str, canvas: &Canvas, screen: &[Rgb]) {
         if let Some(recent) = self.list.iter_mut().find(|recent| recent.name == name) {
             let source = Rect::new(0.0, BAR, WIDTH, WIDTH * IMAGE.1 / IMAGE.0);
-            recent.picture = Some(canvas.reduced(screen, source, IMAGE));
+            recent.picture = Some((canvas.reduced(screen, source, IMAGE), canvas.look()));
         }
+    }
+
+    /// Les applis dont l'image n'a pas ces couleurs.
+    pub fn outdated(&self, look: Look) -> Vec<String> {
+        let old = |recent: &&Recent| recent.picture.as_ref().is_some_and(|(_, l)| *l != look);
+        let old = self.list.iter().filter(old);
+        old.map(|recent| recent.name.clone()).collect()
     }
 
     /// Cette appli est fermée.
@@ -196,7 +204,7 @@ impl Switcher {
             let edge = if pressed { theme::TEXT } else { theme::LINE };
             canvas.rounded(image.inset(-2.0), theme::RADIUS + 2.0, edge);
             let recent = recents.list.iter().find(|recent| recent.name == app.name());
-            if let Some(picture) = recent.and_then(|recent| recent.picture.as_ref()) {
+            if let Some((picture, _)) = recent.and_then(|recent| recent.picture.as_ref()) {
                 canvas.picture(at(image.x, image.y), picture, theme::RADIUS);
             } else {
                 canvas.rounded(image, theme::RADIUS, theme::SURFACE);

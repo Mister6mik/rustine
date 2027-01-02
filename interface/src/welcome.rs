@@ -31,7 +31,7 @@ impl Welcome {
     pub fn touch(&mut self, touch: Touch) -> Option<Choice> {
         match self.page.touch(touch)? {
             Hit::Chosen(choice) => Some(choice),
-            Hit::Slid(_) => None,
+            Hit::Slid(..) | Hit::Released(_) => None,
         }
     }
 

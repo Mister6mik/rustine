@@ -85,6 +85,8 @@ pub enum FromApp {
     Kept(String),
     /// Vibrer pendant ce nombre de millisecondes.
     Vibrate(u16),
+    /// Jouer la sonnerie, une fois.
+    Ring,
     /// Passer au premier plan, et rallumer l'écran.
     Forward,
     /// Revenir à l'accueil.
@@ -305,6 +307,7 @@ impl Message for FromApp {
             }
             Self::Forward => vec![5],
             Self::Home => vec![6],
+            Self::Ring => vec![10],
             Self::AskNetwork(reason) => {
                 let mut bytes = vec![9];
                 bytes.extend(reason.bytes());
@@ -362,6 +365,7 @@ impl Message for FromApp {
                 alarm: *alarm != 0,
             }),
             [8, text @ ..] => Self::Kept(str::from_utf8(text).ok()?.to_owned()),
+            [10] => Self::Ring,
             [4, low, high] => Self::Vibrate(u16::from_le_bytes([*low, *high])),
             [5] => Self::Forward,
             [6] => Self::Home,
@@ -465,6 +469,7 @@ mod tests {
             }),
             FromApp::Kept("Tes notes sont gardées.".into()),
             FromApp::Vibrate(500),
+            FromApp::Ring,
             FromApp::Forward,
             FromApp::Home,
             FromApp::AskNetwork("Pour recevoir la météo.".into()),
@@ -477,7 +482,7 @@ mod tests {
     fn malformed_messages_are_rejected() {
         for bytes in [
             &[][..],
-            &[10],
+            &[11],
             &[9, 0xff],
             &[0],
             &[0, 1, 0, b'a'],

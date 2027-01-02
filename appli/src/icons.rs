@@ -86,6 +86,15 @@ pub const VIBRATION: Icon = icon(
     15.5,
     2.0,
 );
+/// Son : un haut-parleur.
+pub const SOUND: Icon = icon(
+    "M4 9.5v5h3.5l4.5 4v-13l-4.5 4H4ZM15.5 8.5a5 5 0 0 1 0 7",
+    19.5,
+    5.5,
+    2.0,
+);
+/// Silence : le même, barré.
+pub const MUTE: Icon = sign("M4 9.5v5h3.5l4.5 4v-13l-4.5 4H4ZM16 9.5l5 5M21 9.5l-5 5");
 /// Ouvre un écran.
 pub const OPEN: Icon = sign("M9 5l7 7-7 7");
 /// Fermer.
@@ -360,8 +369,8 @@ mod tests {
     fn every_icon_stays_in_its_grid() {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
-            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN, CLOUD,
-            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS, LOCK,
+            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, SOUND, MUTE,
+            OPEN, CLOUD, WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS, LOCK,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();

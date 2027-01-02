@@ -136,10 +136,34 @@ pub enum Item<A> {
     /// Un niveau à lire : son nom, son état et la couleur de cet état.
     Level(&'static str, String, Color, u8),
     /// Un curseur de luminosité.
-    Slider(&'static str, u8),
+    Slider(Gauge, u8),
     Rows(Vec<Row<A>>),
     /// Un ou deux boutons, en bas de l'écran s'il reste de la place.
     Buttons(Vec<Button<A>>),
+}
+
+/// Ce que règle un curseur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gauge {
+    Brightness,
+    Volume,
+}
+
+impl Gauge {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Brightness => "Luminosité",
+            Self::Volume => "Volume",
+        }
+    }
+
+    /// À gauche, puis à droite du curseur.
+    fn icons(self) -> (Icon, Icon) {
+        match self {
+            Self::Brightness => (icons::SUN, icons::SUN),
+            Self::Volume => (icons::MUTE, icons::SOUND),
+        }
+    }
 }
 
 /// Ce que le doigt a fait.
@@ -147,14 +171,16 @@ pub enum Item<A> {
 pub enum Hit<A> {
     Chosen(A),
     /// Valeur du curseur, de 0 à 1.
-    Slid(f32),
+    Slid(Gauge, f32),
+    /// Le doigt a quitté ce curseur.
+    Released(Gauge),
 }
 
 /// Ce qui répond au doigt, à sa place dans la page.
 #[derive(Clone, Copy, Debug)]
 enum Zone<A> {
     Action(A),
-    Slider,
+    Slider(Gauge),
 }
 
 /// Doigt posé sur la page.
@@ -271,9 +297,10 @@ impl<A: Clone + PartialEq> Page<A> {
             (Phase::Up, Some(drag)) if drag.finger == touch.finger => {
                 self.drag = None;
                 self.changed = true;
-                match self.zones.get(drag.zone.filter(|_| !drag.moved)?)? {
-                    (_, Zone::Action(action)) => Some(Hit::Chosen(action.clone())),
-                    (_, Zone::Slider) => None,
+                match &self.zones.get(drag.zone?)?.1 {
+                    Zone::Slider(gauge) => Some(Hit::Released(*gauge)),
+                    Zone::Action(_) if drag.moved => None,
+                    Zone::Action(action) => Some(Hit::Chosen(action.clone())),
                 }
             }
             _ => None,
@@ -284,7 +311,10 @@ impl<A: Clone + PartialEq> Page<A> {
     fn slid(&self, touch: Touch) -> Option<Hit<A>> {
         let (_, zone) = self.zones.get(self.drag?.zone?)?;
         let track = Rect::new(TRACK.0, 0.0, TRACK.1, 0.0);
-        matches!(zone, Zone::Slider).then(|| Hit::Slid(widgets::slider_value(track, touch.at.x)))
+        let Zone::Slider(gauge) = zone else {
+            return None;
+        };
+        Some(Hit::Slid(*gauge, widgets::slider_value(track, touch.at.x)))
     }
 
     /// Dessine la page entre `top` et `bottom` si elle a changé, ou si `full`.
@@ -334,9 +364,9 @@ impl<A: Clone + PartialEq> Page<A> {
                     let place = Rect::new(left, y, width, TOUCH);
                     self.zones.push((place, Zone::Action(action.clone())));
                 }
-                Item::Slider(..) => {
+                Item::Slider(gauge, _) => {
                     let place = Rect::new(0.0, y + height - TOUCH, WIDTH, TOUCH);
-                    self.zones.push((place, Zone::Slider));
+                    self.zones.push((place, Zone::Slider(*gauge)));
                 }
                 Item::Buttons(buttons) => {
                     // Sous le pouce, s'il reste de la place.
@@ -376,8 +406,8 @@ fn height<A>(canvas: &mut Canvas, item: &Item<A>) -> f32 {
         }
         Item::Text(content, _) => lines(canvas, text::BODY, content, ROOM),
         Item::Level(name, state, ..) => words_height(canvas, name, state) + 8.0 + 8.0,
-        Item::Slider(name, percent) => {
-            words_height(canvas, name, &percentage(*percent)) + TOUCH - 8.0
+        Item::Slider(gauge, percent) => {
+            words_height(canvas, gauge.name(), &percentage(*percent)) + TOUCH - 8.0
         }
         Item::Rows(rows) => rows.iter().map(|row| row_height(canvas, row)).sum(),
         Item::Buttons(_) | Item::HeadingButton(..) => TOUCH,
@@ -492,17 +522,18 @@ fn draw_item<A>(
             let track = Rect::new(MARGIN, y + height - 8.0, ROOM, 8.0);
             widgets::level(canvas, track, *percent);
         }
-        Item::Slider(name, percent) => {
+        Item::Slider(gauge, percent) => {
             let state = percentage(*percent);
-            draw_words(canvas, y, name, &state, theme::TEXT_SOFT);
+            draw_words(canvas, y, gauge.name(), &state, theme::TEXT_SOFT);
             zones.next();
             let middle = y + height - TOUCH / 2.0;
             let (small, big) = (
                 at(MARGIN, middle - 10.0),
                 at(WIDTH - MARGIN - 28.0, middle - 14.0),
             );
-            icons::draw(canvas, &icons::SUN, small, 20.0, theme::TEXT);
-            icons::draw(canvas, &icons::SUN, big, 28.0, theme::TEXT);
+            let (less, more) = gauge.icons();
+            icons::draw(canvas, &less, small, 20.0, theme::TEXT);
+            icons::draw(canvas, &more, big, 28.0, theme::TEXT);
             let track = Rect::new(TRACK.0, middle - 6.0, TRACK.1, 12.0);
             widgets::slider(canvas, track, *percent);
         }
@@ -647,7 +678,7 @@ mod tests {
         let row = |index: usize| Row::new(format!("Ligne {index}"), "Son état", index);
         let mut page = Page::default();
         page.set(vec![
-            Item::Slider("Luminosité", 50),
+            Item::Slider(Gauge::Brightness, 50),
             Item::Rows((0..rows).map(row).collect()),
             Item::Buttons(vec![Button {
                 label: "Fin",
@@ -693,10 +724,11 @@ mod tests {
         let mut page = page(20);
         page.draw(&mut canvas, VIEW, true);
         let hit = touch(&mut page, Phase::Down, 340.0, VIEW.0 + 50.0);
-        assert_eq!(hit, Some(Hit::Slid(1.0)));
+        assert_eq!(hit, Some(Hit::Slid(Gauge::Brightness, 1.0)));
         let hit = touch(&mut page, Phase::Move, 2.0, 600.0);
-        assert_eq!(hit, Some(Hit::Slid(0.0)));
-        assert_eq!(touch(&mut page, Phase::Up, 2.0, 600.0), None);
+        assert_eq!(hit, Some(Hit::Slid(Gauge::Brightness, 0.0)));
+        let hit = touch(&mut page, Phase::Up, 2.0, 600.0);
+        assert_eq!(hit, Some(Hit::Released(Gauge::Brightness)));
         assert!(page.offset.abs() < 0.01);
         Ok(())
     }

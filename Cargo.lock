@@ -282,6 +282,7 @@ dependencies = [
  "nix",
  "pbkdf2",
  "sha2",
+ "son",
  "subtle",
  "vte",
 ]

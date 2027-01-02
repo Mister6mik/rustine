@@ -62,20 +62,20 @@ Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre app
 - **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler, et le dessin est gardé.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, vibration, mise en veille, code de verrouillage, accès des applis à internet, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
+- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis à internet, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
 
 Pour passer d'un écran à l'autre :
 
 - glisser depuis le bord gauche revient en arrière, comme la flèche, et glisser depuis le bas ramène à l'accueil ;
 - glisser depuis le bas et s'arrêter un instant montre les applis ouvertes, avec une image de chacune. Depuis l'accueil, glisser suffit ;
-- tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
+- tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité, volume et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
 - garder le doigt sur une tuile qui porte une pastille ferme son appli. Une question est posée si du travail serait perdu.
 
-L'écran suit le doigt pendant ces gestes, et pendant le déverrouillage. Revenir en arrière avant de lever le doigt annule.
+L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et d'une page de l'accueil à l'autre. Revenir en arrière avant de lever le doigt annule.
 
 L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Les Réglages permettent d'y ajouter un code de 4 à 8 chiffres. Après cinq erreurs, il faut attendre, de plus en plus longtemps. Ce code n'arrête pas quelqu'un qui branche un ordinateur : le shell par USB reste ouvert, et c'est aussi le moyen de s'en sortir si on l'oublie, avec `rm /data/code` puis un redémarrage. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
-Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le téléphone est muet. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
@@ -177,7 +177,13 @@ Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus 
 
 ## Le son
 
-Rustine ne joue pas encore de son. La commande `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
+Le minuteur sonne, et les alertes s'entendent. Les sons sont quelques notes calculées par la bibliothèque `son`, qui parle directement à la carte ALSA du noyau. Une appli demande la sonnerie avec `System::ring`.
+
+La puce du Wiko a trois sorties, et un amplificateur à part pour le haut-parleur. Rustine emploie la sortie ligne, le montage le plus courant. Si rien ne s'entend :
+
+- `son essai` joue la sonnerie par chaque chemin connu, en disant son numéro ;
+- `son choisir 2` retient le chemin numéro 2, dans `/data/haut-parleur` ;
+- `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
 
 ## Limites
 

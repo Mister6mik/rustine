@@ -33,6 +33,8 @@ pub enum Request {
     Crashed(bool),
     /// Vibrer, en millisecondes.
     Vibrate(u16),
+    /// Jouer la sonnerie, une fois.
+    Ring,
     /// Passer au premier plan et rallumer l'écran.
     Forward,
     /// Revenir à l'accueil, si l'appli est affichée.

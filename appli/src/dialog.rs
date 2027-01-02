@@ -96,10 +96,11 @@ impl Dialog {
         SPACE + question + 8.0 + detail + SPACE + buttons - GAP + MARGIN
     }
 
-    /// Dessine le dialogue s'il a changé, ou si `full`.
+    /// Dessine le dialogue la première fois, s'il a changé, ou si `full`.
     pub fn draw(&mut self, canvas: &mut Canvas, full: bool) {
         let pressed = self.press.current();
-        if !full && self.shown == pressed {
+        let drawn = !self.places.is_empty();
+        if !full && drawn && self.shown == pressed {
             return;
         }
         let bottom = canvas.height();

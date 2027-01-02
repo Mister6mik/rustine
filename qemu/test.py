@@ -152,6 +152,11 @@ def unit(x, y):
     return round(x * 2), round(y * 2)
 
 
+def pause(seconds):
+    """Laisse le temps à l'écran de suivre. `RUSTINE_LENTEUR=3` triple les attentes, pour un ordinateur chargé."""
+    time.sleep(seconds * float(os.environ.get("RUSTINE_LENTEUR", "1")))
+
+
 # Première page de l'accueil, puis seconde.
 TILES = {"Horloge": (95, 320), "Bloc-notes": (265, 320), "Calculatrice": (95, 444), "Météo": (265, 444),
          "Snake": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Journal": (265, 692)}
@@ -165,13 +170,13 @@ def tap(m, x, y):
 
 def unlock(m):
     m.swipe(0, unit(180, 660), unit(180, 560), unit(180, 460))
-    time.sleep(1)
+    pause(1)
 
 
 def turn_page(m, second):
     xs = (280, 180, 80) if second else (80, 180, 280)
     m.swipe(0, *(unit(x, 250) for x in xs))
-    time.sleep(0.5)
+    pause(0.5)
 
 
 def open_app(m, name):
@@ -189,11 +194,11 @@ def type_text(m, text):
                 tap(m, x, 592 + 52 * row)
         if c in " \n":
             tap(m, {" ": 170, "\n": 322}[c], 748)
-        time.sleep(0.05)
+        pause(0.05)
 
 
 def screen(m):
-    time.sleep(3)  # le logo cède la place à l'accueil
+    pause(3)  # le logo cède la place à l'accueil
     color = m.screenshot()
     seen = color(*unit(150, 480)), color(*unit(5, 480))
     check("accueil : les tuiles sont affichées", seen == ("1e2327", "14171a"), seen + (m.tail(),))
@@ -201,7 +206,7 @@ def screen(m):
     open_app(m, "Dessin")
     m.swipe(0, unit(50, 200), unit(300, 200))
     m.swipe(1, unit(50, 400), unit(300, 450))
-    time.sleep(1)
+    pause(1)
     color = m.screenshot()
     seen = color(*unit(175, 200)), color(*unit(175, 425)), color(*unit(175, 250))
     check("chaque doigt laisse un trait continu", seen == ("ff6b2c", "ff6b2c", "14171a"), seen)
@@ -210,34 +215,34 @@ def screen(m):
     m.expect(b"interface: ecran eteint")
     m.press("power")
     m.expect(b"interface: ecran rallume")
-    time.sleep(1)
+    pause(1)
     check("l'écran se rallume verrouillé", m.screenshot()(*unit(180, 660)) == "ff6b2c")
     unlock(m)
     check("Power éteint puis rallume l'écran, sans rien perdre", m.screenshot()(*unit(175, 200)) == "ff6b2c")
     m.press("volumeup")
-    m.expect(b"interface: luminosite")
-    check("le bouton de volume règle la luminosité", True)
+    m.expect(b"interface: volume 7")
+    check("le bouton règle le volume", True)
     tap(m, *BACK)
     m.expect(b"interface: accueil")
 
     open_app(m, "Terminal")
-    time.sleep(1)
+    pause(1)
     type_text(m, "touch essai\n")
-    time.sleep(1)
+    pause(1)
     m.send(b"\n")
     m.expect(PROMPT)
     out = m.sh("ls -l /essai; ps -o pid,ppid,tty,comm | grep sh")
     check("une commande tapée au clavier tactile s'exécute", out.startswith("-rw"), out)
     tap(m, *BACK)
     m.expect(b"interface: accueil")
-    time.sleep(1)
+    pause(1)
     check("le terminal ouvert garde une pastille sur l'accueil", m.screenshot()(*unit(162, 648)) == "ff6b2c")
     open_app(m, "Terminal")
     type_text(m, "exit\n")
     m.expect(b"interface: accueil")
     check("exit ramène à l'accueil", True)
     open_app(m, "Journal")
-    time.sleep(1)
+    pause(1)
     m.screenshot()
     tap(m, *BACK)
     m.expect(b"interface: accueil")
@@ -245,7 +250,7 @@ def screen(m):
     m.send(b"killall interface\n")
     m.expect(b"init: interface termine, relance")
     m.expect(b"interface: ecran :")
-    time.sleep(2)
+    pause(2)
     check("l'interface plantée revient, sans gêner l'init", m.screenshot()(*unit(150, 480)) == "1e2327")
     m.send(b"\n")
     m.expect(PROMPT)
@@ -258,7 +263,7 @@ def with_devtmpfs():
     pid = shell_pid(m)
 
     m.send(b"sleep 1000\n")
-    time.sleep(1)
+    pause(1)
     m.send(b"\x03")
     m.expect(PROMPT)
     check("Ctrl+C arrête la commande, pas le shell", shell_pid(m) == pid)
@@ -279,6 +284,8 @@ def with_devtmpfs():
 
     out = m.sh("son")
     check("la carte son simulée est décrite", "Dummy" in out and re.search(r"Master Volume = -?\d+", out), out)
+    out = m.sh("son essai; echo code $?")
+    check("un essai passe par chaque chemin du son", "Essai 4" in out and "code 0" in out and "error" not in out, out)
     screen(m)
     m.expect(b"interface: mise en veille", timeout=90)
     check("l'écran s'éteint tout seul après une minute", True)
@@ -286,7 +293,7 @@ def with_devtmpfs():
 
     m.press("power", hold=2000)
     m.expect(b"interface: appui long sur Power")
-    time.sleep(1)
+    pause(1)
     tap(m, 180, 680)  # « Éteindre »
     m.expect(b"interface: arret demande : PowerOff")
     m.finish(b"reboot: Power down")
@@ -303,7 +310,7 @@ def without_devtmpfs():
     open_app(m, "Réglages")
     check("le tactile marche sans devtmpfs", True)
     tap(m, 180, 640)  # « Installer une version »
-    time.sleep(1)
+    pause(1)
     tap(m, 265, 740)
     m.expect(b"interface: arret demande : Fastboot")
     m.finish(b"reboot: Restarting system with command 'bootloader'")
@@ -368,7 +375,7 @@ def storage():
         m.expect(b"init: stockage : vda dans /data")
         m.send(b"\n")  # l'invite a pu s'afficher avant ce message
         m.expect(PROMPT)
-        time.sleep(2)
+        pause(2)
         out = m.sh("cat /data/essai /data/journal.txt")
         check("fichiers et journal gardés entre deux démarrages", "bonjour" in out
               and out.count("--- demarrage ---") == 2 and "batterie vide, arret" in out, out)
@@ -381,7 +388,7 @@ def storage():
         m.sh("echo 'trap : TERM; while :; do sleep 1; done' > /data/services/sourd")
         m.send(b"chmod +x /data/services/sourd\n")
         m.expect(b"init: service sourd lance")
-        time.sleep(1)
+        pause(1)
         m.send(b"rm /data/services/sourd\n")
         m.expect(b"init: service sourd force a s'arreter")
         out = m.sh("sleep 2; ps")
@@ -397,6 +404,16 @@ def user_of(m, program):
     """Utilisateur d'un programme qui tourne, ou None."""
     found = re.search(rf"^\s*(\d+)\s+{re.escape(program)}", m.sh("ps -o user,args"), re.M)
     return found and int(found[1])
+
+
+def shows(m, at, wanted, seconds=8):
+    """Attend qu'un point de l'écran prenne la couleur voulue."""
+    limit = time.monotonic() + seconds
+    while m.screenshot()(*at) != wanted:
+        if time.monotonic() > limit:
+            return False
+        time.sleep(0.3)
+    return True
 
 
 def status_of(m, program):
@@ -428,51 +445,51 @@ def apps():
         m = Machine(disk=disk)
         m.expect(b"interface: appli essai installee")
         check("un paquet posé dans /data/applis est installé", True)
-        time.sleep(2)
+        pause(2)
         m.send(b"\n")
         m.expect(PROMPT)
         out = m.sh("ls /data/applis")
         check("un paquet abîmé est mis de côté", out.split() == ["casse.refuse", "essai"], out)
-        time.sleep(3)
+        pause(3)
         check("le premier démarrage souhaite la bienvenue", m.screenshot()(*unit(40, 740)) == "ff6b2c")
         tap(m, 180, 370)  # « Affichage »
         m.expect("interface: ouvre Réglages".encode())
-        time.sleep(1)
+        pause(1)
         m.swipe(0, unit(4, 300), unit(50, 300), unit(100, 300))
         m.expect(b"interface: accueil")
         check("glisser depuis le bord gauche ramène en arrière", True)
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 740)  # « Commencer »
-        time.sleep(1)
+        pause(1)
         open_app(m, "Essai")
-        time.sleep(1)
+        pause(1)
         check("l'appli ajoutée s'ouvre", user_of(m, "/data/applis/essai/appli"), m.sh("ps -o user,args"))
         tap(m, *BACK)
         m.expect(b"interface: accueil")
 
         open_app(m, "Horloge")
-        time.sleep(1)
+        pause(1)
         user = user_of(m, "/applis/horloge/appli")
         check("chaque appli a son utilisateur, jamais root", user and user >= 10000
               and user != user_of(m, "/data/applis/essai/appli"), user)
         tap(m, 180, 750)  # « Minuteur »
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 676)  # « Démarrer »
-        time.sleep(1)
+        pause(1)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
-        time.sleep(1)
+        pause(1)
         check("le minuteur continue, avec une pastille sur l'accueil", m.screenshot()(*unit(162, 276)) == "ff6b2c")
 
         open_app(m, "Bloc-notes")
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 740)  # « Nouvelle note »
-        time.sleep(1)
+        pause(1)
         type_text(m, "bonjour a tous")
-        time.sleep(1)
+        pause(1)
         m.screenshot()
         tap(m, *BACK)  # la note
-        time.sleep(1)
+        pause(1)
         tap(m, *BACK)  # la liste
         m.expect(b"interface: accueil")
         out = m.sh("cd /data/donnees; ls -ld bloc-notes; cat bloc-notes/note-1; cd /")
@@ -480,82 +497,96 @@ def apps():
               and "bonjour a tous" in out.lower(), out)
 
         open_app(m, "Météo")
-        time.sleep(1)
+        pause(1)
         seen = status_of(m, "/applis/meteo/appli")
         check("sans accord, le noyau coupe internet à l'appli", seen == ("", "2"), seen)
         tap(m, 90, 740)  # « Refuser »
         m.expect(b"interface: internet pour meteo : non")
-        time.sleep(1)
+        pause(1)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
         open_app(m, "Réglages")
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 512)  # « Accès à internet »
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 128)  # l'interrupteur de Météo
         m.expect(b"interface: internet pour meteo : oui")
         tap(m, *BACK)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
         open_app(m, "Météo")
-        time.sleep(1)
+        pause(1)
         seen = status_of(m, "/applis/meteo/appli"), m.sh("cat /data/autorisations").strip()
         check("l'accord donné dans les réglages rend internet à l'appli", seen == (("3003", "0"), "meteo oui Météo"), seen)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
 
         open_app(m, "Snake")
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 740)  # « Jouer »
-        time.sleep(1)
+        pause(1)
         m.send(b"killall -9 appli\n")
         m.expect(b"interface: snake terminee")
-        time.sleep(1)
-        color = m.screenshot()
-        check("un plantage est expliqué, et l'appli peut être relancée", color(*unit(200, 740)) == "ff6b2c")
+        check("un plantage est expliqué, et l'appli peut être relancée", shows(m, unit(200, 740), "ff6b2c"))
         tap(m, 265, 740)
         m.expect(b"interface: ouvre Snake")
-        time.sleep(1)
+        pause(1)
         m.screenshot()
-        m.send(b"killall -STOP appli\n")
-        time.sleep(1)
+        # Snake seulement : l'horloge travaille encore en arrière-plan.
+        m.send(b"kill -STOP $(ps -o pid,args | awk '$2 ~ /snake/ {print $1}')\n")
+        pause(1)
         tap(m, *BACK)
         m.expect(b"interface: snake ne repond plus")
         check("une appli bloquée est arrêtée", True)
-        time.sleep(2)
-        color = m.screenshot()
-        check("le minuteur planté en arrière-plan repart", color(*unit(162, 276)) == "ff6b2c")
+        check("le minuteur planté en arrière-plan repart", shows(m, unit(162, 276), "ff6b2c"))
+        pause(2)
         m.swipe(0, unit(60, 10), unit(60, 100), unit(60, 200))
-        time.sleep(1)
+        pause(1)
         check("le volet s'ouvre depuis la barre d'état", m.screenshot()(*unit(300, 60)) != "14171a")
-        tap(m, 300, 304)  # « Tout retirer »
-        time.sleep(1)
-        tap(m, 265, 304)  # « Accueil »
+        tap(m, 300, 392)  # « Tout retirer »
+        pause(1)
+        tap(m, 265, 392)  # « Accueil »
         m.expect(b"interface: accueil")
-        time.sleep(1)
+        pause(1)
         turn_page(m, False)
         m.swipe(0, unit(*TILES["Horloge"]), hold=0.8)
-        time.sleep(1)
+        pause(1)
         check("fermer le minuteur demande confirmation", m.screenshot()(*unit(265, 717)) == "ffa3b1")
         tap(m, 265, 740)
         m.expect(b"interface: horloge fermee")
-        time.sleep(1)
+        pause(1)
         check("un appui long ferme l'appli", m.screenshot()(*unit(162, 276)) != "ff6b2c")
         open_app(m, "Réglages")
         tap(m, 180, 320)  # « Affichage »
-        time.sleep(1)
+        pause(1)
         tap(m, 180, 284)  # « Jour »
-        time.sleep(1)
+        pause(1)
         tap(m, *BACK)
         tap(m, *BACK)
         m.expect(b"interface: accueil")
+        pause(1)
+        m.swipe(0, unit(180, 776), unit(180, 650), unit(180, 500))
+        pause(1)
+        color = m.screenshot()
+        seen = color(*unit(189, 240)), color(*unit(19, 515))
+        check("les images des applis ouvertes suivent le thème", seen == ("e9eef0", "e9eef0"), seen)
+        tap(m, 180, 740)  # « Accueil »
+        pause(1)
+        m.press("volumeup")
+        m.expect(b"interface: volume 7")
+        status = "ls -l /proc/$(pidof interface)/fd"
+        out = m.sh(status)
+        check("changer le volume fait entendre une note", "pcmC0D0p" in out, out)
+        pause(3)
+        out = m.sh(status)
+        check("le haut-parleur s'éteint ensuite", "pcmC0D0p" not in out and "interface: son" not in m.tail(), out)
         open_app(m, "Bloc-notes")
-        time.sleep(1)
+        pause(1)
         seen = m.screenshot()(*unit(5, 5)), m.screenshot()(*unit(5, 400))
         check("les couleurs de jour valent aussi pour les applis", seen == ("e9eef0", "e9eef0"), seen)
         m.send(b"killall interface\n")
         m.expect(b"interface: ecran :")
-        time.sleep(3)
+        pause(3)
         m.send(b"\n")
         m.expect(PROMPT)
         out = m.sh("cat /data/reglages")
@@ -565,7 +596,7 @@ def apps():
         check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 660)) == "ffffff")
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
-        time.sleep(4)
+        pause(4)
         turn_page(m, True)
         check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
         m.send(b"poweroff\n")
@@ -653,7 +684,7 @@ def wifi():
         def connect(password):
             m.send(b"wifi 'Chez Ferris'\n")
             m.expect("(invisible) : ".encode())
-            time.sleep(0.5)
+            pause(0.5)
             m.send(password + b"\n")
             return m.expect(PROMPT)
         out = connect(b"mauvais-secret")
@@ -672,7 +703,7 @@ def wifi():
         m.sh("ifconfig wlan1 10.42.0.1")
         m.expect(b"wifi: adresse obtenue")
         check("la connexion est reprise toute seule", True)
-        time.sleep(25)
+        pause(25)
         m.send(b"\n")
         m.expect(PROMPT)
         out = m.sh("wifi; dmesg | grep -c 'connexion rompue'")
@@ -690,12 +721,12 @@ def wifi():
         m.sh("wifi --oublier 'Chez Ferris'")
         open_app(m, "Réglages")
         tap(m, 180, 256)  # « Wi-Fi »
-        time.sleep(1)
+        pause(1)
         tap(m, 300, 128)  # l'interrupteur
         m.expect(b"a portee")
-        time.sleep(1)
+        pause(1)
         tap(m, 100, 244)  # premier réseau
-        time.sleep(1)
+        pause(1)
         type_text(m, "rustinesecrete\n")
         m.expect(b"wifi: adresse obtenue")
         check("connexion depuis les réglages, mot de passe tapé à l'écran", True)

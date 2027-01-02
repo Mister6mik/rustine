@@ -23,8 +23,8 @@ use appli::{
     clock::Clock,
     theme::{Color, GLUE, Look, VALVE},
 };
+use son::{LOUDEST, Player, Sound};
 
-const BRIGHTNESS_STEP: u8 = 32;
 /// Luminosité la plus basse au réglage : l'écran doit rester lisible.
 pub const BRIGHTNESS_MIN: u8 = 16;
 
@@ -73,6 +73,8 @@ pub struct Phone {
     tries: Tries,
     /// Applis qui ont demandé internet, et réponses.
     grants: Grants,
+    /// Joue les sons. `None` tant que rien n'a sonné.
+    player: Option<Player>,
 }
 
 impl Phone {
@@ -205,6 +207,45 @@ impl Phone {
         }
     }
 
+    /// Joue un son au volume choisi.
+    pub fn play(&mut self, sound: Sound) {
+        let volume = self.preferences.volume;
+        if volume == 0 || !self.lasting {
+            return;
+        }
+        if self.player.is_none() {
+            // Une carte absente ou occupée n'empêche rien d'autre.
+            let started = Player::start(|e| log(&format!("son : {e}")));
+            self.player = started.inspect_err(|e| log(&format!("son : {e}"))).ok();
+        }
+        if let Some(player) = &self.player {
+            player.play(sound, volume);
+        }
+    }
+
+    /// Change le volume, sans encore le garder : un curseur en demande beaucoup de suite.
+    pub fn set_volume(&mut self, volume: u8) {
+        self.preferences.volume = volume.min(LOUDEST);
+    }
+
+    /// Garde le volume choisi, et le fait entendre.
+    pub fn keep_volume(&mut self) {
+        self.set_preferences(self.preferences);
+        log(&format!("volume {}", self.preferences.volume));
+        self.play(Sound::Blip);
+    }
+
+    /// Un cran de plus ou de moins, pour les boutons de volume.
+    pub fn step_volume(&mut self, up: bool) {
+        let volume = self.preferences.volume;
+        self.set_volume(if up {
+            volume.saturating_add(1)
+        } else {
+            volume.saturating_sub(1)
+        });
+        self.keep_volume();
+    }
+
     /// Sans vibration, un signal se voit : l'écran passe à sa pleine luminosité, jusqu'au
     /// prochain geste.
     pub fn flash(&mut self) {
@@ -251,18 +292,6 @@ impl Phone {
             self.stop_signal();
             self.write(level.max(BRIGHTNESS_MIN));
         }
-    }
-
-    /// Un cran de plus ou de moins, pour les boutons de volume.
-    pub fn step_brightness(&mut self, up: bool) {
-        self.stop_signal();
-        let level = self.brightness();
-        self.set_brightness(if up {
-            level.saturating_add(BRIGHTNESS_STEP)
-        } else {
-            level.saturating_sub(BRIGHTNESS_STEP)
-        });
-        log(&format!("luminosite {}", self.brightness()));
     }
 
     pub fn sleep(&mut self) {
@@ -342,7 +371,7 @@ fn usb_connected() -> bool {
 mod tests {
     use std::{env, fs, process};
 
-    use super::Phone;
+    use super::{LOUDEST, Phone};
 
     #[test]
     fn a_silent_phone_shines_until_it_is_touched() -> std::io::Result<()> {
@@ -370,24 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn volume_stays_within_bounds() {
+        let mut phone = Phone::default();
+        for (up, last) in [(true, LOUDEST), (false, 0)] {
+            for _ in 0..20 {
+                phone.step_volume(up);
+            }
+            assert_eq!(phone.preferences().volume, last);
+        }
+    }
+
+    #[test]
     fn brightness_is_kept_while_asleep_and_never_black() -> std::io::Result<()> {
         let path = env::temp_dir().join(format!("rustine-lumiere-{}", process::id()));
         fs::write(&path, "200\n")?;
         let mut phone = Phone::with_backlights(vec![path.clone()]);
-        phone.step_brightness(true);
-        phone.step_brightness(true);
+        phone.set_brightness(255);
         assert_eq!(fs::read_to_string(&path)?, "255");
-        phone.step_brightness(false);
+        phone.set_brightness(223);
         phone.sleep();
         assert_eq!(fs::read_to_string(&path)?, "0");
-        phone.step_brightness(true);
+        phone.set_brightness(255);
         phone.sleep();
         assert_eq!(fs::read_to_string(&path)?, "0", "écran éteint");
         phone.wake();
         assert_eq!(fs::read_to_string(&path)?, "223");
-        for _ in 0..20 {
-            phone.step_brightness(false);
-        }
+        phone.set_brightness(0);
         assert_eq!(fs::read_to_string(&path)?, "16", "jamais noir au réglage");
         fs::remove_file(path)
     }

@@ -461,7 +461,9 @@ mod tests {
         keys(&mut app, &mut canvas, "-15%");
         capture(&canvas, "jour-grand");
 
+        // La question arrive sur un ruban déjà affiché.
         app.event(Event::Action, system);
+        app.draw(&mut canvas, false);
         app.event(Event::Action, system);
         app.draw(&mut canvas, false);
         capture(&canvas, "effacer");

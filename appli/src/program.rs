@@ -96,6 +96,12 @@ impl System {
         self.requests.push(FromApp::Vibrate(milliseconds));
     }
 
+    /// Joue la sonnerie de Rustine, une fois : elle dure moins d'une seconde. À réserver à ce
+    /// que l'utilisateur a programmé lui-même.
+    pub fn ring(&mut self) {
+        self.requests.push(FromApp::Ring);
+    }
+
     /// Passe au premier plan, et rallume l'écran.
     pub fn come_forward(&mut self) {
         self.requests.push(FromApp::Forward);
@@ -160,6 +166,8 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
         ..System::default()
     };
     let (mut visible, mut full, mut waiting) = (false, false, false);
+    // Cachée, l'appli se redessine quand les couleurs changent : son image réduite sert encore.
+    let (mut seen, mut stale) = (false, false);
     let mut header = None;
     let mut activity = None;
     let mut needs = Needs::default();
@@ -169,10 +177,11 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
             match message {
                 ToApp::Look(look) => {
                     full |= look != canvas.look();
+                    stale |= seen && full;
                     canvas.set_look(look);
                 }
                 ToApp::Show => {
-                    (visible, full) = (true, true);
+                    (visible, full, seen) = (true, true, true);
                     program.event(Event::Show, &mut system);
                 }
                 ToApp::Hide => {
@@ -195,7 +204,15 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                         program.event(Event::Refused, &mut system);
                     }
                 }
-                ToApp::Touch(touch) => program.touch(touch, &mut system),
+                ToApp::Touch(touch) => {
+                    // Une appli apprend la place de ses boutons en se dessinant : un appui
+                    // arrivé avant serait perdu.
+                    if visible && std::mem::take(&mut full) {
+                        canvas.clear(theme::BACKGROUND);
+                        program.draw(&mut canvas, true);
+                    }
+                    program.touch(touch, &mut system);
+                }
             }
         }
         program.tick(&mut system);
@@ -217,7 +234,8 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
         for request in system.requests.drain(..) {
             post(socket, &request)?;
         }
-        if visible && !waiting {
+        if (visible || stale) && !waiting {
+            stale = false;
             if std::mem::take(&mut full) {
                 canvas.clear(theme::BACKGROUND);
                 program.draw(&mut canvas, true);

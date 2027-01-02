@@ -7,13 +7,14 @@ use appli::{
     widgets::{Kind, Phase, TOUCH, Touch},
 };
 use commun::wifi::{self, Order};
+use son::LOUDEST;
 
 use crate::{
     alerts::Alerts,
     app::BAR,
-    page::{Button, End, Hit, Item, Page, Row},
+    page::{Button, End, Gauge, Hit, Item, Page, Row},
     phone::Phone,
-    settings::{brightness_level, wifi_state},
+    settings::{release, slide, wifi_state},
 };
 
 /// Sous la page : la poignée et le bord.
@@ -65,7 +66,8 @@ impl Shade {
             _ => {}
         }
         match hit? {
-            Hit::Slid(level) => phone.set_brightness(brightness_level(level)),
+            Hit::Slid(gauge, level) => slide(phone, gauge, level),
+            Hit::Released(gauge) => release(phone, gauge),
             Hit::Chosen(Action::Wifi) => {
                 let off = phone.wifi.as_ref().map(|state| state.phase) == Some(wifi::Phase::Off);
                 let order = if off { Order::TurnOn } else { Order::TurnOff };
@@ -136,7 +138,11 @@ fn items(phone: &Phone, alerts: &Alerts, open: usize) -> Vec<Item<Action>> {
         let row = Row::new("Applis ouvertes", format!("{open} appli{s}"), Action::Apps);
         rows.push(row.icon(icons::WINDOWS).end(End::Open));
     }
-    let mut items = vec![Item::Rows(rows), Item::Slider("Luminosité", level)];
+    let mut items = vec![
+        Item::Rows(rows),
+        Item::Slider(Gauge::Brightness, level),
+        Item::Slider(Gauge::Volume, volume_percent(phone)),
+    ];
     let rows: Vec<_> = alerts
         .list()
         .map(|alert| Row::reading(alert.title.clone(), alert.words()).icon(alert.icon.clone()))
@@ -157,6 +163,11 @@ fn items(phone: &Phone, alerts: &Alerts, open: usize) -> Vec<Item<Action>> {
         button("Accueil", None, Action::Home),
     ]));
     items
+}
+
+/// Volume, en pour cent.
+pub fn volume_percent(phone: &Phone) -> u8 {
+    phone.preferences().volume * (100 / LOUDEST)
 }
 
 /// Luminosité, en pour cent.

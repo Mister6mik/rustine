@@ -412,6 +412,7 @@ impl Program for App {
             && when <= now
         {
             system.vibrate(500);
+            system.ring();
             self.ring = (left > 1).then(|| (now + RING_EVERY, left - 1));
         }
     }

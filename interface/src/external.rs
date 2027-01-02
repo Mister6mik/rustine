@@ -248,6 +248,7 @@ impl External {
             FromApp::Activity(activity) => self.activity = activity,
             FromApp::Needs(needs) => self.needs = needs,
             FromApp::Kept(sentence) => self.kept = sentence,
+            FromApp::Ring => self.requests.push(Request::Ring),
             FromApp::Vibrate(time) => self.requests.push(Request::Vibrate(time)),
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),

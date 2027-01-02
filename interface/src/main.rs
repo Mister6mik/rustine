@@ -1,6 +1,6 @@
 //! Interface de Rustine : écran d'accueil et applis intégrées.
 //!
-//! - Volume + et − règlent la luminosité.
+//! - Volume + et − règlent le volume.
 //! - Power éteint et rallume l'écran. Un appui long propose d'éteindre le téléphone.
 //!
 //! L'init lance ce programme et le relance s'il s'arrête.

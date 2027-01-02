@@ -1,17 +1,74 @@
-//! Commande `son` : relève ce que la carte son sait faire, sans rien changer.
+//! Commande `son`.
 //!
-//! Le relevé s'affiche et reste dans `/data/son.txt`. Il sert à trouver comment allumer le
-//! haut-parleur : chaque téléphone a ses propres interrupteurs.
+//! - `son` relève ce que la carte son sait faire, sans rien changer. Le relevé s'affiche et
+//!   reste dans `/data/son.txt`.
+//! - `son essai` joue une sonnerie par chaque chemin connu, en disant son numéro.
+//! - `son choisir 2` retient le chemin numéro 2 pour tous les sons de Rustine.
 
-mod control;
+use std::{env, fs, io, path::Path, process::ExitCode, thread, time::Duration};
 
-use std::{fs, path::Path, process::ExitCode};
+use son::{CHOICE, Route, Sound, Speaker, control};
 
 const REPORT: &str = "/data/son.txt";
 /// Dossier où le fabricant décrit les chemins du son. Il est ouvert avec le Wi-Fi.
 const VENDOR: &str = "/vendor/etc";
 
+/// Volume des essais, sur 10.
+const LEVEL: u8 = 7;
+
 fn main() -> ExitCode {
+    let words: Vec<String> = env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] => describe(),
+        ["essai"] => try_all(),
+        ["choisir", number] => choose(number),
+        _ => {
+            eprintln!("Usage : son, son essai, ou son choisir <numéro>");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Joue une sonnerie par chaque chemin.
+fn try_all() -> ExitCode {
+    let mut heard = false;
+    for (index, route) in Route::ALL.iter().enumerate() {
+        println!("Essai {} : {}", index + 1, route.name);
+        match play(route) {
+            Ok(()) => heard = true,
+            Err(e) => eprintln!("  {e}"),
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    if !heard {
+        return ExitCode::FAILURE;
+    }
+    println!("Si un essai s'entend mieux que les autres : son choisir <son numéro>");
+    ExitCode::SUCCESS
+}
+
+fn play(route: &'static Route) -> io::Result<()> {
+    let speaker = Speaker::open(route)?;
+    speaker.play(&Sound::Ring.samples(LEVEL))?;
+    speaker.finish()
+}
+
+/// Retient un chemin.
+fn choose(number: &str) -> ExitCode {
+    let Some(route) = Route::numbered(number) else {
+        eprintln!("Il y a {} chemins, à partir de 1.", Route::ALL.len());
+        return ExitCode::FAILURE;
+    };
+    if let Err(e) = fs::write(CHOICE, number) {
+        eprintln!("{CHOICE} : {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("Retenu : {}", route.name);
+    ExitCode::SUCCESS
+}
+
+fn describe() -> ExitCode {
     let mut report = Vec::new();
     for file in ["/proc/asound/cards", "/proc/asound/pcm"] {
         report.push(format!("--- {file}"));

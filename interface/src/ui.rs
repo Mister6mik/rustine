@@ -13,6 +13,7 @@ use appli::{
     theme,
     widgets::{Kind, Phase, Press, Touch},
 };
+use son::Sound;
 
 use crate::{
     alerts::{Alerts, Remedy},
@@ -31,7 +32,7 @@ use crate::{
     packages::{self, Package},
     phone::{self, Phone, Stop},
     preferences::Preferences,
-    shade::{Shade, Wish, brightness_percent},
+    shade::{Shade, Wish, volume_percent},
     switcher::{self, Recents, Switcher},
     watch::{THRIFTY, Watch, alert},
     welcome::{self, Welcome},
@@ -61,7 +62,7 @@ const AWAKE: Duration = Duration::from_secs(600);
 /// L'écran verrouillé s'éteint plus vite, et prévient moins longtemps.
 const LOCKED: Duration = Duration::from_secs(15);
 const LOCKED_WARNING: Duration = Duration::from_secs(5);
-/// Le niveau de luminosité reste affiché ce temps.
+/// Le volume reste affiché ce temps.
 const LEVEL: Duration = Duration::from_secs(2);
 /// Distances à parcourir pour qu'un geste compte : changer d'écran, et déverrouiller.
 const ENOUGH: f32 = 60.0;
@@ -106,6 +107,8 @@ enum Ending {
     Unlock,
     OpenShade,
     CloseShade,
+    /// La page d'après de l'accueil, ou celle d'avant.
+    Turn(bool),
 }
 
 /// Ce qui se voit dans un mouvement, en plus des deux images.
@@ -173,7 +176,7 @@ pub struct Ui {
     /// Bandeau d'une alerte, ou conseil, et vrai s'il est affiché.
     banner: Banner,
     banner_shown: bool,
-    /// Le niveau de luminosité reste affiché jusque-là.
+    /// Le volume reste affiché jusque-là.
     level_until: Option<Instant>,
     /// Dernier geste, pour la mise en veille.
     used_at: Instant,
@@ -347,6 +350,7 @@ impl Ui {
             for request in requests.unwrap_or_default() {
                 match request {
                     Request::Vibrate(time) => self.phone.vibrate(time),
+                    Request::Ring => self.phone.play(Sound::Ring),
                     Request::Home if self.current == Some(index) => self.show_screen(None),
                     Request::Home => {}
                     Request::Forward => self.bring_forward(index),
@@ -561,6 +565,7 @@ impl Ui {
         let unread = self.alerts.unread();
         if self.watch.look(&self.phone, &mut self.alerts) && !self.phone.is_asleep() {
             self.phone.vibrate(NOTICE);
+            self.phone.play(Sound::Notice);
         }
         self.top_changed |= unread != self.alerts.unread();
         for app in &mut self.apps {
@@ -746,7 +751,7 @@ impl Ui {
                 button,
                 pressed: true,
             } => {
-                self.phone.step_brightness(button == Button::VolumeUp);
+                self.phone.step_volume(button == Button::VolumeUp);
                 if !self.phone.is_asleep() && self.logo_until.is_none() {
                     self.level_until = Some(Instant::now() + LEVEL);
                     self.top_changed = true;
@@ -824,6 +829,17 @@ impl Ui {
                 }
                 (Verdict::Unsure, _) => {}
             },
+            Target::Screen(None) if phase == Phase::Move && self.turns_page(state) => {
+                // Le doigt ne choisit plus de tuile, même s'il n'y a pas d'autre page.
+                self.home.release();
+                self.redraw = true;
+                let next = state.last.x < state.start.x;
+                if self.home.has_page(next) {
+                    self.lead(finger, state, Ending::Turn(next));
+                } else if let Some(Some(state)) = self.fingers.get_mut(finger) {
+                    state.target = Target::Nobody;
+                }
+            }
             target => self.dispatch(target, touch),
         }
         if phase == Phase::Up {
@@ -898,6 +914,14 @@ impl Ui {
             }
     }
 
+    /// Vrai si ce doigt, posé sur l'accueil, part sur le côté.
+    fn turns_page(&self, state: Finger) -> bool {
+        let across = (state.last.x - state.start.x).abs();
+        self.current.is_none()
+            && across >= gesture::BEGUN
+            && across > (state.last.y - state.start.y).abs()
+    }
+
     /// Un geste commence : l'écran suit ce doigt jusqu'à ce qu'il se lève.
     fn lead(&mut self, finger: usize, state: Finger, ending: Ending) {
         if let Some(Some(state)) = self.fingers.get_mut(finger) {
@@ -928,6 +952,11 @@ impl Ui {
         if phase != Phase::Up {
             let (along, place) = match ending {
                 Ending::Back => (at.x - lead.start.x, at.x - lead.start.x),
+                Ending::Turn(next) => {
+                    let sign = if next { -1.0 } else { 1.0 };
+                    let along = (at.x - lead.start.x) * sign;
+                    (along, along)
+                }
                 // Le bas du volet est sous le doigt.
                 Ending::OpenShade => (at.y - lead.start.y, BAR + motion.length() - at.y),
                 _ => (lead.start.y - at.y, lead.start.y - at.y),
@@ -952,6 +981,7 @@ impl Ui {
                     self.back();
                 }
                 Ending::Home => self.show_screen(None),
+                Ending::Turn(next) => self.home.turn(next),
                 Ending::Switch => {
                     self.show_screen(None);
                     self.cover = Some(Cover::Switcher(Switcher::default()));
@@ -979,9 +1009,10 @@ impl Ui {
     /// Dessine les deux écrans d'un mouvement, sans rien changer encore.
     fn prepare(&mut self, ending: Ending) -> (Motion, Live) {
         self.cut_motion();
-        if self.redraw {
-            self.draw();
-        }
+        // Un bouton encore enfoncé resterait ainsi sur l'image gardée de l'appli.
+        self.press = Press::default();
+        self.top_changed = true;
+        self.draw();
         if let Some(Cover::Lock(lock)) = &mut self.cover {
             lock.release();
         }
@@ -1010,8 +1041,14 @@ impl Ui {
             }
             Ending::Switch => {
                 self.current = None;
+                self.refresh_pictures();
                 self.cover = Some(Cover::Switcher(Switcher::default()));
                 self.draw_all();
+            }
+            Ending::Turn(next) => {
+                self.home.turn(next);
+                self.draw_all();
+                self.home.turn(!next);
             }
             Ending::Unlock | Ending::CloseShade => {
                 if ending == Ending::Unlock {
@@ -1035,9 +1072,30 @@ impl Ui {
         let motion = match ending {
             Ending::OpenShade => Motion::new(here, there, Way::Up, bottom).hidden(),
             Ending::Back => Motion::new(there, here, Way::Right, height),
+            Ending::Turn(next) => {
+                let way = Way::Side(next, self.home.band(height));
+                Motion::new(there, here, way, height)
+            }
             _ => Motion::new(there, here, Way::Up, bottom),
         };
         (motion, live)
+    }
+
+    /// Refait les images des applis ouvertes qui datent d'un autre thème, ou d'une autre
+    /// taille de texte. La toile sert de brouillon.
+    fn refresh_pictures(&mut self) {
+        let height = self.canvas.height();
+        for name in self.recents.outdated(self.canvas.look()) {
+            let Some(app) = self.apps.iter_mut().find(|app| app.name() == name) else {
+                continue;
+            };
+            self.canvas.clear(theme::BACKGROUND);
+            self.canvas
+                .clipped(TOP, height, |canvas| app.draw(canvas, &self.phone, true));
+            bars::header(&mut self.canvas, &app.header(), None, false);
+            let screen = self.canvas.snapshot();
+            self.recents.picture(&name, &self.canvas, &screen);
+        }
     }
 
     /// Le doigt s'est arrêté en route vers l'accueil : les applis ouvertes prennent sa place
@@ -1049,6 +1107,7 @@ impl Ui {
         let current = self.current.take();
         self.cover = Some(Cover::Switcher(Switcher::default()));
         self.canvas.swap(&mut motion.beneath);
+        self.refresh_pictures();
         self.draw_all();
         self.canvas.swap(&mut motion.beneath);
         (self.current, self.cover) = (current, None);
@@ -1518,7 +1577,7 @@ impl Ui {
         }
     }
 
-    /// La barre d'état, et l'en-tête ou le niveau de luminosité.
+    /// La barre d'état, et l'en-tête ou le volume.
     fn draw_top(&mut self, full: bool) {
         let header = self.shown_app().map(|app| app.header());
         if header.as_ref().is_some_and(|header| *header != self.header) {
@@ -1549,7 +1608,7 @@ impl Ui {
         bars::status(canvas, &self.phone.status, name, unread, alarm);
     }
 
-    /// Ce qui couvre l'écran, puis le niveau de luminosité.
+    /// Ce qui couvre l'écran, puis le volume.
     fn draw_cover(&mut self, full: bool) {
         let (canvas, phone) = (&mut self.canvas, &self.phone);
         match &mut self.cover {
@@ -1584,7 +1643,7 @@ impl Ui {
         if self.level_until.is_some() && free {
             let in_app = self.current.is_some() && self.cover.is_none();
             let height = if in_app { TOP - BAR } else { bars::LEVEL };
-            let percent = brightness_percent(&self.phone);
+            let percent = volume_percent(&self.phone);
             bars::level(&mut self.canvas, percent, height);
         }
     }
@@ -1766,7 +1825,15 @@ mod tests {
         tap(&mut ui, 90.0, 740.0);
         assert!(ui.dialog.is_none());
         tap(&mut ui, 180.0, 578.0);
+        capture(&mut ui, "son");
+        assert_eq!(ui.header.title, "Son et vibration");
+        // Le curseur, tout à gauche, puis la vibration.
+        tap(&mut ui, 60.0, 152.0);
+        assert_eq!(ui.phone.preferences().volume, 0);
+        tap(&mut ui, 180.0, 335.0);
         assert!(!ui.phone.preferences().vibration);
+        capture(&mut ui, "son-muet");
+        tap(&mut ui, 24.0, 60.0);
         tap(&mut ui, 180.0, 385.0);
         capture(&mut ui, "mise-en-veille");
         // « 5 minutes ».
@@ -2212,6 +2279,70 @@ mod tests {
         tap(&mut ui, 24.0, 60.0);
         slide(&mut ui, at(4.0, 400.0), at(90.0, 400.0));
         assert_eq!(ui.current, Some(4));
+        Ok(())
+    }
+
+    #[test]
+    fn home_pages_follow_the_finger() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        for _ in 0..6 {
+            ui.apps.push(Box::new(Busy::default()));
+        }
+        ui.draw();
+        let (from, to) = (at(300.0, 600.0), at(150.0, 610.0));
+        // Posé sur une tuile, le doigt emporte la page et n'ouvre rien.
+        ui.finger(0, Some(from));
+        ui.finger(0, Some(to));
+        capture(&mut ui, "accueil-glisse");
+        assert!(ui.motion.is_some());
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert!(ui.current.is_none() && !ui.home.has_page(true));
+        capture(&mut ui, "accueil-page-2");
+        // Il n'y a rien après, et un petit geste ne suffit pas.
+        slide(&mut ui, from, to);
+        assert!(ui.current.is_none() && ui.home.has_page(false));
+        slide(&mut ui, to, at(180.0, 600.0));
+        assert!(ui.home.has_page(false));
+        slide(&mut ui, to, from);
+        assert!(!ui.home.has_page(false));
+        Ok(())
+    }
+
+    #[test]
+    fn kept_pictures_follow_the_theme() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.show_screen(Some(3));
+        ui.draw();
+        ui.glide(Ending::Home);
+        settle(&mut ui);
+        let day = Preferences {
+            colors: Colors::Day,
+            ..ui.phone.preferences()
+        };
+        ui.phone.set_preferences(day);
+        ui.draw();
+        assert_eq!(ui.recents.outdated(ui.canvas.look()), ["Réglages"]);
+        ui.glide(Ending::Switch);
+        settle(&mut ui);
+        assert_eq!(ui.recents.outdated(ui.canvas.look()).len(), 0);
+        capture(&mut ui, "selecteur-change");
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_picture_has_no_pressed_button() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.show_screen(Some(3));
+        ui.draw();
+        // La flèche est enfoncée quand l'appli se ferme.
+        ui.finger(0, Some(at(24.0, 60.0)));
+        ui.draw();
+        assert_eq!(pixel(&ui, 10.0, 60.0), Some(theme::TEXT.rgb(false)));
+        ui.finger(0, None);
+        let layer = ui.motion.take().map(|(motion, _)| motion.layer);
+        ui.canvas.swap(&mut layer.ok_or("pas de mouvement")?);
+        assert_eq!(pixel(&ui, 10.0, 60.0), Some(theme::BACKGROUND.rgb(false)));
         Ok(())
     }
 
