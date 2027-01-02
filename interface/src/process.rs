@@ -22,7 +22,8 @@ use nix::{
 };
 
 use crate::{
-    access::{INTERNET_GROUP, cut_network, is_enforced},
+    access::{INTERNET_GROUP, Rights, cut_network, is_enforced},
+    files,
     log::log,
 };
 
@@ -40,11 +41,19 @@ nix::ioctl_write_ptr_bad!(
 );
 
 /// Ce programme tournera sous l'utilisateur `user`, sans aucun droit, et s'arrêtera avec
-/// l'interface. Sans `online`, le noyau lui refuse internet.
-pub fn confine(command: &mut Command, user: u32, online: bool) {
+/// l'interface. Le noyau lui refuse ce que `rights` ne donne pas.
+pub fn confine(command: &mut Command, user: u32, rights: Rights) {
     let parent = std::process::id();
     let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
-    let groups = [Gid::from_raw(INTERNET_GROUP)];
+    let (online, reads, writes) = rights.given();
+    let groups: Vec<_> = [
+        (online, INTERNET_GROUP),
+        (reads, files::READERS),
+        (reads && writes, files::WRITERS),
+    ]
+    .into_iter()
+    .filter_map(|(given, group)| given.then_some(Gid::from_raw(group)))
+    .collect();
     let filtered = !online && is_enforced();
     // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
     // permises. La closure ne fait que des appels système directs, et n'alloue pas :
@@ -52,7 +61,7 @@ pub fn confine(command: &mut Command, user: u32, online: bool) {
     unsafe {
         command.pre_exec(move || {
             // Les groupes et l'utilisateur d'abord : après, l'appli n'en a plus le droit.
-            setgroups(if online { &groups } else { &[] })?;
+            setgroups(&groups)?;
             setgid(group)?;
             setuid(user)?;
             set_no_new_privs()?;

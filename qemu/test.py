@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Démarre le mini-OS dans QEMU et vérifie son comportement par la console série."""
-import glob, gzip, hashlib, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
+import glob, gzip, hashlib, http.client, json, os, re, selectors, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.sh")
@@ -8,11 +8,11 @@ PROMPT = b"/ # "
 
 
 class Machine:
-    def __init__(self, *options, disk=""):
+    def __init__(self, *options, disk="", port=""):
         self.dir = tempfile.TemporaryDirectory()
         self.qmp = os.path.join(self.dir.name, "qmp")
         self.proc = subprocess.Popen([RUN, *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk,
+                                     stderr=subprocess.STDOUT, env={**os.environ, "RUSTINE_QMP": self.qmp, "RUSTINE_DISQUE": disk, "RUSTINE_PORT": port,
                                                                     "RUSTINE_HEURE": "2027-01-01T21:00:00"})
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.proc.stdout, selectors.EVENT_READ)
@@ -160,7 +160,7 @@ def pause(seconds):
 # Première page de l'accueil, puis seconde.
 TILES = {"Horloge": (95, 320), "Réveil": (265, 320), "Bloc-notes": (95, 444), "Snake": (265, 444),
          "Magasin": (95, 568), "Dessin": (265, 568), "Terminal": (95, 692), "Réglages": (265, 692)}
-MORE_TILES = {"Journal": (95, 692)}
+MORE_TILES = {"Journal": (95, 692), "Dépôt": (265, 692)}
 BACK = (28, 60)
 # Un téléphone déjà pris en main : ni bienvenue, ni conseil, ni nouvelle version à présenter.
 SETTINGS = "veille jamais\nconseil vu\nbienvenue vu\nversion 99\n"
@@ -454,7 +454,7 @@ def apps():
             subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
 
         # Avec ces deux applis, la seconde page a une ligne de plus.
-        MORE_TILES.update({"Journal": (95, 568), "Essai": (265, 568), "Météo": (95, 692)})
+        MORE_TILES.update({"Journal": (95, 568), "Dépôt": (265, 568), "Essai": (95, 692), "Météo": (265, 692)})
         m = Machine(disk=disk)
         # L'ordre des installations est celui du dossier.
         for start, name in [(m.pos, name) for name in (b"essai", b"meteo")]:
@@ -617,12 +617,12 @@ def apps():
         check("l'affichage choisi est gardé", m.screenshot()(*unit(5, 480)) == "e9eef0", out)
 
         turn_page(m, True)
-        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 536)) == "ffffff")
+        check("l'appli ajoutée est sur la seconde page", m.screenshot()(*unit(300, 660)) == "ffffff")
         m.send(b"rm -r /data/applis/essai\n")
         m.expect(PROMPT)
         pause(4)
         turn_page(m, True)
-        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 536)) == "e9eef0")
+        check("une appli retirée quitte l'accueil", m.screenshot()(*unit(300, 660)) == "e9eef0")
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
         check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
@@ -887,7 +887,7 @@ def patchwork():
         pause(3)
         m.send(b"\n")
         m.expect(PROMPT)
-        MORE_TILES["Rapièce"] = (265, 692)
+        MORE_TILES["Rapièce"] = (95, 692)
         open_app(m, "Rapièce")
         pause(1)
         check("la règle est montrée avant de jouer", shows(m, unit(45, 220), "ffd23f") and shows(m, unit(40, 740), "ff6b2c"))
@@ -975,7 +975,7 @@ def radio():
             speed = (last - first) / (end - start)
             return 7000 < speed < 9200, f"{speed:.0f} octets par seconde"
 
-        MORE_TILES["Radio"] = (265, 692)
+        MORE_TILES["Radio"] = (95, 692)
         open_app(m, "Radio")
         pause(2)
         tap(m, 265, 740)  # « Autoriser »
@@ -1020,6 +1020,111 @@ def radio():
         check("le poste est gardé", [s["name"] for s in kept["stations"]] == ["Jazz du port"], kept)
         m.send(b"poweroff\n")
         m.finish(b"reboot: Power down")
+
+
+# Les chiffres du code de Dépôt, réduits à six colonnes et huit lignes.
+DIGITS = {0x39ecf3cf379e: 0, 0x3fffcf3cf3cf: 1, 0x7bfcc319ce3f: 2, 0xf8631c0c3ede: 3, 0x38e792dbf1c2: 4,
+          0xffec3f4c3fde: 5, 0x79fc36ef37de: 6, 0xfff18630c718: 7, 0x7bfcde7b3fde: 8, 0x7becf76c3fde: 9}
+
+
+def read_code(m):
+    """Lit le code de Dépôt sur l'écran, où il est seul à être écrit. None si deux chiffres se touchent."""
+    seen = m.screenshot()
+    ink = [[seen(x, y)[0] > "8" or seen(x, y)[0] in "abcdef" for x in range(440)] for y in range(720, 848)]
+    digits, start = [], None
+    for x in range(440):
+        if any(line[x] for line in ink):
+            start = x if start is None else start
+        elif start is not None:
+            digits.append((start, x))
+            start = None
+    if len(digits) != 4:
+        return None
+    code = ""
+    for left, right in digits:
+        rows = [y for y, line in enumerate(ink) if any(line[left:right])]
+        top, high, wide = rows[0], rows[-1] + 1 - rows[0], right - left
+        shape = 0
+        for row in range(8):
+            for column in range(6):
+                cell = [ink[y][x] for y in range(top + high * row // 8, top + high * (row + 1) // 8)
+                        for x in range(left + wide * column // 6, left + wide * (column + 1) // 6)]
+                shape = shape * 2 + (2 * sum(cell) > len(cell))
+        code += str(DIGITS[min(DIGITS, key=lambda known: (known ^ shape).bit_count())])
+    return code
+
+
+def deposit():
+    """Un fichier envoyé par le réseau depuis cet ordinateur, puis repris, porte ouverte puis fermée."""
+    print("--- depot", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = os.path.join(folder, "data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        # Dépôt laisse toujours 200 Mo au téléphone.
+        os.truncate(disk, 400 << 20)
+        subprocess.run(["resize2fs", disk], check=True, capture_output=True)
+        with open(os.path.join(folder, "reglages"), "w") as file:
+            file.write(SETTINGS)
+        subprocess.run(["debugfs", "-w", "-R", f"write {folder}/reglages reglages", disk], check=True, capture_output=True)
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        m = Machine(disk=disk, port=str(port))
+        m.expect(b"interface: entree event0")
+        m.send(b"\n")
+        m.expect(PROMPT)
+        pause(3)
+
+        def ask(method, path, body=None, cookie=""):
+            """Comme le navigateur, qui croit parler à l'adresse du téléphone."""
+            link = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            try:
+                link.request(method, path, body, {"Host": "10.0.2.15", "Cookie": cookie})
+                answer = link.getresponse()
+                return answer.status, answer.read(), answer.getheader("Set-Cookie", "")
+            except OSError:
+                return 0, b"", ""
+            finally:
+                link.close()
+
+        open_app(m, "Dépôt")
+        check("sans réseau, elle propose d'en choisir un", shows(m, unit(40, 740), "ff6b2c"))
+        m.sh("ifconfig eth0 10.0.2.15; route add default gw 10.0.2.2")
+        check("le réseau revient, et la porte s'ouvre seule", shows(m, unit(40, 740), "14171a") and shows(m, unit(214, 162), "ff6b2c"))
+        groups, _ = status_of(m, "/applis/depot/appli")
+        check("elle a internet et les fichiers reçus sans le demander", groups == "3003 9001 9002", groups)
+        status, page, _ = ask("GET", "/")
+        check("l'ordinateur ouvre la page", status == 200 and b"page.js" in page, status)
+        status, _, _ = ask("GET", "/etat")
+        check("sans le code, il ne voit rien", status == 403, status)
+
+        # Le code n'est nulle part ailleurs qu'à l'écran : il faut le lire là.
+        while not (digits := read_code(m)):
+            tap(m, 180, 740)  # « Fermer la porte »
+            check("la porte se ferme d'un appui", shows(m, unit(40, 740), "ff6b2c"))
+            tap(m, 180, 740)  # « Ouvrir la porte », avec un autre code
+            check("et se rouvre", shows(m, unit(40, 740), "14171a"))
+        status, _, cookie = ask("POST", "/code", digits)
+        check(f"le code lu à l'écran ({digits}) ouvre la porte", status == 204, status)
+        cookie = cookie.split(";")[0]
+        song = os.urandom(3_000_000)
+        status, _, _ = ask("PUT", "/recu?nom=Quai%207.mp3&rang=1&total=1", song, cookie)
+        check("trois millions d'octets arrivent", status == 201, status)
+        out = said(m, "date; ls -l /data/fichiers/recus; ls -ld /data/fichiers /data/fichiers/recus")
+        check("le fichier est entier, et derrière la porte des applis autorisées", "3000000" in out and "Quai 7.mp3" in out
+              and re.search(r"drwxr-x--- .* 9001 .*fichiers", out) and "envoi" not in out, out)
+        status, back, _ = ask("GET", "/fichier?nom=Quai%207.mp3", cookie=cookie)
+        check("l'ordinateur le reprend, identique", status == 200 and back == song, status)
+        check("le téléphone montre ce qu'il a reçu", shows(m, unit(300, 505), "1e2327"))
+
+        m.swipe(0, unit(180, 776), unit(180, 650), unit(180, 500), unit(180, 300))
+        m.expect(b"interface: accueil")
+        pause(2)
+        status, _, _ = ask("GET", "/etat", cookie=cookie)
+        check("la porte se ferme quand on quitte l'écran", status == 0, status)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+        check("arrêt propre", "Kernel panic" not in m.log.decode(errors="replace"))
 
 
 def store():
@@ -1341,6 +1446,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()

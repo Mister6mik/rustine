@@ -1,10 +1,13 @@
 //! Des tailles de fichiers, écrites pour être lues.
 
-/// Une taille : « 12 Ko », « 1,2 Mo ». L'espace est insécable.
+/// Une taille : « 12 Ko », « 1,2 Mo », « 8,4 Go ». L'espace est insécable.
 #[must_use]
 pub fn size(bytes: u64) -> String {
     if bytes < 1_000_000 {
         return format!("{}\u{a0}Ko", bytes.div_ceil(1000));
+    }
+    if bytes >= 1_000_000_000 {
+        return format!("{}\u{a0}Go", millions(bytes / 1000));
     }
     format!("{}\u{a0}Mo", millions(bytes))
 }
@@ -37,6 +40,7 @@ mod tests {
         for (bytes, text) in [
             (0, "0\u{a0}Ko"),
             (1, "1\u{a0}Ko"),
+            (8_430_000_000, "8,4\u{a0}Go"),
             (12_300, "13\u{a0}Ko"),
             (1_234_567, "1,2\u{a0}Mo"),
             (123_456_789, "123\u{a0}Mo"),

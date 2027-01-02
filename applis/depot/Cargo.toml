@@ -1,0 +1,15 @@
+[package]
+name = "depot"
+description = "Appli Dépôt de Rustine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+appli = { path = "../../appli" }
+nix = { version = "0.32", default-features = false, features = ["fs", "poll"] }
+serde_json = "1"

@@ -10,13 +10,17 @@ use appli::{
     clock::Clock,
     dialog::{Answer, Dialog},
     icons,
-    protocol::{ALARMS, About, Access, Activity, Header, Media, Needs, Outcome, STORE, Wanted},
+    protocol::{
+        ALARMS, About, Access, Activity, DEPOT, Header, Media, Needs, Outcome, STORE, Wanted,
+    },
     theme, units,
     widgets::{Kind, Phase, Press, Touch},
 };
+use paquet::Sharing;
 use son::Sound;
 
 use crate::{
+    access::{Right, Rights},
     alarms::{News, Ring},
     alerts::{Alerts, Remedy},
     app::{App, BAR, Order, Place, Request, TOP},
@@ -142,8 +146,8 @@ enum Deed {
     Stop(Stop),
     Reopen(usize),
     Close(usize),
-    /// Donner internet à cette appli, ou le lui refuser.
-    Network(usize, bool),
+    /// Donner ce droit à cette appli, ou le lui refuser.
+    Access(usize, Right, bool),
     /// Réponse de ce rang à une question du magasin.
     Store(usize),
     /// Revenir à la version d'avant.
@@ -294,7 +298,7 @@ impl Ui {
         &self.apps
     }
 
-    /// Ajoute les applis livrées avec Rustine, devant les autres.
+    /// Ajoute les applis livrées avec Rustine, autour des écrans du système.
     pub fn add_system_apps(&mut self) {
         let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
         // L'ordre de la maquette, puis les autres.
@@ -307,7 +311,12 @@ impl Ui {
             let id = app.package().map(|package| package.id.as_str());
             id.and_then(rank).unwrap_or(usize::MAX)
         });
+        // Dépôt va derrière : les Réglages gardent leur place sur la première page.
+        let is_depot = |app: &dyn App| app.package().is_some_and(|package| package.id == DEPOT);
+        let depot = apps.iter().position(|app| is_depot(app.as_ref()));
+        let depot = depot.map(|index| apps.remove(index));
         apps.append(&mut self.apps);
+        apps.extend(depot);
         self.apps = apps;
     }
 
@@ -402,7 +411,7 @@ impl Ui {
                     Request::Home if self.current == Some(index) => self.show_screen(None),
                     Request::Forward => self.bring_forward(index),
                     Request::Crashed(busy) => self.crashed(index, busy),
-                    Request::Network(reason) => self.ask_network(index, &reason),
+                    Request::Access(right, reason) => self.ask_access(index, right, &reason),
                     Request::Store(order) => self.serve_store(index, order),
                     Request::Alarms(_) | Request::Unsnooze if !self.keeps_alarms(index) => {
                         log("seul le Reveil de Rustine peut sonner");
@@ -598,9 +607,9 @@ impl Ui {
         )
     }
 
-    /// Une appli veut aller sur internet. On ne pose la question qu'une fois, et seulement
-    /// quand elle est affichée : sinon, on ne saurait pas de quoi il s'agit.
-    fn ask_network(&mut self, index: usize, reason: &str) {
+    /// Une appli veut un droit. On ne pose la question qu'une fois, et seulement quand elle est
+    /// affichée : sinon, on ne saurait pas de quoi il s'agit.
+    fn ask_access(&mut self, index: usize, right: Right, reason: &str) {
         let Some(app) = self.apps.get_mut(index) else {
             return;
         };
@@ -608,15 +617,23 @@ impl Ui {
             return;
         };
         // Son paquet ne le dit pas : le magasin a pu promettre qu'elle ne le ferait jamais.
-        if !package.internet || self.phone.grants().access(&package.id) != Access::Unknown {
-            app.refuse_network();
+        let announced = match right {
+            Right::Internet => package.internet,
+            Right::Files => package.files != Sharing::Nothing,
+        };
+        if !announced || self.phone.grants(right).access(&package.id) != Access::Unknown {
+            app.refuse(right);
             return;
         }
         let covered = self.cover.is_some() || self.dialog.is_some() || self.phone.is_asleep();
         if self.current != Some(index) || covered || self.stopping {
             return;
         }
-        let question = format!("{} veut aller sur internet", app.name());
+        let wish = match right {
+            Right::Internet => "aller sur internet",
+            Right::Files => "lire les fichiers reçus",
+        };
+        let question = format!("{} veut {wish}", app.name());
         // La raison vient de l'appli, et reste courte pour que les réponses se voient.
         let reason: String = reason
             .chars()
@@ -626,32 +643,36 @@ impl Ui {
         let detail = format!("{reason} Tu pourras changer d'avis dans les Réglages.");
         // Aucune des deux réponses n'est mise en avant.
         let answers = [Answer::new("Refuser"), Answer::new("Autoriser")];
-        let deeds = [false, true].map(|allowed| Deed::Network(index, allowed));
+        let deeds = [false, true].map(|allowed| Deed::Access(index, right, allowed));
         self.pose(Dialog::new(&question, detail.trim(), answers), deeds.into());
     }
 
-    fn grant_network(&mut self, index: usize, allowed: bool) {
+    fn grant_access(&mut self, index: usize, right: Right, allowed: bool) {
         let app = self.apps.get(index);
         let known = app.and_then(|app| Some((app.package()?.id.clone(), app.name().to_owned())));
         if let Some((id, name)) = known {
-            self.phone.grant(&id, &name, allowed);
+            self.phone.grant(right, &id, &name, allowed);
             self.share_access();
         }
     }
 
-    /// Dit à chaque appli si elle peut aller sur internet.
+    /// Dit à chaque appli ce qu'elle peut faire.
     fn share_access(&mut self) {
         for app in &mut self.apps {
             if let Some(package) = app.package() {
-                let access = if !package.internet {
-                    Access::Unknown
-                } else if package.is_system() && package.id == STORE {
-                    // Télécharger est son seul travail : la question n'apprendrait rien.
-                    Access::Allowed
-                } else {
-                    self.phone.grants().access(&package.id)
+                // Le réseau est leur seul travail : la question n'apprendrait rien.
+                let trusted = package.is_system() && [STORE, DEPOT].contains(&&*package.id);
+                let access = |announced: bool, right| match (announced, trusted) {
+                    (false, _) => Access::Unknown,
+                    (true, true) => Access::Allowed,
+                    (true, false) => self.phone.grants(right).access(&package.id),
                 };
-                app.set_access(access);
+                let rights = Rights {
+                    internet: access(package.internet, Right::Internet),
+                    files: access(package.files != Sharing::Nothing, Right::Files),
+                    writes: trusted && package.files == Sharing::Write,
+                };
+                app.set_access(rights);
             }
         }
     }
@@ -659,7 +680,14 @@ impl Ui {
     /// Fait ce que demande le magasin. Les autres applis n'en ont pas le droit.
     fn serve_store(&mut self, index: usize, order: Order) {
         let store = self.apps.get(index).and_then(|app| app.package());
-        if !store.is_some_and(|package| package.is_system() && package.id == STORE) {
+        let store = store.is_some_and(|package| package.is_system() && package.id == STORE);
+        // Toute appli peut mener là où l'utilisateur lui rend service.
+        let open_to_all = match &order {
+            Order::Wifi => true,
+            Order::Open(id) => id == DEPOT,
+            _ => false,
+        };
+        if !store && !open_to_all {
             log("seul le magasin gere les applis");
             return;
         }
@@ -674,7 +702,7 @@ impl Ui {
                     } else {
                         0
                     },
-                    access: self.phone.grants().access(&id),
+                    access: self.phone.grants(Right::Internet).access(&id),
                 };
                 if let Some(app) = self.apps.get_mut(index) {
                     app.describe(about);
@@ -1811,8 +1839,8 @@ impl Ui {
                         self.close_for_good(index);
                         self.redraw = true;
                     }
-                    Deed::Network(index, allowed) => {
-                        self.grant_network(index, allowed);
+                    Deed::Access(index, right, allowed) => {
+                        self.grant_access(index, right, allowed);
                         self.resume();
                     }
                     Deed::Store(answer) => {
@@ -2333,6 +2361,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        access::{Right, Rights},
         drawing::Drawing,
         preferences::{Colors, Preferences},
         settings::Settings,
@@ -2711,7 +2740,7 @@ mod tests {
         touches: std::rc::Rc<std::cell::RefCell<Vec<Phase>>>,
         requests: Vec<Request>,
         package: Option<Package>,
-        access: std::rc::Rc<std::cell::Cell<Access>>,
+        access: std::rc::Rc<std::cell::Cell<Rights>>,
         outcome: std::rc::Rc<std::cell::Cell<Option<Outcome>>>,
     }
 
@@ -2722,8 +2751,8 @@ mod tests {
         fn package(&self) -> Option<&Package> {
             self.package.as_ref()
         }
-        fn set_access(&mut self, access: Access) {
-            self.access.set(access);
+        fn set_access(&mut self, rights: Rights) {
+            self.access.set(rights);
         }
         fn media(&self) -> Media {
             self.media.get()
@@ -3506,7 +3535,12 @@ mod tests {
     fn an_app_asks_once_before_reaching_the_internet() -> Result<(), &'static str> {
         let mut ui = ui()?;
         let access = std::rc::Rc::default();
-        let ask = || Request::Network("Pour recevoir la météo de tes villes.".to_owned());
+        let ask = || {
+            Request::Access(
+                Right::Internet,
+                "Pour recevoir la météo de tes villes.".to_owned(),
+            )
+        };
         ui.apps.push(Box::new(Busy {
             package: Some(Package::invented("meteo", "Météo")),
             access: std::rc::Rc::clone(&access),
@@ -3517,13 +3551,13 @@ mod tests {
         ui.serve_requests();
         assert!(ui.dialog.is_none());
         ui.show_screen(Some(4));
-        ui.ask_network(4, "Pour recevoir la météo de tes villes.");
+        ui.ask_access(4, Right::Internet, "Pour recevoir la météo de tes villes.");
         sizes(&mut ui, "internet-question");
         // « Refuser ».
         tap(&mut ui, 90.0, 740.0);
         assert!(ui.dialog.is_none());
-        assert_eq!(access.get(), Access::Refused);
-        ui.ask_network(4, "Encore");
+        assert_eq!(access.get().internet, Access::Refused);
+        ui.ask_access(4, Right::Internet, "Encore");
         assert!(ui.dialog.is_none(), "la question ne revient pas");
         // L'accès se change dans les réglages : « Accès à internet », puis l'interrupteur.
         tap(&mut ui, 24.0, 60.0);
@@ -3533,7 +3567,19 @@ mod tests {
         tap(&mut ui, 180.0, 130.0);
         sizes(&mut ui, "internet-reglages");
         ui.share_access();
-        assert_eq!(access.get(), Access::Allowed);
+        assert_eq!(access.get().internet, Access::Allowed);
+
+        // Les fichiers reçus se demandent à part. Une appli du magasin ne fait que les lire.
+        assert_eq!(access.get().files, Access::Unknown);
+        ui.show_screen(Some(4));
+        ui.ask_access(4, Right::Files, "Pour jouer ta musique.");
+        sizes(&mut ui, "fichiers-question");
+        // « Autoriser ».
+        tap(&mut ui, 265.0, 740.0);
+        let rights = access.get();
+        assert_eq!((rights.files, rights.writes), (Access::Allowed, false));
+        ui.show_screen(Some(3));
+        sizes(&mut ui, "fichiers-reglages");
         Ok(())
     }
 }

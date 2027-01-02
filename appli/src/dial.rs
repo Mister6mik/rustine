@@ -107,8 +107,8 @@ impl Dial {
     }
 }
 
-/// Les points du cadran. Sans pourcentage, aucun n'est allumé.
-fn draw_points(canvas: &mut Canvas, center: Point, percent: Option<u8>) {
+/// Les points du cadran, autour de ce centre. Sans pourcentage, aucun n'est allumé.
+pub fn draw_points(canvas: &mut Canvas, center: Point, percent: Option<u8>) {
     let lit = percent.map(|percent| u16::from(percent) * u16::from(POINTS) / 100);
     for index in 0..POINTS {
         let big = index.is_multiple_of(5);

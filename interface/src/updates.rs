@@ -19,11 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use appli::protocol::Access;
 use nix::sys::statvfs::statvfs;
 use sha2::{Digest, Sha256};
 use versions::{NUMBER_FILE, Release, State};
 
-use crate::{log::log, process::confine};
+use crate::{access::Rights, log::log, process::confine};
 
 /// Ce que cette version apporte, dans son image.
 const NEWS_FILE: &str = "/etc/nouveautes";
@@ -147,7 +148,11 @@ impl Work {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(errors);
-        confine(&mut command, USER, true);
+        let rights = Rights {
+            internet: Access::Allowed,
+            ..Rights::default()
+        };
+        confine(&mut command, USER, rights);
         let mut child = command.spawn()?;
         let progress = Arc::new(AtomicU64::new(received));
         let shared = Arc::clone(&progress);

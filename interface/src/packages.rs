@@ -18,7 +18,7 @@ use appli::{
 };
 use nix::libc;
 use paquet::{
-    ICON, LARGEST, MANIFEST, Manifest, PROGRAM, Package as Archive, TEXT_MAX, is_valid_id,
+    ICON, LARGEST, MANIFEST, Manifest, PROGRAM, Package as Archive, Sharing, TEXT_MAX, is_valid_id,
 };
 
 use crate::log::log;
@@ -48,6 +48,8 @@ pub struct Package {
     pub origin: String,
     /// Vrai si elle peut demander internet.
     pub internet: bool,
+    /// Ce qu'elle peut faire des fichiers reçus, une fois d'accord.
+    pub files: Sharing,
     pub icon: Icon,
     pub program: PathBuf,
     /// Date du programme : elle change quand l'appli est remplacée.
@@ -71,6 +73,7 @@ impl Package {
             version: "1".to_owned(),
             origin: String::new(),
             internet: true,
+            files: Sharing::Read,
             icon: appli::icons::WEATHER,
             program: Path::new(SYSTEM).join(id).join("appli"),
             modified: None,
@@ -150,6 +153,7 @@ fn open(folder: &Path) -> io::Result<Package> {
         version: manifest.version,
         origin: text(ORIGIN).unwrap_or_default(),
         internet: manifest.internet,
+        files: manifest.files,
         icon,
         program,
         modified: info.modified().ok(),

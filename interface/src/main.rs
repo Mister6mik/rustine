@@ -16,6 +16,7 @@ mod code_panel;
 mod display;
 mod drawing;
 mod external;
+mod files;
 mod gesture;
 mod grid;
 mod home;
@@ -44,7 +45,7 @@ mod welcome;
 mod wifi;
 
 use std::{
-    env,
+    env, fs,
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -64,6 +65,8 @@ use settings::Settings;
 use terminal::Terminal;
 use ui::Ui;
 
+/// Premier port qu'une appli peut ouvrir : Dépôt écoute sur 80, pour une adresse plus courte.
+const PORTS: (&str, &str) = ("/proc/sys/net/ipv4/ip_unprivileged_port_start", "80");
 /// Attente maximale entre deux relevés de l'état du téléphone.
 const IDLE: Duration = Duration::from_secs(1);
 /// Une version qui tient aussi longtemps avec un écran a fait ses preuves.
@@ -74,6 +77,9 @@ fn main() -> ExitCode {
     if getppid().as_raw() != 1 {
         eprintln!("interface: ce programme doit être lancé par l'init de Rustine");
         return ExitCode::FAILURE;
+    }
+    if let Err(e) = fs::write(PORTS.0, PORTS.1) {
+        log(&format!("ports : {e}"));
     }
     match Ui::new(apps(), Phone::new()) {
         Ok(mut ui) => {

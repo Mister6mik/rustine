@@ -7,7 +7,7 @@ use nix::sys::statvfs::statvfs;
 use son::{LOUDEST, Sound};
 
 use crate::{
-    access::is_enforced,
+    access::{Right, is_enforced},
     app::{App, Place, TOP},
     code_panel::CodePanel,
     packages::data_is_mounted,
@@ -34,9 +34,9 @@ enum Action {
     OpenDisplay,
     OpenSleep,
     OpenCode,
-    OpenNetwork,
-    /// Donner ou retirer internet à l'appli de ce rang.
-    Network(usize),
+    OpenAccess(Right),
+    /// Donner ou retirer ce droit à l'appli de ce rang.
+    Access(Right, usize),
     Sleep(Sleep),
     OpenSound,
     ToggleVibration,
@@ -56,7 +56,7 @@ enum Inner {
     Display,
     Sleep,
     Code(Box<CodePanel>),
-    Network,
+    Access(Right),
     Sound,
 }
 
@@ -96,10 +96,10 @@ impl Settings {
             Action::OpenCode => self.show(Inner::Code(Box::default())),
             Action::OpenSound => self.show(Inner::Sound),
             Action::Listen => phone.play(Sound::Ring),
-            Action::OpenNetwork => self.show(Inner::Network),
-            Action::Network(index) => {
-                if let Some(grant) = phone.grants().all().get(index).cloned() {
-                    phone.grant(&grant.id, &grant.name, !grant.allowed);
+            Action::OpenAccess(right) => self.show(Inner::Access(right)),
+            Action::Access(right, index) => {
+                if let Some(grant) = phone.grants(right).all().get(index).cloned() {
+                    phone.grant(right, &grant.id, &grant.name, !grant.allowed);
                 }
             }
             Action::Sleep(sleep) => phone.set_preferences(Preferences {
@@ -146,9 +146,9 @@ impl App for Settings {
                 back: true,
                 ..Header::new("Affichage")
             },
-            Inner::Network => Header {
+            Inner::Access(right) => Header {
                 back: true,
-                ..Header::new("Accès à internet")
+                ..Header::new(access_title(*right))
             },
             Inner::Sound => Header {
                 back: true,
@@ -173,7 +173,7 @@ impl App for Settings {
                 stays
             }
             Inner::Code(panel) => panel.back(),
-            Inner::Version(_) | Inner::Display | Inner::Sleep | Inner::Network | Inner::Sound => {
+            Inner::Version(_) | Inner::Display | Inner::Sleep | Inner::Access(_) | Inner::Sound => {
                 false
             }
         };
@@ -294,7 +294,7 @@ impl App for Settings {
             Inner::Nothing => main_items(phone, self.storage),
             Inner::Display => display_items(phone),
             Inner::Sleep => sleep_items(phone),
-            Inner::Network => network_items(phone),
+            Inner::Access(right) => access_items(phone, *right),
             Inner::Sound => sound_items(phone),
         };
         self.page.set(items);
@@ -373,9 +373,16 @@ fn sleep_items(phone: &Phone) -> Vec<Item<Action>> {
     ]
 }
 
-fn network_items(phone: &Phone) -> Vec<Item<Action>> {
+fn access_title(right: Right) -> &'static str {
+    match right {
+        Right::Internet => "Accès à internet",
+        Right::Files => "Accès aux fichiers",
+    }
+}
+
+fn access_items(phone: &Phone, right: Right) -> Vec<Item<Action>> {
     let soft = theme::TEXT_SOFT;
-    let grants = phone.grants().all();
+    let grants = phone.grants(right).all();
     let mut items = Vec::new();
     if grants.is_empty() {
         items.push(Item::Text(
@@ -389,11 +396,15 @@ fn network_items(phone: &Phone) -> Vec<Item<Action>> {
             } else {
                 "Refusé"
             };
-            Row::new(&grant.name, state, Action::Network(index)).end(End::Switch(grant.allowed))
+            Row::new(&grant.name, state, Action::Access(right, index))
+                .end(End::Switch(grant.allowed))
         });
         items.push(Item::Rows(rows.collect()));
     }
-    let explanation = if is_enforced() {
+    let explanation = if right == Right::Files {
+        "Ce sont les fichiers reçus avec Dépôt. Une appli demande la première fois. Sans ton \
+         accord, elle ne voit pas leurs noms."
+    } else if is_enforced() {
         "Une appli demande la première fois qu'elle en a besoin. Sans ton accord, elle ne peut \
          pas se connecter. Changer d'avis la relance si elle est ouverte."
     } else {
@@ -404,9 +415,13 @@ fn network_items(phone: &Phone) -> Vec<Item<Action>> {
     items
 }
 
-/// Qui a internet, en une phrase.
-fn network_state(phone: &Phone) -> String {
-    let mut allowed = phone.grants().all().iter().filter(|grant| grant.allowed);
+/// Qui a ce droit, en une phrase.
+fn access_state(phone: &Phone, right: Right) -> String {
+    let mut allowed = phone
+        .grants(right)
+        .all()
+        .iter()
+        .filter(|grant| grant.allowed);
     match (allowed.next(), allowed.count()) {
         (None, _) => "Aucune appli".to_owned(),
         (Some(only), 0) => only.name.clone(),
@@ -464,45 +479,49 @@ fn main_items(phone: &Phone, storage: Option<(u64, u64)>) -> Vec<Item<Action>> {
         kind: Kind::Secondary,
         action: Action::Stop(stop),
     };
+    let access = |right, icon| {
+        let action = Action::OpenAccess(right);
+        Row::new(access_title(right), access_state(phone, right), action)
+            .icon(icon)
+            .end(End::Open)
+    };
+    // Une ligne de plus seulement si une appli s'en sert.
+    let readers = phone.grants(Right::Files).all();
+    let files = (!readers.is_empty()).then(|| access(Right::Files, icons::INBOX));
+    let rows = [
+        Row::new(name, version, Action::OpenVersion)
+            .icon(icons::RUSTINE)
+            .dot(waiting)
+            .end(End::Open),
+        Row::new("Wi-Fi", wifi_state(phone.wifi.as_ref()), Action::OpenWifi)
+            .icon(icons::WIFI)
+            .end(End::Open),
+        Row::new("Affichage", display, Action::OpenDisplay)
+            .icon(icons::SUN)
+            .end(End::Open),
+        Row::new(
+            "Mise en veille",
+            preferences.sleep.name(),
+            Action::OpenSleep,
+        )
+        .icon(icons::MOON)
+        .end(End::Open),
+        Row::new("Code de verrouillage", code, Action::OpenCode)
+            .icon(icons::LOCK)
+            .end(End::Open),
+        access(Right::Internet, icons::GLOBE),
+        Row::new("Son et vibration", sound, Action::OpenSound)
+            .icon(if preferences.volume > 0 {
+                icons::SOUND
+            } else {
+                icons::MUTE
+            })
+            .end(End::Open),
+    ];
     vec![
         battery,
         storage,
-        Item::Rows(vec![
-            Row::new(name, version, Action::OpenVersion)
-                .icon(icons::RUSTINE)
-                .dot(waiting)
-                .end(End::Open),
-            Row::new("Wi-Fi", wifi_state(phone.wifi.as_ref()), Action::OpenWifi)
-                .icon(icons::WIFI)
-                .end(End::Open),
-            Row::new("Affichage", display, Action::OpenDisplay)
-                .icon(icons::SUN)
-                .end(End::Open),
-            Row::new(
-                "Mise en veille",
-                preferences.sleep.name(),
-                Action::OpenSleep,
-            )
-            .icon(icons::MOON)
-            .end(End::Open),
-            Row::new("Code de verrouillage", code, Action::OpenCode)
-                .icon(icons::LOCK)
-                .end(End::Open),
-            Row::new(
-                "Accès à internet",
-                network_state(phone),
-                Action::OpenNetwork,
-            )
-            .icon(icons::GLOBE)
-            .end(End::Open),
-            Row::new("Son et vibration", sound, Action::OpenSound)
-                .icon(if preferences.volume > 0 {
-                    icons::SOUND
-                } else {
-                    icons::MUTE
-                })
-                .end(End::Open),
-        ]),
+        Item::Rows(rows.into_iter().chain(files).collect()),
         Item::Buttons(vec![
             button("Redémarrer", icons::REBOOT, Stop::Reboot),
             button("Éteindre", icons::POWER_OFF, Stop::PowerOff),
