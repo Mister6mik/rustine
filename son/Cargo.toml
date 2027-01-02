@@ -1,6 +1,6 @@
 [package]
 name = "son"
-description = "Carte son du téléphone : relevé de ce qu'elle sait faire"
+description = "Carte son du téléphone : relevé, et petits sons de l'interface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-nix = { version = "0.32", default-features = false, features = ["ioctl"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "ioctl"] }

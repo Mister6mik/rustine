@@ -11,15 +11,13 @@ use appli::{
     clock::Clock,
     icons, text,
     theme::{self, MARGIN},
-    widgets::{Phase, Press, Touch},
+    widgets::{Press, Touch},
 };
 
 const TILE: (f32, f32) = (158.0, 112.0);
 const GAP: f32 = 12.0;
 /// Tuiles par page : au-delà, on glisse vers la page suivante.
 const PAGE: usize = 8;
-/// Distance horizontale à parcourir pour changer de page.
-const SWIPE: f32 = 60.0;
 
 /// Temps à garder le doigt sur une tuile ouverte pour fermer son appli.
 const HOLD: Duration = Duration::from_millis(500);
@@ -49,8 +47,6 @@ pub struct Home {
     places: Vec<Rect>,
     page: usize,
     pages: usize,
-    /// Doigt posé, et où.
-    start: Option<(usize, f32)>,
     /// Tuile tenue, et moment où son appli se ferme.
     held: Option<(usize, Instant)>,
 }
@@ -63,23 +59,30 @@ impl Home {
         if self.held.map(|(index, _)| index) != pressed {
             self.held = pressed.map(|index| (index, Instant::now() + HOLD));
         }
-        match (touch.phase, self.start) {
-            (Phase::Down, None) => self.start = Some((touch.finger, touch.at.x)),
-            (Phase::Up, Some((finger, start))) if finger == touch.finger => {
-                self.start = None;
-                let moved = touch.at.x - start;
-                if moved <= -SWIPE && self.page + 1 < self.pages {
-                    self.page += 1;
-                    return None;
-                }
-                if moved >= SWIPE && self.page > 0 {
-                    self.page -= 1;
-                    return None;
-                }
-            }
-            _ => {}
-        }
         Some(Choice::Open(self.page * PAGE + chosen?))
+    }
+
+    /// Vrai s'il y a une page après celle-ci, ou avant.
+    pub fn has_page(&self, next: bool) -> bool {
+        if next {
+            self.page + 1 < self.pages
+        } else {
+            self.page > 0
+        }
+    }
+
+    /// Passe à la page d'après, ou d'avant.
+    pub fn turn(&mut self, next: bool) {
+        if self.has_page(next) {
+            self.page = if next { self.page + 1 } else { self.page - 1 };
+        }
+    }
+
+    /// Haut et bas des tuiles : le reste ne change pas d'une page à l'autre.
+    pub fn band(&self, height: f32) -> (f32, f32) {
+        let bottom = self.bottom(height);
+        let height: f32 = (0..PAGE / 2).map(|_| TILE.1 + GAP).sum();
+        (bottom - height, bottom + 2.0)
     }
 
     /// Place de la tuile de cette appli, si elle est affichée.
@@ -110,7 +113,6 @@ impl Home {
     /// Oublie les doigts posés.
     pub fn release(&mut self) {
         self.press = Press::default();
-        self.start = None;
         self.held = None;
     }
 

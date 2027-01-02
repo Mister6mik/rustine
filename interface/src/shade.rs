@@ -7,13 +7,14 @@ use appli::{
     widgets::{Kind, Phase, TOUCH, Touch},
 };
 use commun::wifi::{self, Order};
+use son::LOUDEST;
 
 use crate::{
     alerts::Alerts,
     app::BAR,
-    page::{Button, End, Hit, Item, Page, Row},
+    page::{Button, End, Gauge, Hit, Item, Page, Row},
     phone::Phone,
-    settings::{brightness_level, wifi_state},
+    settings::{release, slide, wifi_state},
 };
 
 /// Sous la page : la poignée et le bord.
@@ -23,6 +24,7 @@ const FOOT: f32 = 20.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Wifi,
+    Apps,
     ClearAlerts,
     Settings,
     Home,
@@ -33,6 +35,8 @@ enum Action {
 pub enum Wish {
     Close,
     Settings,
+    /// Montrer les applis ouvertes.
+    Apps,
     Home,
     /// Le volet a raccourci : ce qu'il couvrait est à redessiner.
     Redraw,
@@ -62,7 +66,8 @@ impl Shade {
             _ => {}
         }
         match hit? {
-            Hit::Slid(level) => phone.set_brightness(brightness_level(level)),
+            Hit::Slid(gauge, level) => slide(phone, gauge, level),
+            Hit::Released(gauge) => release(phone, gauge),
             Hit::Chosen(Action::Wifi) => {
                 let off = phone.wifi.as_ref().map(|state| state.phase) == Some(wifi::Phase::Off);
                 let order = if off { Order::TurnOn } else { Order::TurnOff };
@@ -73,6 +78,7 @@ impl Shade {
                 alerts.clear_all();
                 return Some(Wish::Redraw);
             }
+            Hit::Chosen(Action::Apps) => return Some(Wish::Apps),
             Hit::Chosen(Action::Settings) => return Some(Wish::Settings),
             Hit::Chosen(Action::Home) => return Some(Wish::Home),
         }
@@ -90,8 +96,15 @@ impl Shade {
         !self.page.scrolls() || start >= self.bottom - FOOT - 12.0
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, alerts: &Alerts, full: bool) {
-        self.page.set(items(phone, alerts));
+    /// `open` est le nombre d'applis ouvertes.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        phone: &Phone,
+        (alerts, open): (&Alerts, usize),
+        full: bool,
+    ) {
+        self.page.set(items(phone, alerts, open));
         if !full && !self.page.has_changed() {
             return;
         }
@@ -110,7 +123,7 @@ impl Shade {
     }
 }
 
-fn items(phone: &Phone, alerts: &Alerts) -> Vec<Item<Action>> {
+fn items(phone: &Phone, alerts: &Alerts, open: usize) -> Vec<Item<Action>> {
     let wifi = phone.wifi.as_ref();
     let on = wifi.is_some_and(|state| state.phase != wifi::Phase::Off);
     let row = Row {
@@ -119,9 +132,16 @@ fn items(phone: &Phone, alerts: &Alerts) -> Vec<Item<Action>> {
         ..Row::reading("Wi-Fi", wifi_state(wifi))
     };
     let level = brightness_percent(phone);
+    let mut rows = vec![row.icon(icons::WIFI).end(End::Switch(on))];
+    if open > 0 {
+        let s = if open > 1 { "s" } else { "" };
+        let row = Row::new("Applis ouvertes", format!("{open} appli{s}"), Action::Apps);
+        rows.push(row.icon(icons::WINDOWS).end(End::Open));
+    }
     let mut items = vec![
-        Item::Rows(vec![row.icon(icons::WIFI).end(End::Switch(on))]),
-        Item::Slider("Luminosité", level),
+        Item::Rows(rows),
+        Item::Slider(Gauge::Brightness, level),
+        Item::Slider(Gauge::Volume, volume_percent(phone)),
     ];
     let rows: Vec<_> = alerts
         .list()
@@ -143,6 +163,11 @@ fn items(phone: &Phone, alerts: &Alerts) -> Vec<Item<Action>> {
         button("Accueil", None, Action::Home),
     ]));
     items
+}
+
+/// Volume, en pour cent.
+pub fn volume_percent(phone: &Phone) -> u8 {
+    phone.preferences().volume * (100 / LOUDEST)
 }
 
 /// Luminosité, en pour cent.

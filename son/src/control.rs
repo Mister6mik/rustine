@@ -1,6 +1,6 @@
 //! Réglages d'une carte son ALSA (`/dev/snd/controlC0`) : volumes, interrupteurs, chemins.
 //!
-//! Seules les lectures sont écrites ici. Structures de `include/uapi/sound/asound.h`.
+//! Structures de `include/uapi/sound/asound.h`.
 
 use std::{
     ffi::{c_int, c_long},
@@ -98,19 +98,26 @@ mod ioctl {
     nix::ioctl_readwrite!(list, b'U', 0x10, List);
     nix::ioctl_readwrite!(info, b'U', 0x11, Info);
     nix::ioctl_readwrite!(read, b'U', 0x12, Value);
+    nix::ioctl_readwrite!(write, b'U', 0x13, Value);
 }
 
 /// Ce que vaut un réglage, et ce qu'il peut valoir.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
+    /// Interrupteurs.
     Switch(Vec<bool>),
+    /// Nombres, et leurs bornes.
     Number {
+        /// Un par voie.
         values: Vec<i64>,
+        /// Le plus petit et le plus grand.
         range: (i64, i64),
     },
-    /// Numéros choisis, puis les noms possibles.
+    /// Un choix parmi plusieurs.
     Choice {
+        /// Numéros choisis.
         chosen: Vec<u32>,
+        /// Noms possibles.
         names: Vec<String>,
     },
     /// Données, ou valeur illisible.
@@ -120,13 +127,17 @@ pub enum Setting {
 /// Un réglage de la carte.
 #[derive(Clone, Debug)]
 pub struct Control {
+    /// Son numéro dans la carte.
     pub number: u32,
+    /// Son nom, en anglais.
     pub name: String,
+    /// Ce qu'il vaut.
     pub setting: Setting,
 }
 
 impl Control {
     /// Une ligne, lisible et facile à relire par programme.
+    #[must_use]
     pub fn line(&self) -> String {
         let join = |values: Vec<String>| values.join(",");
         let value = match &self.setting {
@@ -158,9 +169,69 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes.get(..end.unwrap_or(bytes.len())).unwrap_or_default()).into()
 }
 
+/// Une carte ouverte, pour choisir ce que valent ses réglages.
+pub struct Mixer {
+    file: File,
+    ids: Vec<Id>,
+}
+
+impl Mixer {
+    /// Ouvre la carte et relève les noms de ses réglages.
+    ///
+    /// # Errors
+    ///
+    /// Si la carte est absente ou refuse de répondre.
+    pub fn open(device: &Path) -> io::Result<Self> {
+        let file = File::open(device)?;
+        let ids = ids(&file)?;
+        Ok(Self { file, ids })
+    }
+
+    /// Met le réglage `name` sur le choix `wanted`, désigné par son nom. Renvoie faux si la
+    /// carte n'a pas ce réglage ou pas ce choix.
+    ///
+    /// # Errors
+    ///
+    /// Si la carte refuse le changement.
+    pub fn choose(&self, name: &str, wanted: &str) -> io::Result<bool> {
+        let Some(id) = self.ids.iter().find(|id| text(&id.name) == name) else {
+            return Ok(false);
+        };
+        let Setting::Choice { names, .. } = setting(&self.file, *id)? else {
+            return Ok(false);
+        };
+        let Some(index) = names.iter().position(|known| known == wanted) else {
+            return Ok(false);
+        };
+        let mut value = Value {
+            id: *id,
+            indirect: 0,
+            data: Data { integers: [0; 128] },
+            reserved: [0; 128],
+        };
+        let mut choices = [0; 128];
+        if let Some(first) = choices.first_mut() {
+            *first = u32::try_from(index).map_err(io::Error::other)?;
+        }
+        value.data.choices = choices;
+        // SAFETY: le descripteur est ouvert et `value` a la taille attendue.
+        unsafe { ioctl::write(self.file.as_raw_fd(), &raw mut value) }?;
+        Ok(true)
+    }
+}
+
 /// Tous les réglages d'une carte.
+///
+/// # Errors
+///
+/// Si la carte est absente ou refuse de répondre.
 pub fn all(device: &Path) -> io::Result<Vec<Control>> {
     let file = File::open(device)?;
+    let ids = ids(&file)?;
+    Ok(ids.into_iter().map(|id| read(&file, id)).collect())
+}
+
+fn ids(file: &File) -> io::Result<Vec<Id>> {
     let mut list = List {
         offset: 0,
         space: 0,
@@ -180,7 +251,7 @@ pub fn all(device: &Path) -> io::Result<Vec<Control>> {
     unsafe { ioctl::list(file.as_raw_fd(), &raw mut list) }?;
     let used = usize::try_from(list.used).map_err(io::Error::other)?;
     ids.truncate(used);
-    Ok(ids.into_iter().map(|id| read(&file, id)).collect())
+    Ok(ids)
 }
 
 fn read(file: &File, id: Id) -> Control {

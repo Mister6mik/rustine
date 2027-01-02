@@ -1,8 +1,7 @@
 //! Paquets `.rustine` : les trouver, les vérifier et les installer.
 //!
-//! Un paquet est une archive `tar` de trois fichiers : `appli.toml` (nom et version),
-//! `icone.svg` et `appli`, un programme ARM 32 bits statique. Une appli installée est un
-//! dossier qui contient ces mêmes fichiers, et dont le nom est son identifiant.
+//! La crate `paquet` lit l'archive. Une appli installée est un dossier qui contient ses trois
+//! fichiers, et dont le nom est son identifiant.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -12,7 +11,15 @@ use std::{
     time::SystemTime,
 };
 
-use appli::icons::Icon;
+use appli::{
+    file,
+    icons::Icon,
+    protocol::{DOWNLOADED, STORE},
+};
+use nix::libc;
+use paquet::{
+    ICON, LARGEST, MANIFEST, Manifest, PROGRAM, Package as Archive, TEXT_MAX, is_valid_id,
+};
 
 use crate::log::log;
 
@@ -21,19 +28,14 @@ pub const SYSTEM: &str = "/applis";
 /// Applis installées. Un paquet posé ici est installé aussitôt.
 pub const INSTALLED: &str = "/data/applis";
 /// Fichiers des applis : un dossier chacune, qu'elle seule peut lire.
-const DATA: &str = "/data/donnees";
+pub const DATA: &str = "/data/donnees";
 /// Remplace `DATA` si `/data` est absent : rien n'est alors gardé.
 const TEMPORARY: &str = "/tmp/donnees";
 
-const MANIFEST: &str = "appli.toml";
-const ICON: &str = "icone.svg";
-const PROGRAM: &str = "appli";
-/// Taille maximale du programme, et des deux autres fichiers.
-const PROGRAM_MAX: u64 = 64 << 20;
-const TEXT_MAX: u64 = 64 << 10;
+/// Dans le dossier d'une appli : d'où elle vient, ou rien si le paquet a été posé à la main.
+const ORIGIN: &str = "origine";
 /// Premier numéro d'utilisateur donné à une appli.
 const FIRST_USER: u32 = 10_000;
-const BLOCK: usize = 512;
 
 /// Une appli installée.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,10 +44,47 @@ pub struct Package {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// D'où elle vient : une adresse, ou rien.
+    pub origin: String,
+    /// Vrai si elle peut demander internet.
+    pub internet: bool,
     pub icon: Icon,
     pub program: PathBuf,
     /// Date du programme : elle change quand l'appli est remplacée.
     modified: Option<SystemTime>,
+}
+
+impl Package {
+    /// Vrai si l'appli est livrée avec Rustine, dans l'image que personne d'autre ne modifie.
+    pub fn is_system(&self) -> bool {
+        self.program.starts_with(SYSTEM)
+    }
+}
+
+#[cfg(test)]
+impl Package {
+    /// Un paquet inventé, livré avec Rustine, sans fichiers.
+    pub fn invented(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            origin: String::new(),
+            internet: true,
+            icon: appli::icons::WEATHER,
+            program: Path::new(SYSTEM).join(id).join("appli"),
+            modified: None,
+        }
+    }
+
+    /// Un paquet inventé, installé depuis cette origine.
+    pub fn installed(id: &str, name: &str, origin: &str) -> Self {
+        Self {
+            origin: origin.to_owned(),
+            program: Path::new(INSTALLED).join(id).join("appli"),
+            ..Self::invented(id, name)
+        }
+    }
 }
 
 /// Applis d'un dossier, par ordre alphabétique d'identifiant.
@@ -94,7 +133,7 @@ pub fn stamp(folder: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
 fn open(folder: &Path) -> io::Result<Package> {
     let id = folder.file_name().and_then(|name| name.to_str());
     let id = id.filter(|id| is_valid_id(id));
-    let id = id.ok_or_else(|| invalid("nom de dossier incorrect"))?;
+    let id = id.ok_or_else(|| io::Error::other("nom de dossier incorrect"))?;
     let text = |name: &str| {
         let mut text = String::new();
         let file = File::open(folder.join(name))?;
@@ -102,13 +141,15 @@ fn open(folder: &Path) -> io::Result<Package> {
         Ok::<_, io::Error>(text)
     };
     let manifest = Manifest::parse(&text(MANIFEST)?)?;
-    let icon = Icon::from_svg(&text(ICON)?).ok_or_else(|| invalid("icone illisible"))?;
+    let icon = Icon::from_svg(&text(ICON)?).ok_or_else(|| io::Error::other("icone illisible"))?;
     let program = folder.join(PROGRAM);
     let info = fs::metadata(&program)?;
     Ok(Package {
         id: id.to_owned(),
         name: manifest.name,
         version: manifest.version,
+        origin: text(ORIGIN).unwrap_or_default(),
+        internet: manifest.internet,
         icon,
         program,
         modified: info.modified().ok(),
@@ -151,73 +192,127 @@ fn is_settled(path: &Path) -> bool {
     modified.is_ok_and(|time| time.elapsed().map_or(true, |age| age.as_secs() >= 2))
 }
 
-/// Vérifie un paquet, puis le copie dans `folder`. Renvoie l'identifiant de l'appli.
+/// Lit un paquet, puis le copie dans `folder`. Renvoie l'identifiant de l'appli.
 fn install(archive: &Path, folder: &Path) -> io::Result<String> {
-    let files = read_archive(File::open(archive)?)?;
-    let manifest = Manifest::parse(&files.manifest)?;
-    if Icon::from_svg(&files.icon).is_none() {
-        return Err(invalid("icone illisible"));
-    }
-    check_program(&files.program)?;
+    let package = Archive::read(File::open(archive)?)?;
+    write_in(&package, "", folder)?;
+    Ok(package.manifest.id)
+}
 
-    // Tout est écrit à côté, puis renommé : une coupure ne laisse pas d'appli à moitié là.
+/// Copie un paquet vérifié dans `folder`, et note d'où il vient.
+///
+/// Tout est écrit à côté, puis renommé : une coupure ne laisse pas d'appli à moitié là.
+pub fn write_in(package: &Archive, origin: &str, folder: &Path) -> io::Result<()> {
     let temporary = folder.join(".installation");
     let old = folder.join(".ancienne");
     for leftover in [&temporary, &old] {
-        if leftover.exists() {
-            fs::remove_dir_all(leftover)?;
-        }
+        erase(leftover)?;
     }
-    fs::create_dir(&temporary)?;
-    let write = |name: &str, mode: u32, data: &[u8]| {
-        let path = temporary.join(name);
+    fs::create_dir_all(&temporary)?;
+    let origin = (ORIGIN, 0o644, origin.as_bytes());
+    for (name, mode, data) in package.files().into_iter().chain([origin]) {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(mode)
-            .open(path)?;
+            .open(temporary.join(name))?;
         file.write_all(data)?;
-        file.sync_all()
-    };
-    write(MANIFEST, 0o644, files.manifest.as_bytes())?;
-    write(ICON, 0o644, files.icon.as_bytes())?;
-    write(PROGRAM, 0o755, &files.program)?;
-    let place = folder.join(&manifest.id);
+        file.sync_all()?;
+    }
+    let place = folder.join(&package.manifest.id);
     if place.exists() {
         fs::rename(&place, &old)?;
     }
     fs::rename(&temporary, &place)?;
     File::open(folder)?.sync_all()?;
     let _ = fs::remove_dir_all(&old);
-    Ok(manifest.id)
+    Ok(())
 }
 
-/// Refuse un programme que le téléphone ne pourrait pas lancer.
-fn check_program(program: &[u8]) -> io::Result<()> {
-    let is_elf = program.starts_with(b"\x7fELF\x01\x01");
-    if !is_elf || program.get(18..20) != Some(&[40, 0]) {
-        return Err(invalid("ce n'est pas un programme ARM 32 bits"));
+/// Lit le paquet qu'une appli a téléchargé dans son dossier, avec ce qu'elle dit de son origine.
+///
+/// L'appli pourrait y mettre un lien ou un tube : seul un vrai fichier est lu.
+pub fn downloaded(folder: &Path) -> io::Result<Archive> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(folder.join(DOWNLOADED))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("ce n'est pas un fichier"));
     }
-    match needs_loader(program) {
-        Some(false) => Ok(()),
-        Some(true) => Err(invalid("le programme doit etre statique")),
-        None => Err(invalid("programme abime")),
+    Archive::read(file.take(LARGEST))
+}
+
+/// Retire une appli installée de `folder`. Ses fichiers, dans `data`, partent aussi, ou sont
+/// gardés pour son retour.
+pub fn remove(package: &Package, keep: bool, folder: &Path, data: &Path) -> io::Result<()> {
+    let id = &package.id;
+    if !is_valid_id(id) {
+        return Err(io::Error::other("identifiant incorrect"));
+    }
+    if keep {
+        file::replace(&owner(id, data), package.origin.as_bytes())?;
+    }
+    // Renommée d'abord : à moitié effacée, elle ne doit plus se lancer.
+    let old = folder.join(".ancienne");
+    erase(&old)?;
+    fs::rename(folder.join(id), &old)?;
+    erase(&old)?;
+    if keep { Ok(()) } else { erase(&data.join(id)) }
+}
+
+/// Une appli arrive : elle retrouve les fichiers qu'elle avait laissés. Ceux d'une autre, qui
+/// avait le même identifiant, sont effacés.
+pub fn claim_data(id: &str, origin: &str, data: &Path) -> io::Result<()> {
+    let note = owner(id, data);
+    let mine = match fs::read_to_string(&note) {
+        Ok(owner) => owner == origin,
+        // Des fichiers sans note viennent d'une appli que Rustine livrait avant le magasin.
+        Err(_) => origin == STORE,
+    };
+    if !mine {
+        erase(&data.join(id))?;
+    }
+    match fs::remove_file(note) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
-/// Vrai si un programme ELF 32 bits demande un chargeur, que Rustine n'a pas. `None` si son
-/// en-tête est abîmé.
-fn needs_loader(program: &[u8]) -> Option<bool> {
-    const PT_INTERP: [u8; 4] = [3, 0, 0, 0];
-    let short = |at: usize| Some(u16::from_le_bytes(*program.get(at..)?.first_chunk()?));
-    let table = u32::from_le_bytes(*program.get(28..)?.first_chunk()?);
-    let table = program.get(usize::try_from(table).ok()?..)?;
-    let (size, count) = (usize::from(short(42)?), usize::from(short(44)?));
-    if size < 32 || count == 0 || table.len() < size * count {
-        return None;
+/// Note qui dit à qui sont des fichiers gardés : l'origine de l'appli retirée.
+fn owner(id: &str, data: &Path) -> PathBuf {
+    data.join(format!(".{id}.origine"))
+}
+
+/// Efface un dossier, s'il existe.
+fn erase(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    let mut segments = table.chunks_exact(size).take(count);
-    Some(segments.any(|segment| segment.starts_with(&PT_INTERP)))
+}
+
+/// Place prise par les fichiers d'une appli, en octets.
+pub fn weight(id: &str, data: &Path) -> u64 {
+    // Une appli peut ranger ses fichiers sans fin : au-delà, le total n'est plus exact.
+    let mut left = 2000_u32;
+    let mut folders = vec![data.join(id)];
+    let mut total = 0_u64;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            left = left.saturating_sub(1);
+            if left == 0 {
+                return total;
+            }
+            // Ni l'un ni l'autre ne suit un lien.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+            } else if let Ok(info) = entry.metadata() {
+                total = total.saturating_add(info.len());
+            }
+        }
+    }
+    total
 }
 
 /// Dossier des fichiers d'une appli, et son numéro d'utilisateur.
@@ -253,191 +348,13 @@ pub fn data_is_mounted() -> bool {
     })
 }
 
-/// Le fichier `appli.toml`.
-#[derive(Debug, PartialEq, Eq)]
-struct Manifest {
-    id: String,
-    name: String,
-    version: String,
-}
-
-impl Manifest {
-    /// Lit les lignes `clé = "valeur"`, le seul sous-ensemble de TOML accepté.
-    fn parse(text: &str) -> io::Result<Self> {
-        let (mut id, mut name, mut version) = (None, None, None);
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (key, value) = line
-                .split_once('=')
-                .and_then(|(key, value)| {
-                    let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-                    let simple = !value.contains(['"', '\\']) && !value.contains(char::is_control);
-                    simple.then(|| (key.trim(), value.to_owned()))
-                })
-                .ok_or_else(|| invalid("appli.toml : ligne incorrecte"))?;
-            match key {
-                "id" => id = Some(value),
-                "nom" => name = Some(value),
-                "version" => version = Some(value),
-                // Une clé d'une version future ne doit pas bloquer l'appli.
-                _ => {}
-            }
-        }
-        let short = |value: &String| (1..=20).contains(&value.chars().count());
-        Ok(Self {
-            id: id
-                .filter(|id| is_valid_id(id))
-                .ok_or_else(|| invalid("appli.toml : id absent ou incorrect"))?,
-            name: name
-                .filter(short)
-                .ok_or_else(|| invalid("appli.toml : nom absent ou trop long"))?,
-            version: version
-                .filter(short)
-                .ok_or_else(|| invalid("appli.toml : version absente ou trop longue"))?,
-        })
-    }
-}
-
-/// Un identifiant devient un nom de dossier : ni point, ni barre oblique.
-fn is_valid_id(id: &str) -> bool {
-    let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-    (1..=40).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(allowed)
-}
-
-/// Les trois fichiers d'un paquet.
-#[derive(Debug)]
-struct Files {
-    manifest: String,
-    icon: String,
-    program: Vec<u8>,
-}
-
-/// Lit une archive `tar`. Tout fichier inattendu la fait refuser.
-fn read_archive(mut archive: impl Read) -> io::Result<Files> {
-    let (mut manifest, mut icon, mut program) = (None, None, None);
-    loop {
-        let mut header = [0; BLOCK];
-        archive.read_exact(&mut header)?;
-        // Un bloc nul marque la fin.
-        if header == [0; BLOCK] {
-            break;
-        }
-        let (name, size) = parse_header(&header).ok_or_else(|| invalid("archive abimee"))?;
-        let (slot, limit) = match name.strip_prefix("./").unwrap_or(name) {
-            MANIFEST => (&mut manifest, TEXT_MAX),
-            ICON => (&mut icon, TEXT_MAX),
-            PROGRAM => (&mut program, PROGRAM_MAX),
-            other => return Err(invalid(&format!("fichier inattendu : {other:?}"))),
-        };
-        if size > limit || slot.is_some() {
-            return Err(invalid("fichier trop gros, ou en double"));
-        }
-        let mut data = Vec::new();
-        archive.by_ref().take(size).read_to_end(&mut data)?;
-        let padding = size.next_multiple_of(BLOCK as u64) - size;
-        let skipped = io::copy(&mut archive.by_ref().take(padding), &mut io::sink())?;
-        if data.len() as u64 != size || skipped != padding {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        *slot = Some(data);
-    }
-    let missing = || invalid("il manque appli.toml, icone.svg ou appli");
-    let text = |data: Option<Vec<u8>>| {
-        String::from_utf8(data.ok_or_else(missing)?).map_err(io::Error::other)
-    };
-    Ok(Files {
-        manifest: text(manifest)?,
-        icon: text(icon)?,
-        program: program.ok_or_else(missing)?,
-    })
-}
-
-/// Nom et taille d'un fichier ordinaire, si la somme de contrôle est juste.
-fn parse_header(header: &[u8; BLOCK]) -> Option<(&str, u64)> {
-    let field = |start: usize, length: usize| {
-        let bytes = header.get(start..start + length)?;
-        str::from_utf8(bytes.split(|byte| *byte == 0).next()?).ok()
-    };
-    let octal = |start, length| u64::from_str_radix(field(start, length)?.trim(), 8).ok();
-    // La somme compte son propre champ comme des espaces.
-    let sum: u64 = header
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| {
-            let inside = (148..156).contains(&index);
-            u64::from(if inside { b' ' } else { *byte })
-        })
-        .sum();
-    let regular = matches!(header.get(156)?, b'0' | 0);
-    (octal(148, 8)? == sum && regular).then_some((field(0, 100)?, octal(124, 12)?))
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{env, process};
 
+    use paquet::samples::{SVG, TOML, program, tar};
+
     use super::*;
-
-    const TOML: &str = "# Essai\nid = \"essai\"\nnom = \"Essai d'appli\"\nversion = \"1\"\n";
-    const SVG: &str = r#"<svg><path d="M4 6h16"/></svg>"#;
-
-    fn program() -> Vec<u8> {
-        let mut program = b"\x7fELF\x01\x01".to_vec();
-        program.resize(18, 0);
-        program.extend([40, 0]);
-        // Un seul segment, décrit à l'octet 52.
-        program.resize(28, 0);
-        program.extend([52, 0, 0, 0]);
-        program.resize(42, 0);
-        program.extend([32, 0, 1, 0]);
-        program.resize(52, 0);
-        program.extend([1, 0, 0, 0]);
-        program.resize(1000, 7);
-        program
-    }
-
-    #[test]
-    fn refuses_programs_the_phone_cannot_start() {
-        let refused = |change: &dyn Fn(&mut Vec<u8>)| {
-            let mut program = program();
-            change(&mut program);
-            check_program(&program).is_err()
-        };
-        assert!(!refused(&|_| {}));
-        assert!(refused(&|p| p.truncate(60)), "tronqué");
-        assert!(
-            refused(&|p| drop(p.splice(18..20, [62, 0]))),
-            "autre processeur"
-        );
-        assert!(
-            refused(&|p| drop(p.splice(52..56, [3, 0, 0, 0]))),
-            "dynamique"
-        );
-    }
-
-    fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut archive = Vec::new();
-        for (name, data) in files {
-            let mut header = vec![0; BLOCK];
-            header.splice(..name.len(), name.bytes());
-            header.splice(124..135, format!("{:011o}", data.len()).into_bytes());
-            header.splice(148..156, *b"        ");
-            header.splice(156..157, *b"0");
-            let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-            header.splice(148..155, format!("{sum:06o}\0").into_bytes());
-            archive.extend(header);
-            archive.extend(*data);
-            archive.resize(archive.len().next_multiple_of(BLOCK), 0);
-        }
-        archive.resize(archive.len() + 2 * BLOCK, 0);
-        archive
-    }
 
     #[test]
     fn installs_replaces_and_refuses_packages() -> io::Result<()> {
@@ -498,18 +415,6 @@ mod tests {
         }
         assert_eq!(list(&folder).len(), 1);
         fs::remove_dir_all(folder)
-    }
-
-    #[test]
-    fn manifest_needs_a_safe_id() {
-        assert!(Manifest::parse(TOML).is_ok());
-        for bad in ["", "..", "a/b", "A", "-a", "é", "a b"] {
-            let text = TOML.replace("\"essai\"", &format!("\"{bad}\""));
-            assert!(Manifest::parse(&text).is_err(), "{bad}");
-        }
-        for bad in ["id = 3", "[table]", "nom = \"a\\n\"", "id"] {
-            assert!(Manifest::parse(&format!("{TOML}{bad}\n")).is_err(), "{bad}");
-        }
     }
 
     #[test]

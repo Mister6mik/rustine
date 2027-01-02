@@ -81,6 +81,8 @@ pub const TILE: Style = Style {
 pub const LABEL: Style = style(Face::SemiBold, 18.0, 24.0);
 /// Texte à lire ou à écrire.
 pub const BODY: Style = style(Face::Regular, 16.0, 24.0);
+/// Un mot qui compte, dans du texte ou en face de lui.
+pub const BODY_STRONG: Style = style(Face::SemiBold, 16.0, 24.0);
 /// Précision, sous un libellé.
 pub const DETAIL: Style = style(Face::Regular, 14.0, 20.0);
 /// Barre d'état : sa place est comptée, de chaque côté de l'encoche.

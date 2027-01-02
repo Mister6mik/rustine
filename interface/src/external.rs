@@ -18,7 +18,10 @@ use std::{
 use appli::{
     canvas::{Canvas, WIDTH},
     icons::Icon,
-    protocol::{Activity, FromApp, Header, Needs, SIZE, ToApp, post, receive},
+    protocol::{
+        About, Access, Activity, FromApp, Header, INTERNET, Needs, Outcome, SIZE, ToApp, post,
+        receive,
+    },
     theme::{self, Look, Rgb},
     widgets::Touch,
 };
@@ -29,11 +32,12 @@ use nix::{
         signal::{Signal, killpg},
         socket::{AddressFamily, SockFlag, SockType, socketpair},
     },
-    unistd::{Pid, getppid},
+    unistd::{Gid, Pid, Uid, getppid, setgid, setgroups, setuid},
 };
 
 use crate::{
-    app::{App, Request, TOP},
+    access::{INTERNET_GROUP, cut_network, is_enforced},
+    app::{App, Order, Request, TOP},
     log::log,
     packages::{Package, data_folder},
     phone::Phone,
@@ -68,6 +72,7 @@ pub struct External {
     /// Une réponse est attendue avant ce moment.
     answer_before: Option<Instant>,
     look: Look,
+    access: Access,
     /// Copie de la dernière image, et taille d'une ligne.
     image: Vec<Rgb>,
     width: usize,
@@ -97,6 +102,7 @@ impl External {
             requests: Vec::new(),
             answer_before: None,
             look,
+            access: Access::default(),
             image: vec![theme::BACKGROUND.rgb(look.day); width * height.saturating_sub(top)],
             width,
             changed: 0..0,
@@ -123,24 +129,38 @@ impl External {
             .env("HOME", &folder)
             .env(SIZE, format!("{}x{height}", self.width))
             .current_dir(&folder)
-            .uid(user)
-            .gid(user)
             .process_group(0)
             .stdin(Stdio::from(theirs))
             .stdout(Stdio::from(screen.try_clone()?))
             .stderr(errors);
+        match self.access {
+            Access::Unknown => {}
+            Access::Refused => drop(command.env(INTERNET, "non")),
+            Access::Allowed => drop(command.env(INTERNET, "oui")),
+        }
         let parent = std::process::id();
+        let (user, group) = (Uid::from_raw(user), Gid::from_raw(user));
+        let groups = [Gid::from_raw(INTERNET_GROUP)];
+        let online = self.access == Access::Allowed;
+        let filtered = !online && is_enforced();
         // SAFETY: entre fork et exec, seules des fonctions async-signal-safe sont
-        // permises. La closure ne fait que prctl(2) et getppid(2), et n'alloue pas :
+        // permises. La closure ne fait que des appels système directs, et n'alloue pas :
         // convertir un errno ou un `ErrorKind` en io::Error ne réserve pas de mémoire.
         unsafe {
             command.pre_exec(move || {
+                // Les groupes et l'utilisateur d'abord : après, l'appli n'en a plus le droit.
+                setgroups(if online { &groups } else { &[] })?;
+                setgid(group)?;
+                setuid(user)?;
                 set_no_new_privs()?;
                 // Une appli bloquée ne doit pas survivre à l'interface.
                 set_pdeathsig(Signal::SIGKILL)?;
                 // L'interface a pu mourir juste avant cet appel.
                 if getppid().as_raw().cast_unsigned() != parent {
                     return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                if filtered {
+                    cut_network()?;
                 }
                 Ok(())
             });
@@ -231,9 +251,17 @@ impl External {
             FromApp::Activity(activity) => self.activity = activity,
             FromApp::Needs(needs) => self.needs = needs,
             FromApp::Kept(sentence) => self.kept = sentence,
+            FromApp::Ring => self.requests.push(Request::Ring),
             FromApp::Vibrate(time) => self.requests.push(Request::Vibrate(time)),
             FromApp::Forward => self.requests.push(Request::Forward),
             FromApp::Home => self.requests.push(Request::Home),
+            FromApp::AskNetwork(reason) => self.requests.push(Request::Network(reason)),
+            FromApp::Ask(wanted) => self.requests.push(Request::Store(Order::Ask(wanted))),
+            FromApp::Install(from) => self.requests.push(Request::Store(Order::Install(from))),
+            FromApp::Remove(id) => self.requests.push(Request::Store(Order::Remove(id))),
+            FromApp::Open(id) => self.requests.push(Request::Store(Order::Open(id))),
+            FromApp::About(id) => self.requests.push(Request::Store(Order::About(id))),
+            FromApp::Wifi => self.requests.push(Request::Store(Order::Wifi)),
         }
         Ok(())
     }
@@ -286,6 +314,42 @@ impl App for External {
     fn set_look(&mut self, look: Look, _height: f32) {
         self.look = look;
         self.post(ToApp::Look(look));
+    }
+
+    fn set_access(&mut self, access: Access) {
+        let online = self.access == Access::Allowed;
+        if self.access == access {
+            return;
+        }
+        self.access = access;
+        if online == (access == Access::Allowed) {
+            self.refuse_network();
+            return;
+        }
+        // Les droits d'un programme se décident à son lancement.
+        let needed = self.link.is_some() && (self.visible || self.activity.is_some());
+        self.closing = true;
+        self.stop("relancee");
+        self.closing = false;
+        self.requests.clear();
+        if needed {
+            self.launch();
+            if self.visible {
+                self.post(ToApp::Show);
+            }
+        }
+    }
+
+    fn refuse_network(&mut self) {
+        self.post(ToApp::Network(false));
+    }
+
+    fn packages_changed(&mut self, outcome: Outcome) {
+        self.post(ToApp::Packages(outcome));
+    }
+
+    fn describe(&mut self, about: About) {
+        self.post(ToApp::About(about));
     }
 
     fn open(&mut self) {

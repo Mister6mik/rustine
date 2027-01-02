@@ -59,17 +59,22 @@ impl Clock {
     /// Jour et heure vus depuis maintenant, par exemple « Hier, 22:12 » ou « 3 mars, 08:00 ».
     #[must_use]
     pub fn relative(seconds: i64, now: i64) -> String {
+        format!("{}, {}", Self::day(seconds, now), Self::at(seconds).time())
+    }
+
+    /// Jour vu depuis maintenant : « Aujourd'hui », « Hier » ou « 3 mars ».
+    #[must_use]
+    pub fn day(seconds: i64, now: i64) -> String {
         let then = Self::at(seconds);
         let same_day = |other: Self| (then.day, then.month) == (other.day, other.month);
         let near = (now - seconds).abs() < 3 * DAY;
-        let day = if near && same_day(Self::at(now)) {
+        if near && same_day(Self::at(now)) {
             "Aujourd'hui".to_owned()
         } else if near && same_day(Self::at(now - DAY)) {
             "Hier".to_owned()
         } else {
             then.short_date()
-        };
-        format!("{day}, {}", then.time())
+        }
     }
 
     /// Heure de Paris, `seconds` après le 1er janvier 1970 en temps universel.

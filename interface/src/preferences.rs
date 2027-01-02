@@ -6,6 +6,7 @@ use appli::{
     file,
     theme::{Look, Size},
 };
+use son::LOUDEST;
 
 /// Une ligne par réglage : son nom, une espace et sa valeur.
 pub const FILE: &str = "/data/reglages";
@@ -81,6 +82,8 @@ pub struct Preferences {
     pub colors: Colors,
     pub size: Size,
     pub vibration: bool,
+    /// Volume des sons, de 0 à [`LOUDEST`].
+    pub volume: u8,
     pub sleep: Sleep,
     /// Le conseil sur le geste de retour a servi.
     pub tip_seen: bool,
@@ -94,6 +97,7 @@ impl Default for Preferences {
             colors: Colors::default(),
             size: Size::default(),
             vibration: true,
+            volume: 6,
             sleep: Sleep::default(),
             tip_seen: false,
             welcomed: false,
@@ -124,6 +128,10 @@ impl Preferences {
                 "veille" => found.sleep = named(&SLEEPS, value).unwrap_or_default(),
                 "conseil" => found.tip_seen = value == "vu",
                 "bienvenue" => found.welcomed = value == "vu",
+                "volume" => {
+                    let volume = value.parse().ok().filter(|volume| *volume <= LOUDEST);
+                    found.volume = volume.unwrap_or(found.volume);
+                }
                 "vibration" => found.vibration = value != "non",
                 _ => {}
             }
@@ -134,10 +142,11 @@ impl Preferences {
     fn to_text(self) -> String {
         let seen = |seen: bool| if seen { "vu" } else { "non" };
         format!(
-            "couleurs {}\ntexte {}\nvibration {}\nveille {}\nconseil {}\nbienvenue {}\n",
+            "couleurs {}\ntexte {}\nvibration {}\nvolume {}\nveille {}\nconseil {}\nbienvenue {}\n",
             name(&COLORS, self.colors),
             name(&SIZES, self.size),
             if self.vibration { "oui" } else { "non" },
+            self.volume,
             name(&SLEEPS, self.sleep),
             seen(self.tip_seen),
             seen(self.welcomed),
@@ -177,6 +186,7 @@ mod tests {
                             colors,
                             size,
                             vibration,
+                            volume: if vibration { 0 } else { LOUDEST },
                             sleep,
                             tip_seen: vibration,
                             welcomed: !vibration,

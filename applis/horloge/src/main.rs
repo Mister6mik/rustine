@@ -370,7 +370,8 @@ impl Program for App {
                 self.watch = Stopwatch::default();
                 self.save();
             }
-            Event::Back | Event::Action => {}
+            Event::Back | Event::Action | Event::Refused | Event::Packages(_) | Event::About(_) => {
+            }
         }
     }
 
@@ -412,6 +413,7 @@ impl Program for App {
             && when <= now
         {
             system.vibrate(500);
+            system.ring();
             self.ring = (left > 1).then(|| (now + RING_EVERY, left - 1));
         }
     }

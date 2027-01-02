@@ -25,12 +25,19 @@ const RETREAT: f32 = -0.15;
 const FLICK_LENGTH: f32 = 24.0;
 /// Un doigt arrêté depuis ce temps n'a plus d'élan.
 const STILL: Duration = Duration::from_millis(80);
+/// Un doigt arrêté ce temps, au moins à cette distance, fait une pause. Il peut trembler un peu.
+const PAUSE: Duration = Duration::from_millis(250);
+const FAR: f32 = 100.0;
+const TREMBLE: f32 = 6.0;
 
 /// Comment l'écran du dessus se déplace.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
     Right,
     Up,
+    /// Les deux se suivent, comme deux pages, dans cette bande. Vrai si celui du dessous
+    /// arrive par la droite.
+    Side(bool, (f32, f32)),
     /// Il apparaît en grandissant depuis cette zone.
     Grow(Rect),
 }
@@ -72,7 +79,7 @@ impl Motion {
             bottom,
             place: 0.0,
             length: match way {
-                Way::Right => WIDTH,
+                Way::Right | Way::Side(..) => WIDTH,
                 Way::Up | Way::Grow(_) => bottom - BAR,
             },
             settle: None,
@@ -142,6 +149,21 @@ impl Motion {
                 canvas.slide(&self.beneath, &self.layer, (BAR, self.bottom), shift);
                 Rect::new(0.0, self.bottom - self.place - 2.0, WIDTH, 2.0)
             }
+            Way::Side(from_right, band) => {
+                // Le point de la page change à mi-chemin.
+                let around = if self.place < self.length / 2.0 {
+                    &self.layer
+                } else {
+                    &self.beneath
+                };
+                let (left, right, shift) = if from_right {
+                    (&self.layer, &self.beneath, self.place)
+                } else {
+                    (&self.beneath, &self.layer, self.length - self.place)
+                };
+                canvas.pages(around, (left, right), band, shift);
+                return;
+            }
             Way::Grow(from) => {
                 let grown = 1.0 - self.place / self.length.max(1.0);
                 let mix = |start: f32, end: f32| start + (end - start) * grown;
@@ -179,6 +201,8 @@ pub struct Lead {
     speed: f32,
     /// Dernière mesure de l'élan, et chemin à ce moment.
     measured: (Instant, f32),
+    /// Depuis quand le doigt ne bouge presque plus, et où.
+    still: (Instant, f32),
 }
 
 impl Lead {
@@ -189,12 +213,17 @@ impl Lead {
             along: 0.0,
             speed: 0.0,
             measured: (Instant::now(), 0.0),
+            still: (Instant::now(), 0.0),
         }
     }
 
     /// Le doigt a parcouru `along` dans le sens du geste.
     pub fn moved(&mut self, along: f32, now: Instant) {
+        let returns = along < self.along;
         self.along = along;
+        if (along - self.still.1).abs() > TREMBLE {
+            self.still = (now, along);
+        }
         let (since, before) = self.measured;
         let elapsed = now.saturating_duration_since(since);
         // Plusieurs positions peuvent arriver ensemble.
@@ -202,6 +231,15 @@ impl Lead {
             self.speed = (along - before) / (1000.0 * elapsed.as_secs_f32());
             self.measured = (now, along);
         }
+        // La mesure a pu commencer avant un aller trop rapide pour être vu.
+        if returns {
+            self.speed = self.speed.min(0.0);
+        }
+    }
+
+    /// Moment où le doigt sera resté assez longtemps immobile, loin de son départ.
+    pub fn pause(&self) -> Option<Instant> {
+        (self.along >= FAR).then(|| self.still.0 + PAUSE)
     }
 
     /// Vrai si le geste compte, quand le doigt se lève.
@@ -241,6 +279,11 @@ mod tests {
         assert!(!lead(&[(60, 30.0)]).is_enough(after(300)), "puis arrêté");
         let back = lead(&[(300, 200.0), (350, 150.0)]);
         assert!(!back.is_enough(after(360)), "le doigt revient");
+        let back = lead(&[(1, 146.0), (40, 26.0)]);
+        assert!(
+            !back.is_enough(after(41)),
+            "même après un aller trop rapide"
+        );
     }
 
     #[test]
@@ -267,6 +310,19 @@ mod tests {
         assert!(motion.advance(Instant::now() + Duration::from_secs(1)));
         motion.draw(&mut canvas);
         assert_eq!(canvas.pixel(90.0, 40.0), under);
+        motion.way = Way::Side(true, (100.0, 700.0));
+        motion.length = WIDTH;
+        motion.follow(100.0);
+        motion.draw(&mut canvas);
+        assert_eq!(canvas.pixel(259.0, 400.0), over);
+        assert_eq!(canvas.pixel(261.0, 400.0), under, "l'autre page suit");
+        assert_eq!(canvas.pixel(300.0, 50.0), over, "le reste attend");
+        motion.way = Way::Side(false, (100.0, 700.0));
+        motion.draw(&mut canvas);
+        assert_eq!(canvas.pixel(99.0, 400.0), under);
+        assert_eq!(canvas.pixel(101.0, 400.0), over);
+        motion.length = 748.0;
+        motion.follow(748.0);
         motion.way = Way::Grow(Rect::new(16.0, 400.0, 158.0, 112.0));
         motion.draw(&mut canvas);
         assert_eq!(canvas.pixel(90.0, 450.0), over);

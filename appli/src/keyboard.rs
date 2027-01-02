@@ -57,6 +57,8 @@ enum Purpose {
     Prose,
     /// Chiffres.
     Password,
+    /// Comme un mot de passe, avec une barre oblique à la place de l'espace.
+    Address,
 }
 
 /// État de Maj et de Ctrl.
@@ -116,6 +118,20 @@ impl Keyboard {
             purpose: Purpose::Password,
             ..Self::default()
         }
+    }
+
+    /// Clavier pour une adresse internet.
+    #[must_use]
+    pub fn address() -> Self {
+        Self {
+            purpose: Purpose::Address,
+            ..Self::default()
+        }
+    }
+
+    /// Vrai si l'action principale est un bouton de l'écran.
+    fn is_quiet(&self) -> bool {
+        matches!(self.purpose, Purpose::Password | Purpose::Address)
     }
 
     /// Traite un toucher et renvoie ce qu'il faut envoyer au programme.
@@ -229,7 +245,7 @@ impl Keyboard {
         let characters = |row: &str| row.chars().map(|c| (1.0, Key::Char(c))).collect();
         let first = match self.purpose {
             Purpose::Prose => characters("éèêàâçùîô?"),
-            Purpose::Password => characters("1234567890"),
+            Purpose::Password | Purpose::Address => characters("1234567890"),
             Purpose::Terminal => {
                 let mut first = vec![(1.0, Key::Escape), (1.0, Key::Tab), (1.0, Key::Control)];
                 first.extend("/-|".chars().map(|c| (1.0, Key::Char(c))));
@@ -237,7 +253,12 @@ impl Keyboard {
                 first
             }
         };
-        let password = self.purpose == Purpose::Password;
+        let password = self.is_quiet();
+        let wide = if self.purpose == Purpose::Address {
+            Key::Char('/')
+        } else {
+            Key::Space
+        };
 
         let (second, third, fourth, comma) = match self.layout {
             Layout::Letters => {
@@ -261,7 +282,7 @@ impl Keyboard {
         let last = vec![
             (1.5, Key::Switch(switch)),
             (1.0, Key::Char(comma)),
-            (4.5, Key::Space),
+            (4.5, wide),
             (1.0, Key::Char('.')),
             (2.0, Key::Enter),
         ];
@@ -309,7 +330,7 @@ impl Keyboard {
         } else {
             match key {
                 Key::Char(_) => (theme::BACKGROUND, theme::TEXT),
-                Key::Enter if self.purpose != Purpose::Password => (theme::PATCH, theme::ON_PATCH),
+                Key::Enter if !self.is_quiet() => (theme::PATCH, theme::ON_PATCH),
                 _ => (theme::SURFACE_HIGH, theme::TEXT),
             }
         };

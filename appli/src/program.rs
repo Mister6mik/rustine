@@ -17,10 +17,10 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 
-pub use crate::protocol::{Action, Activity, Header, Needs, Sign};
+pub use crate::protocol::{About, Access, Action, Activity, Header, Needs, Outcome, Sign, Wanted};
 use crate::{
     canvas::Canvas,
-    protocol::{FromApp, SIZE, ToApp, post, receive},
+    protocol::{FromApp, INTERNET, SIZE, ToApp, post, receive},
     theme,
     widgets::Touch,
 };
@@ -38,6 +38,13 @@ pub enum Event {
     Action,
     /// L'utilisateur ferme l'appli, et sait ce qu'il perd. Elle s'arrête juste après.
     Close,
+    /// L'accès à internet est refusé. Accordé, l'appli est relancée, et
+    /// [`System::access`] le dit.
+    Refused,
+    /// Une installation ou un retrait demandé par le magasin avance, ou est fini.
+    Packages(Outcome),
+    /// Réponse à [`System::about`].
+    About(About),
 }
 
 /// Une appli. Les positions commencent sous l'en-tête.
@@ -84,12 +91,19 @@ pub trait Program {
 #[derive(Debug, Default)]
 pub struct System {
     requests: Vec<FromApp>,
+    access: Access,
 }
 
 impl System {
     /// Fait vibrer le téléphone, une seconde au plus.
     pub fn vibrate(&mut self, milliseconds: u16) {
         self.requests.push(FromApp::Vibrate(milliseconds));
+    }
+
+    /// Joue la sonnerie de Rustine, une fois : elle dure moins d'une seconde. À réserver à ce
+    /// que l'utilisateur a programmé lui-même.
+    pub fn ring(&mut self) {
+        self.requests.push(FromApp::Ring);
     }
 
     /// Passe au premier plan, et rallume l'écran.
@@ -100,6 +114,52 @@ impl System {
     /// Dit ce qui est enregistré, en une phrase courte, pour rassurer après un plantage.
     pub fn kept(&mut self, sentence: &str) {
         self.requests.push(FromApp::Kept(sentence.to_owned()));
+    }
+
+    /// Ce que l'utilisateur a répondu sur l'accès à internet.
+    #[must_use]
+    pub fn access(&self) -> Access {
+        self.access
+    }
+
+    /// Demande l'accès à internet, avec sa raison en une phrase : « Pour recevoir la météo. »
+    /// À faire quand l'appli en a besoin, et qu'elle est affichée. La question n'est posée
+    /// qu'une fois : après un refus, la réponse est [`Event::Refused`], tout de suite.
+    pub fn ask_network(&mut self, reason: &str) {
+        self.requests.push(FromApp::AskNetwork(reason.to_owned()));
+    }
+
+    /// Demande à l'utilisateur s'il veut cette appli de la liste, avant de la télécharger. La
+    /// réponse est [`Event::Packages`]. Cette fonction et les suivantes sont réservées au
+    /// magasin livré avec Rustine.
+    pub fn ask_install(&mut self, wanted: Wanted) {
+        self.requests.push(FromApp::Ask(wanted));
+    }
+
+    /// Demande d'installer le paquet [`DOWNLOADED`](crate::protocol::DOWNLOADED) de son dossier,
+    /// qui vient de là. La réponse est [`Event::Packages`].
+    pub fn install(&mut self, origin: &str) {
+        self.requests.push(FromApp::Install(origin.to_owned()));
+    }
+
+    /// Demande de retirer une appli. La réponse est [`Event::Packages`].
+    pub fn remove(&mut self, id: &str) {
+        self.requests.push(FromApp::Remove(id.to_owned()));
+    }
+
+    /// Ouvre une autre appli.
+    pub fn open(&mut self, id: &str) {
+        self.requests.push(FromApp::Open(id.to_owned()));
+    }
+
+    /// Ouvre les réglages du Wi-Fi.
+    pub fn open_wifi(&mut self) {
+        self.requests.push(FromApp::Wifi);
+    }
+
+    /// Demande ce que le téléphone sait d'une appli. La réponse est [`Event::About`].
+    pub fn about(&mut self, id: &str) {
+        self.requests.push(FromApp::About(id.to_owned()));
     }
 
     /// Ramène à l'accueil.
@@ -134,8 +194,17 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
     let socket = input.as_fd();
     let image = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let mut canvas = Canvas::new(width, height).map_err(io::Error::other)?;
-    let mut system = System::default();
+    let mut system = System {
+        access: match env::var(INTERNET).as_deref() {
+            Ok("oui") => Access::Allowed,
+            Ok(_) => Access::Refused,
+            Err(_) => Access::Unknown,
+        },
+        ..System::default()
+    };
     let (mut visible, mut full, mut waiting) = (false, false, false);
+    // Cachée, l'appli se redessine quand les couleurs changent : son image réduite sert encore.
+    let (mut seen, mut stale) = (false, false);
     let mut header = None;
     let mut activity = None;
     let mut needs = Needs::default();
@@ -145,10 +214,11 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
             match message {
                 ToApp::Look(look) => {
                     full |= look != canvas.look();
+                    stale |= seen && full;
                     canvas.set_look(look);
                 }
                 ToApp::Show => {
-                    (visible, full) = (true, true);
+                    (visible, full, seen) = (true, true, true);
                     program.event(Event::Show, &mut system);
                 }
                 ToApp::Hide => {
@@ -163,7 +233,27 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
                     program.event(Event::Close, &mut system);
                     return Ok(());
                 }
-                ToApp::Touch(touch) => program.touch(touch, &mut system),
+                ToApp::Network(allowed) => {
+                    if allowed {
+                        system.access = Access::Allowed;
+                    } else {
+                        system.access = Access::Refused;
+                        program.event(Event::Refused, &mut system);
+                    }
+                }
+                ToApp::Packages(outcome) => {
+                    program.event(Event::Packages(outcome), &mut system);
+                }
+                ToApp::About(about) => program.event(Event::About(about), &mut system),
+                ToApp::Touch(touch) => {
+                    // Une appli apprend la place de ses boutons en se dessinant : un appui
+                    // arrivé avant serait perdu.
+                    if visible && std::mem::take(&mut full) {
+                        canvas.clear(theme::BACKGROUND);
+                        program.draw(&mut canvas, true);
+                    }
+                    program.touch(touch, &mut system);
+                }
             }
         }
         program.tick(&mut system);
@@ -185,7 +275,8 @@ fn serve(mut program: impl Program, (width, height): (usize, usize)) -> io::Resu
         for request in system.requests.drain(..) {
             post(socket, &request)?;
         }
-        if visible && !waiting {
+        if (visible || stale) && !waiting {
+            stale = false;
             if std::mem::take(&mut full) {
                 canvas.clear(theme::BACKGROUND);
                 program.draw(&mut canvas, true);

@@ -1,0 +1,4 @@
+id = "meteo"
+nom = "Météo"
+version = "1.0.0"
+internet = "oui"

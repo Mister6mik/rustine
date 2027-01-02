@@ -97,6 +97,13 @@ pub struct Canvas {
     look: Look,
 }
 
+/// Une image réduite, voir [`Canvas::reduced`].
+#[derive(Clone, Debug)]
+pub struct Picture {
+    width: usize,
+    pixels: Vec<Rgb>,
+}
+
 impl Canvas {
     /// Toile de cette taille, en pixels.
     ///
@@ -253,6 +260,34 @@ impl Canvas {
         self.touch(&(0..self.height));
     }
 
+    /// Assemble trois images de la taille de la toile : dans la bande `top..bottom`, `left` et
+    /// `right` côte à côte, avancées de `shift` vers la gauche, et `around` ailleurs.
+    pub fn pages(
+        &mut self,
+        around: &[Rgb],
+        (left, right): (&[Rgb], &[Rgb]),
+        (top, bottom): (f32, f32),
+        shift: f32,
+    ) {
+        let (_, band) = self.bounds(Rect::new(0.0, top, WIDTH, bottom - top));
+        let width = self.width;
+        let shift = ((shift.max(0.0) * self.scale).round() as usize).min(width);
+        let images = around
+            .chunks_exact(width)
+            .zip(left.chunks_exact(width).zip(right.chunks_exact(width)));
+        let lines = self.pixels.chunks_exact_mut(width).zip(images);
+        for (number, (line, (around, (left, right)))) in lines.enumerate() {
+            if band.contains(&number) {
+                let (start, end) = line.split_at_mut(width - shift);
+                start.copy_from_slice(left.get(shift..).unwrap_or_default());
+                end.copy_from_slice(right.get(..shift).unwrap_or_default());
+            } else {
+                line.copy_from_slice(around);
+            }
+        }
+        self.touch(&(0..self.height));
+    }
+
     /// Assemble deux images de la taille de la toile : `layer` dans `window`, et `beneath`
     /// autour.
     pub fn reveal(&mut self, beneath: &[Rgb], layer: &[Rgb], window: Rect) {
@@ -270,6 +305,89 @@ impl Canvas {
             }
         }
         self.touch(&(0..self.height));
+    }
+
+    /// Réduit la partie `source` d'une image de la taille de la toile. `size` est la taille
+    /// voulue, en unités : chaque pixel est la moyenne de ceux qu'il remplace.
+    #[must_use]
+    pub fn reduced(&self, image: &[Rgb], source: Rect, size: (f32, f32)) -> Picture {
+        let pixel = |value: f32| (value * self.scale).round() as usize;
+        let (width, height) = (pixel(size.0), pixel(size.1));
+        let (from, across) = ((pixel(source.x), pixel(source.y)), pixel(source.w));
+        let down = pixel(source.h);
+        // Les bornes de chaque case, calculées une fois pour toutes les lignes.
+        let cells = |count: usize, total: usize, start: usize| -> Vec<Range<usize>> {
+            (0..count)
+                .map(|n| {
+                    let first = start + n * total / count;
+                    first..(start + (n + 1) * total / count).max(first + 1)
+                })
+                .collect()
+        };
+        let columns = cells(width, across, from.0);
+        let mut pixels = Vec::with_capacity(width * height);
+        for rows in cells(height, down, from.1) {
+            for columns in &columns {
+                let mut sum = [0_u32; 3];
+                let mut count = 0;
+                for row in rows.clone() {
+                    let start = row * self.width;
+                    let line = image.get(start + columns.start..start + columns.end);
+                    for pixel in line.unwrap_or_default() {
+                        for (sum, value) in sum.iter_mut().zip(pixel) {
+                            *sum += u32::from(*value);
+                        }
+                        count += 1;
+                    }
+                }
+                pixels.push(sum.map(|sum| (sum / count.max(1)) as u8));
+            }
+        }
+        Picture { width, pixels }
+    }
+
+    /// Pose une image, dont `corner` est le coin haut gauche. Ses coins sont arrondis.
+    pub fn picture(&mut self, corner: Point, picture: &Picture, radius: f32) {
+        if picture.width == 0 {
+            return;
+        }
+        let scale = self.scale;
+        let pixel = |value: f32| (value * scale).round() as isize;
+        let (left, top) = (pixel(corner.x), pixel(corner.y));
+        let radius = radius * scale;
+        let size = (
+            picture.width as f32,
+            (picture.pixels.len() / picture.width) as f32,
+        );
+        let inside = |n: usize, side: f32| {
+            let n = n as f32 + 0.5;
+            (radius - n).max(n - (side - radius)).max(0.0)
+        };
+        let clip = self.clip.clone();
+        for (number, line) in picture.pixels.chunks_exact(picture.width).enumerate() {
+            let row = usize::try_from(top + number.cast_signed()).ok();
+            let Some(row) = row.filter(|row| clip.contains(row)) else {
+                continue;
+            };
+            let down = inside(number, size.1);
+            let Ok(left) = usize::try_from(left) else {
+                return;
+            };
+            let Some(span) = self.span(row, left..left + picture.width) else {
+                continue;
+            };
+            if down == 0.0 {
+                span.copy_from_slice(line);
+                continue;
+            }
+            for (column, (pixel, color)) in span.iter_mut().zip(line).enumerate() {
+                let coverage =
+                    (0.5 + radius - length(inside(column, size.0), down)).clamp(0.0, 1.0);
+                *pixel = mix(*pixel, *color, (coverage * 255.0) as u8);
+            }
+        }
+        let row = |n: isize| usize::try_from(n).unwrap_or(0).clamp(clip.start, clip.end);
+        self.touch(&(row(top)..row(top + size.1 as isize)));
     }
 
     /// Dessine en ne touchant qu'à la bande horizontale `top..bottom`.
@@ -505,15 +623,16 @@ impl Canvas {
         self.touch(&rows);
     }
 
-    /// Forme carrée de `side` unités, calculée une seule fois par taille. `distance` compte
-    /// depuis son coin, qui tombe sur un pixel entier.
+    /// Image carrée de `side` unités, calculée une seule fois par taille. Elle est faite de
+    /// traits à bouts ronds : deux points et un rayon, comptés depuis son coin, qui tombe sur un
+    /// pixel entier.
     pub(crate) fn stamp(
         &mut self,
         name: &str,
         corner: Point,
         side: f32,
         color: Color,
-        distance: impl Fn(Point) -> f32,
+        strokes: impl FnOnce() -> Vec<(Point, Point, f32)>,
     ) {
         let scale = self.scale;
         let width = (side * scale).ceil() as usize;
@@ -523,12 +642,27 @@ impl Canvas {
             self.stamps.clear();
         }
         let stamp = self.stamps.entry(key).or_insert_with(|| {
-            let coverage = |index: usize| {
-                let middle = |n: usize| (n as f32 + 0.5) / scale;
-                let point = at(middle(index % width), middle(index / width));
-                ((0.5 - distance(point) * scale).clamp(0.0, 1.0) * 255.0) as u8
-            };
-            (0..width * width).map(coverage).collect()
+            let mut stamp = vec![0; width * width];
+            // Un trait ne change que les pixels qui l'entourent : une grande icône en a cent
+            // mille, et un arc fait vingt-quatre traits.
+            for (a, b, radius) in strokes() {
+                let pixels = |low: f32, high: f32| {
+                    let start = ((low.min(high) - radius) * scale - 1.0).max(0.0) as usize;
+                    let end = ((low.max(high) + radius) * scale + 2.0).max(0.0) as usize;
+                    start..end.min(width)
+                };
+                let (columns, rows) = (pixels(a.x, b.x), pixels(a.y, b.y));
+                let lines = stamp.chunks_exact_mut(width.max(1)).enumerate();
+                for (row, line) in lines.skip(rows.start).take(rows.len()) {
+                    let y = (row as f32 + 0.5) / scale;
+                    for (column, old) in columns.clone().zip(line.iter_mut().skip(columns.start)) {
+                        let point = at((column as f32 + 0.5) / scale, y);
+                        let edge = (distance(point, a, b) - radius) * scale;
+                        *old = (*old).max(((0.5 - edge).clamp(0.0, 1.0) * 255.0) as u8);
+                    }
+                }
+            }
+            stamp
         });
         let pixel = |value: f32| (value * scale).round() as isize;
         let (left, top) = (pixel(corner.x), pixel(corner.y));

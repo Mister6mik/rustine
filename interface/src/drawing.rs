@@ -136,11 +136,37 @@ impl Drawing {
         self.unsaved = true;
     }
 
+    /// Relit le dessin gardé, une seule fois.
+    fn load(&mut self) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        match fs::read_to_string(FILE) {
+            Ok(text) => self.put_under(parse(&text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => log(&format!("dessin : {e}")),
+        }
+    }
+
+    /// Glisse un ancien dessin sous les traits déjà faits.
+    fn put_under(&mut self, mut old: Vec<Stroke>) {
+        for slot in self.active.iter_mut().flatten() {
+            *slot += old.len();
+        }
+        old.append(&mut self.strokes);
+        self.strokes = old;
+        self.redraw = true;
+        self.tools_changed = true;
+        self.forget_oldest();
+    }
+
     /// Garde le dessin, s'il a changé et s'il y a où l'écrire.
     fn save(&mut self) {
         if !self.unsaved || !data_is_mounted() {
             return;
         }
+        // Ouvert avant que `/data` soit là, Dessin n'a pas encore relu ce qu'il va remplacer.
+        self.load();
         match file::replace(Path::new(FILE), to_text(&self.strokes).as_bytes()) {
             Ok(()) => self.unsaved = false,
             Err(e) => log(&format!("dessin : {e}")),
@@ -254,14 +280,8 @@ impl App for Drawing {
     }
 
     fn open(&mut self) {
-        if self.loaded || !data_is_mounted() {
-            return;
-        }
-        self.loaded = true;
-        match fs::read_to_string(FILE) {
-            Ok(text) if self.strokes.is_empty() => self.strokes = parse(&text),
-            Err(e) if e.kind() != io::ErrorKind::NotFound => log(&format!("dessin : {e}")),
-            _ => {}
+        if data_is_mounted() {
+            self.load();
         }
     }
 
@@ -390,6 +410,19 @@ mod tests {
         assert_eq!(text, "0 10.5,20.0 30.0,40.0\n1 1.0,2.0\n");
         let damaged = format!("9 1,1\n{text}0\n1 NaN,2\n\nx\n1 3\n");
         assert_eq!(to_text(&parse(&damaged)), text);
+    }
+
+    #[test]
+    fn a_late_load_keeps_old_and_new_strokes() {
+        let mut drawing = Drawing {
+            bottom: 600.0,
+            ..Drawing::default()
+        };
+        finger(&mut drawing, 0, Phase::Down, 50.0, 200.0);
+        drawing.put_under(parse("1 1,2\n2 3,4\n"));
+        finger(&mut drawing, 0, Phase::Move, 90.0, 200.0);
+        let text = to_text(&drawing.strokes);
+        assert_eq!(text, "1 1.0,2.0\n2 3.0,4.0\n0 50.0,200.0 90.0,200.0\n");
     }
 
     #[test]

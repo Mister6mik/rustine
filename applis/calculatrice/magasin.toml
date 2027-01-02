@@ -1,0 +1,4 @@
+phrase = "De grosses touches et un ruban."
+description = "Le résultat se voit pendant que tu tapes. Chaque calcul reste sur un ruban, et se reprend d'un appui."
+couleur = "jaune"
+nouveau = ""

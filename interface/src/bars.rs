@@ -1,4 +1,4 @@
-//! Haut de l'écran : barre d'état, en-tête des applis et niveau de luminosité.
+//! Haut de l'écran : barre d'état, en-tête des applis et volume.
 
 use appli::{
     canvas::{Canvas, Rect, WIDTH, at},
@@ -131,17 +131,20 @@ pub fn status(canvas: &mut Canvas, status: &Status, name: Option<&str>, unread: 
     }
 }
 
-/// Hauteur de la bande de luminosité hors d'une appli, au-dessus de l'heure.
+/// Hauteur de la bande du volume hors d'une appli, au-dessus de l'heure.
 pub const LEVEL: f32 = 48.0;
 
-/// Niveau de luminosité, montré un instant à la place de l'en-tête.
+/// Volume, montré un instant à la place de l'en-tête.
 pub fn level(canvas: &mut Canvas, percent: u8, height: f32) {
     canvas.fill(Rect::new(0.0, BAR, WIDTH, height), theme::BACKGROUND);
     let track = Rect::new(MARGIN, BAR + 36.0, WIDTH - 2.0 * MARGIN, 8.0);
-    let value = format!("{percent} %");
-    let style = canvas.fitted(text::DETAIL, "Luminosité", track.w / 2.0);
+    let value = match percent {
+        0 => "Silencieux".to_owned(),
+        _ => format!("{percent} %"),
+    };
+    let style = canvas.fitted(text::DETAIL, "Volume", track.w / 2.0);
     let top = track.y - 6.0 - style.line;
-    canvas.text(at(MARGIN, top), style, theme::TEXT, "Luminosité");
+    canvas.text(at(MARGIN, top), style, theme::TEXT, "Volume");
     let start = WIDTH - MARGIN - canvas.measure(style, &value);
     canvas.text(at(start, top), style, theme::TEXT, &value);
     widgets::level(canvas, track, percent);

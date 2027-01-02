@@ -25,7 +25,7 @@ qemu/run.sh          # démarre l'OS, shell dans le terminal ; "poweroff" ou Ctr
 python3 qemu/test.py # vérifie automatiquement le comportement
 ```
 
-Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage` et `applis` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
+Les scénarios `devtmpfs`, `nodevtmpfs`, `stockage`, `applis` et `magasin` peuvent tourner en même temps : `qemu/test.py applis`, par exemple.
 
 ## Fabriquer l'image pour le téléphone
 
@@ -62,19 +62,20 @@ Un second programme, `/sbin/interface`, dessine l'écran d'accueil et quatre app
 - **Dessin** : un ou deux doigts, cinq couleurs. « Effacer » peut s'annuler, et le dessin est gardé.
 - **Terminal** : un shell, avec un clavier AZERTY. Il continue de tourner quand on revient à l'accueil. Fais glisser le texte pour remonter dans l'historique.
 - **Journal** : le journal de l'init, en direct.
-- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, vibration, mise en veille, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
+- **Réglages** : batterie, place occupée, Wi-Fi, couleurs de jour ou de nuit, taille du texte, luminosité, volume, vibration, mise en veille, code de verrouillage, accès des applis à internet, et redémarrage vers fastboot pour installer une version. Les choix sont gardés dans `/data/reglages`.
 
 Pour passer d'un écran à l'autre :
 
 - glisser depuis le bord gauche revient en arrière, comme la flèche, et glisser depuis le bas ramène à l'accueil ;
-- tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
+- glisser depuis le bas et s'arrêter un instant montre les applis ouvertes, avec une image de chacune. Depuis l'accueil, glisser suffit ;
+- tirer la barre d'état, ou la toucher, ouvre le volet : Wi-Fi, luminosité, volume et alertes. Une pastille près de l'heure signale une alerte pas encore lue ;
 - garder le doigt sur une tuile qui porte une pastille ferme son appli. Une question est posée si du travail serait perdu.
 
-L'écran suit le doigt pendant ces gestes, et pendant le déverrouillage. Revenir en arrière avant de lever le doigt annule.
+L'écran suit le doigt pendant ces gestes, pendant le déverrouillage, et d'une page de l'accueil à l'autre. Revenir en arrière avant de lever le doigt annule.
 
-L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Il n'a pas de code : ce n'est pas une protection. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
+L'écran s'éteint tout seul après une minute, réglable, et se rallume sur un écran verrouillé qui évite les appuis dans une poche. Les Réglages permettent d'y ajouter un code de 4 à 8 chiffres. Après cinq erreurs, il faut attendre, de plus en plus longtemps. Ce code n'arrête pas quelqu'un qui branche un ordinateur : le shell par USB reste ouvert, et c'est aussi le moyen de s'en sortir si on l'oublie, avec `rm /data/code` puis un redémarrage. Un jeu en cours et un minuteur qui sonne retiennent la veille, dix minutes au plus.
 
-Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
+Les boutons de volume règlent celui de la sonnerie et des alertes. À zéro, le téléphone est muet. Power éteint et rallume l'écran. Un appui de 1,5 seconde propose d'éteindre ou de redémarrer le téléphone, et un appui de 4 secondes l'éteint sans rien demander.
 
 | Fichier de `interface/src` | Rôle |
 |---|---|
@@ -83,8 +84,12 @@ Les boutons de volume règlent la luminosité. Power éteint et rallume l'écran
 | `bars.rs`, `gesture.rs`, `motion.rs` | barre d'état et en-tête, gestes depuis les bords, écrans qui suivent le doigt |
 | `shade.rs`, `lock.rs`, `welcome.rs` | volet, écran verrouillé, premier démarrage |
 | `alerts.rs`, `watch.rs`, `banner.rs` | alertes : la liste, ce qui les déclenche, leur bandeau |
+| `switcher.rs` | les applis ouvertes |
+| `code.rs`, `keypad.rs`, `code_panel.rs` | code de verrouillage : vérification, clavier, réglage |
+| `access.rs` | accès à internet de chaque appli : réponses gardées, et filtre qui coupe le réseau |
 | `app.rs` | ce qu'une appli doit fournir à l'interface |
 | `packages.rs`, `external.rs` | installe les paquets `.rustine`, lance leurs programmes et affiche leur image |
+| `store.rs` | les questions du magasin, et ce qu'il a le droit de faire |
 | `home.rs`, `settings.rs`, `wifi.rs`, `drawing.rs`, `terminal.rs` | les écrans |
 | `page.rs`, `preferences.rs` | page de réglages qui défile, choix gardés (couleurs, texte, vibration) |
 | `grid.rs`, `process.rs` | émulateur de terminal, programme dans un pseudo-terminal |
@@ -94,13 +99,34 @@ Pour voir les écrans sur un ordinateur : `RUSTINE_CAPTURES=/tmp cargo test` y e
 
 ## Les applis
 
-Trois applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
+Cinq applis sont livrées avec Rustine, dans le dossier `applis` du dépôt :
 
 - **Horloge** : l'heure, un minuteur et un chronomètre avec des tours. Le minuteur continue en arrière-plan, et revient à l'écran quand il sonne.
 - **Bloc-notes** : des notes enregistrées toutes seules.
+- **Magasin** : voir plus bas.
+- **Calculatrice** (dans le magasin) : le résultat s'affiche pendant qu'on tape, et un ruban garde les 50 derniers calculs. Elle compte en décimal : 0,1 + 0,2 fait bien 0,3.
+- **Météo** (dans le magasin) : le temps des villes qu'on ajoute, cinq au plus, avec les données d'[Open-Meteo.com](https://open-meteo.com/). Elle ne localise pas le téléphone. Seuls partent le nom cherché et les coordonnées de la ville affichée.
 - **Snake** : glisse le doigt pour tourner. Le record est gardé.
 
 Chaque appli est un programme à part. Elle a son propre utilisateur, jamais root, et un dossier `/data/donnees/<id>` que les autres applis ne peuvent pas lire. Si elle plante ou ne répond plus, l'interface l'arrête, le dit et propose de la relancer. Un minuteur qui plante en arrière-plan est relancé, et reprend où il en était. Ce n'est pas un bac à sable complet : elle peut encore lire les fichiers ouverts à tous.
+
+### Accès à internet
+
+Une appli n'a pas internet tant qu'on ne le lui a pas permis. Elle le demande quand elle en a besoin, avec sa raison, et la question n'est posée qu'une fois. La réponse se change dans Réglages, « Accès à internet », et reste dans `/data/autorisations`.
+
+Sans accord, c'est le noyau qui refuse : un filtre `seccomp`, posé avant le lancement de l'appli et impossible à retirer, interdit d'ouvrir une prise réseau. Si le noyau ne connaît pas ces filtres, les Réglages le disent.
+
+Une appli qui n'a pas `internet = "oui"` dans son `appli.toml` ne peut pas le demander.
+
+### Le magasin
+
+Le magasin lit `magasin/liste.json` sur la branche `main` de ce dépôt, et télécharge les paquets rangés à côté. Il vérifie la taille et l'empreinte SHA-256 de chacun. « Ajouter par adresse » accepte aussi un paquet venu d'ailleurs, en `https` seulement : Rustine prévient alors que personne ne l'a vérifié.
+
+Le magasin est une appli comme les autres, sans droits particuliers. Il télécharge, mais c'est l'interface qui pose la question, relit le paquet et l'installe. Elle refuse une appli de la liste qui n'est pas celle que l'utilisateur a acceptée, et une appli d'ailleurs qui prend l'identifiant ou le nom d'une autre.
+
+Retirer une appli laisse le choix de garder ses fichiers. Ils ne sont rendus qu'à une appli de la même origine.
+
+Une appli est dans le magasin, et non dans l'image, si son dossier contient `magasin.toml` : `phrase` (pour l'affiche), `description`, `couleur` (`jaune`, `bleu`, ou rien) et `nouveau` (ce que la version apporte). Pour publier, changer `version` dans `appli.toml`, lancer `applis/publier.py`, puis fusionner le contenu de `magasin/` dans `main`.
 
 ### Écrire une appli
 
@@ -112,13 +138,15 @@ Une appli utilise la bibliothèque `appli` : dessin, texte, boutons, clavier, et
 
 Une appli peut aussi dire ce qu'elle fait quand elle est cachée (`Program::activity`), demander à garder l'écran allumé ou tout entier (`Program::needs`), et annoncer ce qu'elle a enregistré (`System::kept`), ce qui rassure si elle plante. Elle peut être arrêtée à tout moment : elle enregistre son travail dès que l'événement « caché » arrive.
 
+Pour aller sur internet, elle appelle `System::ask_network` avec une raison courte, et regarde `System::access`. Un accord la relance, un refus lui envoie l'événement `Refused`. La bibliothèque `reseau` télécharge une adresse `https`.
+
 `sudo -E qemu/build-initramfs.sh` la livre alors avec Rustine. Pour l'ajouter à un téléphone sans changer d'image, fabrique son paquet :
 
 ```sh
 applis/fabriquer.sh <id>     # donne qemu/out/applis/<id>.rustine
 ```
 
-Un paquet `.rustine` est une archive `tar` de trois fichiers : `appli.toml`, `icone.svg` et `appli`, un programme ARM 32 bits statique. Posé dans `/data/applis`, il est installé dès que l'accueil est affiché. Un paquet refusé est renommé en `.refuse`, et le journal dit pourquoi. Pour retirer une appli : `rm -r /data/applis/<id>`.
+Un paquet `.rustine` est une archive `tar` de trois fichiers : `appli.toml`, `icone.svg` et `appli`, un programme ARM 32 bits statique. Posé dans `/data/applis`, il est installé dès que l'accueil est affiché. Un paquet refusé est renommé en `.refuse`, et le journal dit pourquoi. Le magasin sait la retirer.
 
 ## Fichiers et services
 
@@ -163,14 +191,22 @@ Sur l'ordinateur, `telephone/lire_vendor.py` montre les fichiers Wi-Fi contenus 
 
 ## Le son
 
-Rustine ne joue pas encore de son. La commande `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
+Le minuteur sonne, et les alertes s'entendent. Les sons sont quelques notes calculées par la bibliothèque `son`, qui parle directement à la carte ALSA du noyau. Une appli demande la sonnerie avec `System::ring`.
+
+La puce du Wiko a trois sorties, et un amplificateur à part pour le haut-parleur. Rustine emploie la sortie ligne, le montage le plus courant. Si rien ne s'entend :
+
+- `son essai` joue la sonnerie par chaque chemin connu, en disant son numéro ;
+- `son choisir 2` retient le chemin numéro 2, dans `/data/haut-parleur` ;
+- `son` relève les réglages de la carte et les chemins décrits par le fabricant, sans rien changer. Le relevé reste dans `/data/son.txt`.
 
 ## Limites
 
 - Le noyau de test (6.8) n'est **pas** celui du téléphone (4.19) et ne démarrera pas dessus.
 - Les tests automatiques simulent le port USB (`dummy_hcd`), l'écran (`virtio-gpu`), le tactile et les boutons (`virtio-input`), la batterie (`test_power`) et le disque (`virtio-blk`) : ils ne remplacent pas un essai sur le Wiko.
 - L'affichage demande un écran `fbdev` en 32 bits par pixel.
-- Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès. L'écran verrouillé n'a pas de code.
+- Ce shell est root et sans mot de passe : quiconque branche le téléphone y a accès, même avec un code de verrouillage.
+- Le magasin est essayé dans QEMU avec la vraie liste, lue sur le disque : le téléchargement depuis GitHub ne se vérifie que sur un téléphone.
+- La météo n'a pas d'essai automatique avec le vrai serveur : ses essais utilisent des réponses inventées, au format de la documentation.
 
 ## Licence
 
