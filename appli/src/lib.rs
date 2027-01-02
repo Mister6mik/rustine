@@ -32,6 +32,7 @@ pub mod icons;
 pub mod keyboard;
 pub mod program;
 pub mod protocol;
+pub mod scroll;
 pub mod text;
 pub mod theme;
 pub mod widgets;

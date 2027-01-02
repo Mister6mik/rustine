@@ -243,7 +243,7 @@ impl Ui {
         let mut apps = self.externals(packages::list(Path::new(packages::SYSTEM)));
         // L'ordre de la maquette, puis les autres.
         let rank = |id: &str| {
-            ["horloge", "bloc-notes", "snake"]
+            ["horloge", "bloc-notes", "calculatrice", "meteo", "snake"]
                 .iter()
                 .position(|x| *x == id)
         };

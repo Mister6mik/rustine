@@ -92,8 +92,8 @@ pub const OPEN: Icon = sign("M9 5l7 7-7 7");
 pub const CLOSE: Icon = sign("M6 6l12 12M18 6L6 18");
 /// Veille : une lune.
 pub const MOON: Icon = icon(
-    "M14 4a8.5 8.5 0 1 0 6 12a7.5 7.5 0 0 1-6-12Z",
-    18.5,
+    "M11 4a8.5 8.5 0 1 0 9 10.5a7 7 0 0 1-9-10.5Z",
+    18.0,
     6.0,
     2.0,
 );
@@ -118,6 +118,46 @@ pub const TRASH: Icon = sign("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13");
 pub const PAUSE: Icon = sign("M9 6v12M15 6v12");
 /// Démarrer ou reprendre.
 pub const PLAY: Icon = sign("M8 5l11 7-11 7Z");
+
+/// Ciel nuageux.
+pub const CLOUD: Icon = icon(
+    "M7 18a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z",
+    12.0,
+    14.0,
+    2.0,
+);
+/// Éclaircies, et appli Météo.
+pub const WEATHER: Icon = icon(
+    "M7 20a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7Z",
+    17.5,
+    6.0,
+    3.0,
+);
+/// Pluie.
+pub const RAIN: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7ZM8 17.5l-1 3M17 17.5l-1 3",
+    12.0,
+    19.0,
+    2.0,
+);
+/// Neige, ou gel.
+pub const SNOW: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7ZM7 18v0M17 18v0M9 21.5v0M15 21.5v0",
+    12.0,
+    18.5,
+    2.0,
+);
+/// Orage.
+pub const STORM: Icon = icon(
+    "M7 14a4 4 0 0 1 0-8a5.5 5.5 0 0 1 10.5 1a3.5 3.5 0 0 1-.5 7M12.5 11l-3 5h4l-2 4",
+    17.5,
+    19.0,
+    2.0,
+);
+/// Brouillard.
+pub const FOG: Icon = icon("M4 7h16M4 12h10M8 17h12", 18.5, 12.0, 2.0);
+/// Chercher.
+pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15.5 15.5L20 20");
 
 impl Icon {
     /// Lit l'icône d'une appli : un fichier SVG avec un `<path>` et au plus un `<circle>`.
@@ -299,7 +339,8 @@ mod tests {
     fn every_icon_stays_in_its_grid() {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
-            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN,
+            ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN, CLOUD,
+            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();
