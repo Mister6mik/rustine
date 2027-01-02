@@ -97,6 +97,13 @@ pub struct Canvas {
     look: Look,
 }
 
+/// Une image réduite, voir [`Canvas::reduced`].
+#[derive(Clone, Debug)]
+pub struct Picture {
+    width: usize,
+    pixels: Vec<Rgb>,
+}
+
 impl Canvas {
     /// Toile de cette taille, en pixels.
     ///
@@ -270,6 +277,89 @@ impl Canvas {
             }
         }
         self.touch(&(0..self.height));
+    }
+
+    /// Réduit la partie `source` d'une image de la taille de la toile. `size` est la taille
+    /// voulue, en unités : chaque pixel est la moyenne de ceux qu'il remplace.
+    #[must_use]
+    pub fn reduced(&self, image: &[Rgb], source: Rect, size: (f32, f32)) -> Picture {
+        let pixel = |value: f32| (value * self.scale).round() as usize;
+        let (width, height) = (pixel(size.0), pixel(size.1));
+        let (from, across) = ((pixel(source.x), pixel(source.y)), pixel(source.w));
+        let down = pixel(source.h);
+        // Les bornes de chaque case, calculées une fois pour toutes les lignes.
+        let cells = |count: usize, total: usize, start: usize| -> Vec<Range<usize>> {
+            (0..count)
+                .map(|n| {
+                    let first = start + n * total / count;
+                    first..(start + (n + 1) * total / count).max(first + 1)
+                })
+                .collect()
+        };
+        let columns = cells(width, across, from.0);
+        let mut pixels = Vec::with_capacity(width * height);
+        for rows in cells(height, down, from.1) {
+            for columns in &columns {
+                let mut sum = [0_u32; 3];
+                let mut count = 0;
+                for row in rows.clone() {
+                    let start = row * self.width;
+                    let line = image.get(start + columns.start..start + columns.end);
+                    for pixel in line.unwrap_or_default() {
+                        for (sum, value) in sum.iter_mut().zip(pixel) {
+                            *sum += u32::from(*value);
+                        }
+                        count += 1;
+                    }
+                }
+                pixels.push(sum.map(|sum| (sum / count.max(1)) as u8));
+            }
+        }
+        Picture { width, pixels }
+    }
+
+    /// Pose une image, dont `corner` est le coin haut gauche. Ses coins sont arrondis.
+    pub fn picture(&mut self, corner: Point, picture: &Picture, radius: f32) {
+        if picture.width == 0 {
+            return;
+        }
+        let scale = self.scale;
+        let pixel = |value: f32| (value * scale).round() as isize;
+        let (left, top) = (pixel(corner.x), pixel(corner.y));
+        let radius = radius * scale;
+        let size = (
+            picture.width as f32,
+            (picture.pixels.len() / picture.width) as f32,
+        );
+        let inside = |n: usize, side: f32| {
+            let n = n as f32 + 0.5;
+            (radius - n).max(n - (side - radius)).max(0.0)
+        };
+        let clip = self.clip.clone();
+        for (number, line) in picture.pixels.chunks_exact(picture.width).enumerate() {
+            let row = usize::try_from(top + number.cast_signed()).ok();
+            let Some(row) = row.filter(|row| clip.contains(row)) else {
+                continue;
+            };
+            let down = inside(number, size.1);
+            let Ok(left) = usize::try_from(left) else {
+                return;
+            };
+            let Some(span) = self.span(row, left..left + picture.width) else {
+                continue;
+            };
+            if down == 0.0 {
+                span.copy_from_slice(line);
+                continue;
+            }
+            for (column, (pixel, color)) in span.iter_mut().zip(line).enumerate() {
+                let coverage =
+                    (0.5 + radius - length(inside(column, size.0), down)).clamp(0.0, 1.0);
+                *pixel = mix(*pixel, *color, (coverage * 255.0) as u8);
+            }
+        }
+        let row = |n: isize| usize::try_from(n).unwrap_or(0).clamp(clip.start, clip.end);
+        self.touch(&(row(top)..row(top + size.1 as isize)));
     }
 
     /// Dessine en ne touchant qu'à la bande horizontale `top..bottom`.

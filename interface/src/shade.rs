@@ -23,6 +23,7 @@ const FOOT: f32 = 20.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Wifi,
+    Apps,
     ClearAlerts,
     Settings,
     Home,
@@ -33,6 +34,8 @@ enum Action {
 pub enum Wish {
     Close,
     Settings,
+    /// Montrer les applis ouvertes.
+    Apps,
     Home,
     /// Le volet a raccourci : ce qu'il couvrait est à redessiner.
     Redraw,
@@ -73,6 +76,7 @@ impl Shade {
                 alerts.clear_all();
                 return Some(Wish::Redraw);
             }
+            Hit::Chosen(Action::Apps) => return Some(Wish::Apps),
             Hit::Chosen(Action::Settings) => return Some(Wish::Settings),
             Hit::Chosen(Action::Home) => return Some(Wish::Home),
         }
@@ -90,8 +94,15 @@ impl Shade {
         !self.page.scrolls() || start >= self.bottom - FOOT - 12.0
     }
 
-    pub fn draw(&mut self, canvas: &mut Canvas, phone: &Phone, alerts: &Alerts, full: bool) {
-        self.page.set(items(phone, alerts));
+    /// `open` est le nombre d'applis ouvertes.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        phone: &Phone,
+        (alerts, open): (&Alerts, usize),
+        full: bool,
+    ) {
+        self.page.set(items(phone, alerts, open));
         if !full && !self.page.has_changed() {
             return;
         }
@@ -110,7 +121,7 @@ impl Shade {
     }
 }
 
-fn items(phone: &Phone, alerts: &Alerts) -> Vec<Item<Action>> {
+fn items(phone: &Phone, alerts: &Alerts, open: usize) -> Vec<Item<Action>> {
     let wifi = phone.wifi.as_ref();
     let on = wifi.is_some_and(|state| state.phase != wifi::Phase::Off);
     let row = Row {
@@ -119,10 +130,13 @@ fn items(phone: &Phone, alerts: &Alerts) -> Vec<Item<Action>> {
         ..Row::reading("Wi-Fi", wifi_state(wifi))
     };
     let level = brightness_percent(phone);
-    let mut items = vec![
-        Item::Rows(vec![row.icon(icons::WIFI).end(End::Switch(on))]),
-        Item::Slider("Luminosité", level),
-    ];
+    let mut rows = vec![row.icon(icons::WIFI).end(End::Switch(on))];
+    if open > 0 {
+        let s = if open > 1 { "s" } else { "" };
+        let row = Row::new("Applis ouvertes", format!("{open} appli{s}"), Action::Apps);
+        rows.push(row.icon(icons::WINDOWS).end(End::Open));
+    }
+    let mut items = vec![Item::Rows(rows), Item::Slider("Luminosité", level)];
     let rows: Vec<_> = alerts
         .list()
         .map(|alert| Row::reading(alert.title.clone(), alert.words()).icon(alert.icon.clone()))

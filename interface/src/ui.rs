@@ -31,6 +31,7 @@ use crate::{
     phone::{self, Phone, Stop},
     preferences::Preferences,
     shade::{Shade, Wish, brightness_percent},
+    switcher::{self, Recents, Switcher},
     watch::{THRIFTY, Watch, alert},
     welcome::{self, Welcome},
 };
@@ -99,6 +100,8 @@ enum Target {
 enum Ending {
     Back,
     Home,
+    /// Montrer les applis ouvertes.
+    Switch,
     Unlock,
     OpenShade,
     CloseShade,
@@ -135,6 +138,7 @@ enum Deed {
 enum Cover {
     Shade(Shade),
     Lock(Lock),
+    Switcher(Switcher),
     Welcome(Welcome),
 }
 
@@ -148,6 +152,7 @@ pub struct Ui {
     phone: Phone,
     apps: Vec<Box<dyn App>>,
     home: Home,
+    recents: Recents,
     /// Appli affichée, ou l'accueil.
     current: Option<usize>,
     /// Question posée, et ce que fait chaque réponse.
@@ -198,6 +203,7 @@ impl Ui {
             phone,
             apps,
             home: Home::default(),
+            recents: Recents::default(),
             current: None,
             dialog: None,
             cover: None,
@@ -379,6 +385,7 @@ impl Ui {
         };
         let (name, icon) = (app.name().to_owned(), app.icon());
         let kept = app.kept();
+        self.recents.forget(&name);
         self.crashes.retain(|(_, when)| when.elapsed() < AGAIN);
         let again = self.crashes.iter().any(|(known, _)| *known == name);
         self.crashes.push((name.clone(), Instant::now()));
@@ -443,7 +450,9 @@ impl Ui {
     fn close_for_good(&mut self, index: usize) {
         if let Some(app) = self.apps.get_mut(index) {
             log(&format!("ferme {}", app.name()));
+            self.recents.forget(app.name());
             app.quit();
+            self.redraw |= matches!(self.cover, Some(Cover::Switcher(_)));
         }
     }
 
@@ -477,6 +486,7 @@ impl Ui {
             .chain(self.level_until)
             .chain(edges)
             .chain(held)
+            .chain(self.pause())
             .map(|when| when.saturating_duration_since(now))
             .fold(idle, Duration::min)
     }
@@ -524,6 +534,15 @@ impl Ui {
         }
     }
 
+    /// Moment où le doigt qui ramène à l'accueil demandera les applis ouvertes, s'il reste
+    /// immobile.
+    fn pause(&self) -> Option<Instant> {
+        let (lead, ending) = self.lead.as_ref()?;
+        (*ending == Ending::Home && self.current.is_some())
+            .then(|| lead.pause())
+            .flatten()
+    }
+
     /// Doigts immobiles : ils ferment une appli, ouvrent l'écran ou tiennent une touche.
     fn follow_held_fingers(&mut self) {
         if self.phone.is_asleep() || self.logo_until.is_some() {
@@ -537,6 +556,9 @@ impl Ui {
             {
                 self.cede(finger);
             }
+        }
+        if self.pause().is_some_and(|when| when <= Instant::now()) {
+            self.offer_switcher();
         }
         if self.dialog.is_some() {
             return;
@@ -680,11 +702,10 @@ impl Ui {
             }
             Target::Motion => self.follow(state.last, phase),
             Target::Cover if phase == Phase::Move && self.leaves_cover(state) => {
-                let locked = matches!(self.cover, Some(Cover::Lock(_)));
-                let ending = if locked {
-                    Ending::Unlock
-                } else {
-                    Ending::CloseShade
+                let ending = match self.cover {
+                    Some(Cover::Lock(_)) => Ending::Unlock,
+                    Some(Cover::Switcher(_)) => Ending::Home,
+                    _ => Ending::CloseShade,
                 };
                 self.lead(finger, state, ending);
             }
@@ -692,6 +713,8 @@ impl Ui {
                 (Verdict::Gesture, _) => {
                     let ending = match edge {
                         Edge::Left => Ending::Back,
+                        // Sur l'accueil, il n'y a plus qu'à choisir une appli.
+                        Edge::Bottom if self.current.is_none() => Ending::Switch,
                         Edge::Bottom => Ending::Home,
                     };
                     self.lead(finger, state, ending);
@@ -736,10 +759,13 @@ impl Ui {
         if self.banner_shown && listening && self.banner.rect().contains(at) {
             return Target::Banner;
         }
-        if self.current.is_none() {
-            return Target::Screen(None);
-        }
         let edge = Edge::at(at, self.canvas.height());
+        if self.current.is_none() {
+            return match edge {
+                Some(Edge::Bottom) => Target::Edge(Edge::Bottom, Instant::now()),
+                _ => Target::Screen(None),
+            };
+        }
         match edge.filter(|_| !needs.whole_screen && !needs.alarm) {
             Some(edge) => Target::Edge(edge, Instant::now()),
             None if at.y < TOP => Target::Header,
@@ -768,6 +794,9 @@ impl Ui {
             && match &self.cover {
                 Some(Cover::Lock(_)) => true,
                 Some(Cover::Shade(shade)) => shade.follows(state.start.y),
+                Some(Cover::Switcher(_)) => {
+                    Edge::at(state.start, self.canvas.height()) == Some(Edge::Bottom)
+                }
                 Some(Cover::Welcome(_)) | None => false,
             }
     }
@@ -826,6 +855,10 @@ impl Ui {
                     self.back();
                 }
                 Ending::Home => self.show_screen(None),
+                Ending::Switch => {
+                    self.show_screen(None);
+                    self.cover = Some(Cover::Switcher(Switcher::default()));
+                }
                 Ending::Unlock | Ending::CloseShade => self.uncover(),
                 Ending::OpenShade => {
                     self.cover = Some(Cover::Shade(Shade::default()));
@@ -856,6 +889,11 @@ impl Ui {
         }
         let here = self.canvas.snapshot();
         let height = self.canvas.height();
+        if self.cover.is_none()
+            && let Some(app) = self.current.and_then(|index| self.apps.get(index))
+        {
+            self.recents.picture(app.name(), &self.canvas, &here);
+        }
         let (current, cover) = (self.current, self.cover.take());
         let mut live = Live::Nothing;
         match ending {
@@ -870,6 +908,11 @@ impl Ui {
                 if self.phone.is_new() {
                     self.cover = Some(Cover::Welcome(Welcome::default()));
                 }
+                self.draw_all();
+            }
+            Ending::Switch => {
+                self.current = None;
+                self.cover = Some(Cover::Switcher(Switcher::default()));
                 self.draw_all();
             }
             Ending::Unlock | Ending::CloseShade => self.draw_all(),
@@ -894,9 +937,27 @@ impl Ui {
         (motion, live)
     }
 
-    /// Ouvre une appli depuis sa tuile, qui grandit.
-    fn open_from_tile(&mut self, index: usize) {
-        let tile = self.home.place(index);
+    /// Le doigt s'est arrêté en route vers l'accueil : les applis ouvertes prennent sa place
+    /// sous l'écran qui monte.
+    fn offer_switcher(&mut self) {
+        let Some((mut motion, _)) = self.motion.take() else {
+            return;
+        };
+        let current = self.current.take();
+        self.cover = Some(Cover::Switcher(Switcher::default()));
+        self.canvas.swap(&mut motion.beneath);
+        self.draw_all();
+        self.canvas.swap(&mut motion.beneath);
+        (self.current, self.cover) = (current, None);
+        self.motion = Some((motion, Live::Nothing));
+        if let Some((_, ending)) = &mut self.lead {
+            *ending = Ending::Switch;
+        }
+        self.phone.vibrate(DISCREET);
+    }
+
+    /// Ouvre une appli depuis sa tuile ou son image, qui grandit.
+    fn open_from(&mut self, index: usize, tile: Option<Rect>) {
         if self.redraw {
             self.draw();
         }
@@ -1011,11 +1072,18 @@ impl Ui {
                 Some(welcome::Choice::Open(place)) => self.open_settings(Some(place)),
                 None => {}
             },
+            Some(Cover::Switcher(switcher)) => match switcher.touch(touch) {
+                Some(switcher::Wish::Open(index, place)) => self.open_from(index, Some(place)),
+                Some(switcher::Wish::Close(index)) => self.ask_to_close(index),
+                Some(switcher::Wish::Home) => self.show_screen(None),
+                None => {}
+            },
             Some(Cover::Shade(shade)) => {
                 match shade.touch(touch, &mut self.phone, &mut self.alerts) {
                     Some(Wish::Close) => self.glide(Ending::CloseShade),
                     Some(Wish::Redraw) => self.redraw = true,
                     Some(Wish::Home) => self.show_screen(None),
+                    Some(Wish::Apps) => self.glide(Ending::Switch),
                     Some(Wish::Settings) => self.open_settings(None),
                     None => {}
                 }
@@ -1105,7 +1173,7 @@ impl Ui {
             Target::Screen(screen) if screen == self.current => match screen {
                 None => {
                     if let Some(Choice::Open(app)) = self.home.touch(touch) {
-                        self.open_from_tile(app);
+                        self.open_from(app, self.home.place(app));
                     }
                 }
                 Some(index) => {
@@ -1137,6 +1205,7 @@ impl Ui {
         self.press = Press::default();
         if let Some(app) = screen.and_then(|index| self.apps.get_mut(index)) {
             app.open();
+            self.recents.visit(app.name());
             log(&format!("ouvre {}", app.name()));
         } else {
             log("accueil");
@@ -1315,7 +1384,7 @@ impl Ui {
     /// L'accueil ou l'appli.
     fn draw_screen(&mut self, full: bool) {
         let visible = match &self.cover {
-            Some(Cover::Lock(_) | Cover::Welcome(_)) => false,
+            Some(Cover::Lock(_) | Cover::Welcome(_) | Cover::Switcher(_)) => false,
             Some(Cover::Shade(_)) => full,
             None => full || self.dialog.is_none(),
         };
@@ -1354,7 +1423,7 @@ impl Ui {
             self.action = bars::header(canvas, &self.header, pressed, alarm);
         }
         // L'heure est déjà en grand sur l'accueil et sur l'écran verrouillé.
-        let small = in_app || matches!(self.cover, Some(Cover::Shade(_)));
+        let small = in_app || matches!(self.cover, Some(Cover::Shade(_) | Cover::Switcher(_)));
         let name = (!small).then_some("Rustine");
         let unread = self.alerts.unread() > 0;
         bars::status(canvas, &self.phone.status, name, unread, alarm);
@@ -1364,7 +1433,12 @@ impl Ui {
     fn draw_cover(&mut self, full: bool) {
         let (canvas, phone) = (&mut self.canvas, &self.phone);
         match &mut self.cover {
-            Some(Cover::Shade(shade)) => shade.draw(canvas, phone, &self.alerts, full),
+            Some(Cover::Shade(shade)) => {
+                shade.draw(canvas, phone, (&self.alerts, self.recents.count()), full);
+            }
+            Some(Cover::Switcher(switcher)) => {
+                switcher.draw(canvas, &self.recents, &self.apps, full);
+            }
             Some(Cover::Welcome(welcome)) => welcome.draw(canvas, full),
             Some(Cover::Lock(lock)) => {
                 let activities = self.apps.iter().filter_map(|app| {
@@ -2069,6 +2143,65 @@ mod tests {
             (ui.current, ui.header.title.as_str()),
             (Some(3), "Réglages")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn open_apps_can_be_chosen_and_closed() -> Result<(), &'static str> {
+        let mut ui = ui()?;
+        ui.apps.push(Box::new(Busy {
+            running: true,
+            loss: "Le minuteur sera arrêté.",
+            ..Busy::default()
+        }));
+        let open = |ui: &Ui| matches!(ui.cover, Some(Cover::Switcher(_)));
+        // Depuis l'accueil, encore vide.
+        slide(&mut ui, at(180.0, 776.0), at(180.0, 600.0));
+        assert!(open(&ui));
+        sizes(&mut ui, "selecteur-vide");
+        tap(&mut ui, 180.0, 740.0);
+        assert!(ui.cover.is_none());
+
+        for index in [4, 3, 0] {
+            ui.show_screen(Some(index));
+            ui.draw();
+            ui.glide(Ending::Home);
+            settle(&mut ui);
+        }
+        ui.show_screen(Some(3));
+        ui.draw();
+        // Le doigt s'arrête en chemin : les applis ouvertes apparaissent dessous.
+        ui.finger(0, Some(at(180.0, 776.0)));
+        ui.finger(0, Some(at(180.0, 500.0)));
+        std::thread::sleep(Duration::from_millis(260));
+        ui.follow_held_fingers();
+        capture(&mut ui, "suit-selecteur");
+        ui.finger(0, None);
+        settle(&mut ui);
+        assert!(open(&ui));
+        assert_eq!(ui.current, None);
+        sizes(&mut ui, "selecteur");
+
+        // Réglages, Dessin, puis Horloge en dessous. La croix de Dessin le ferme.
+        tap(&mut ui, 320.0, 336.0);
+        assert!(open(&ui));
+        assert_eq!(ui.recents.count(), 2);
+        // Horloge perdrait son minuteur : il faut confirmer.
+        tap(&mut ui, 320.0, 336.0);
+        assert!(ui.dialog.is_some());
+        capture(&mut ui, "selecteur-fermer");
+        tap(&mut ui, 90.0, 740.0);
+        assert!(open(&ui), "annulé");
+        tap(&mut ui, 90.0, 200.0);
+        assert_eq!(ui.current, Some(3));
+
+        // Le volet y mène aussi, sans geste.
+        slide(&mut ui, at(60.0, 10.0), at(60.0, 300.0));
+        capture(&mut ui, "volet-applis");
+        tap(&mut ui, 180.0, 130.0);
+        assert!(open(&ui));
+        slide(&mut ui, at(180.0, 776.0), at(180.0, 600.0));
+        assert!(ui.cover.is_none() && ui.current.is_none());
         Ok(())
     }
 }

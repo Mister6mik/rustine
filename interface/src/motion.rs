@@ -25,6 +25,10 @@ const RETREAT: f32 = -0.15;
 const FLICK_LENGTH: f32 = 24.0;
 /// Un doigt arrêté depuis ce temps n'a plus d'élan.
 const STILL: Duration = Duration::from_millis(80);
+/// Un doigt arrêté ce temps, au moins à cette distance, fait une pause. Il peut trembler un peu.
+const PAUSE: Duration = Duration::from_millis(250);
+const FAR: f32 = 100.0;
+const TREMBLE: f32 = 6.0;
 
 /// Comment l'écran du dessus se déplace.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,6 +183,8 @@ pub struct Lead {
     speed: f32,
     /// Dernière mesure de l'élan, et chemin à ce moment.
     measured: (Instant, f32),
+    /// Depuis quand le doigt ne bouge presque plus, et où.
+    still: (Instant, f32),
 }
 
 impl Lead {
@@ -189,12 +195,16 @@ impl Lead {
             along: 0.0,
             speed: 0.0,
             measured: (Instant::now(), 0.0),
+            still: (Instant::now(), 0.0),
         }
     }
 
     /// Le doigt a parcouru `along` dans le sens du geste.
     pub fn moved(&mut self, along: f32, now: Instant) {
         self.along = along;
+        if (along - self.still.1).abs() > TREMBLE {
+            self.still = (now, along);
+        }
         let (since, before) = self.measured;
         let elapsed = now.saturating_duration_since(since);
         // Plusieurs positions peuvent arriver ensemble.
@@ -202,6 +212,11 @@ impl Lead {
             self.speed = (along - before) / (1000.0 * elapsed.as_secs_f32());
             self.measured = (now, along);
         }
+    }
+
+    /// Moment où le doigt sera resté assez longtemps immobile, loin de son départ.
+    pub fn pause(&self) -> Option<Instant> {
+        (self.along >= FAR).then(|| self.still.0 + PAUSE)
     }
 
     /// Vrai si le geste compte, quand le doigt se lève.

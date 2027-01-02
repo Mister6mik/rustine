@@ -26,6 +26,7 @@ mod preferences;
 mod process;
 mod settings;
 mod shade;
+mod switcher;
 mod terminal;
 mod ui;
 mod watch;

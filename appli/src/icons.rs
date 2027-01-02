@@ -156,6 +156,13 @@ pub const STORM: Icon = icon(
 );
 /// Brouillard.
 pub const FOG: Icon = icon("M4 7h16M4 12h10M8 17h12", 18.5, 12.0, 2.0);
+/// Applis ouvertes. Absente du design system, dessinée selon ses règles.
+pub const WINDOWS: Icon = icon(
+    "M8 4h11a1 1 0 0 1 1 1v11M4 8h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z",
+    10.0,
+    14.0,
+    2.0,
+);
 /// Chercher.
 pub const SEARCH: Icon = sign("M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13ZM15.5 15.5L20 20");
 
@@ -340,7 +347,7 @@ mod tests {
         for icon in [
             TERMINAL, JOURNAL, SETTINGS, DRAWING, BATTERY, USB, ALERT, POWER_OFF, REBOOT, BACK,
             ERASE, LEFT, RIGHT, UP, DOWN, ADD, TRASH, PAUSE, PLAY, SUN, VIBRATION, OPEN, CLOUD,
-            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH,
+            WEATHER, RAIN, SNOW, STORM, FOG, SEARCH, WINDOWS,
         ] {
             let lines = parse(&icon.path);
             let moves = icon.path.matches(['M', 'm']).count();
