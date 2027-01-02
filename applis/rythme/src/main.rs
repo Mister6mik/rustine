@@ -183,6 +183,10 @@ impl App {
             Some(pads::Choice::Toggle) => self.set_playing(!self.playing, system),
             Some(pads::Choice::Keep) => {
                 let played = std::mem::take(&mut pads.played);
+                // Le bouton est éteint tant que rien n'est joué.
+                if played.iter().all(|step| *step == 0) {
+                    return;
+                }
                 self.cleared = None;
                 self.book.change(|pattern| {
                     for (step, new) in pattern.steps.iter_mut().zip(played) {
@@ -394,6 +398,10 @@ mod tests {
         bench.tap(LEFT); // « Vider »
         assert!(bench.app.book.current().is_empty());
         bench.looks("vide")?;
+        // « Garder » sans avoir rien joué ne fait pas oublier ce qui a été vidé.
+        bench.event(Event::Action);
+        bench.tap(RIGHT);
+        bench.event(Event::Back);
         bench.tap(LEFT); // « Rétablir »
         assert!(!bench.app.book.current().is_empty());
         bench.tap((76.0, 592.0)); // motif 2

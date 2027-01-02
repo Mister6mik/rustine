@@ -181,6 +181,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "demineur"
+version = "0.1.0"
+dependencies = [
+ "appli",
+]
+
+[[package]]
 name = "depot"
 version = "0.1.0"
 dependencies = [

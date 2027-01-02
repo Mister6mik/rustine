@@ -1039,6 +1039,53 @@ def drums():
         m.finish(b"reboot: Power down")
 
 
+def mines():
+    """Démineur : une petite partie commencée, quittée, reprise, puis gagnée en lisant où sont les mines."""
+    print("--- demineur", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        here = lambda name: os.path.join(folder, name)
+        disk = here("data.img")
+        subprocess.run([os.path.join(HERE, "..", "telephone", "fabriquer_data.sh"), disk], check=True)
+        subprocess.run([os.path.join(HERE, "..", "applis", "fabriquer.sh"), "demineur", here("demineur.rustine")], check=True)
+        with open(here("reglages"), "w") as file:
+            file.write(SETTINGS)
+        for command in ("mkdir applis", f"write {here('reglages')} reglages", f"write {here('demineur.rustine')} applis/demineur.rustine"):
+            subprocess.run(["debugfs", "-w", "-R", command, disk], check=True, capture_output=True)
+        m = Machine(disk=disk)
+        m.expect(b"interface: appli demineur installee")
+        pause(3)
+        m.send(b"\n")
+        m.expect(PROMPT)
+
+        def dig(index):
+            """Une case du petit terrain, comptée depuis le haut à gauche."""
+            tap(m, 47.5 + 53 * (index % 6), 168 + 53 * (index // 6))
+
+        MORE_TILES["Démineur"] = (95, 692)
+        open_app(m, "Démineur")
+        pause(1)
+        check("le grand terrain attend, prêt à creuser", shows(m, unit(40, 160), "2a3036") and shows(m, unit(40, 740), "ff6b2c"))
+        tap(m, 310, 60)  # « Plus petit »
+        pause(0.5)
+        dig(20)
+        pause(1)
+        tap(m, *BACK)
+        m.expect(b"interface: accueil")
+        pause(1)
+        size, _, ground = said(m, "cat /data/donnees/demineur/partie").split()
+        check("la partie quittée est gardée", size == "petit" and ground.count("m") == 6 and ground[20] == "o", ground)
+        open_app(m, "Démineur")
+        pause(1)
+        for index in (index for index, letter in enumerate(ground) if letter == "."):
+            dig(index)
+        pause(2.5)
+        check("le terrain propre finit sur une affiche, avec ses pastilles", shows(m, unit(300, 110), "eef2f4") and shows(m, unit(314, 354), "ff6b2c"))
+        kept = said(m, "ls /data/donnees/demineur; cat /data/donnees/demineur/records").split()
+        check("il reste le record, plus la partie", kept[:2] == ["records", "aucun"] and kept[2].isdigit(), kept)
+        m.send(b"poweroff\n")
+        m.finish(b"reboot: Power down")
+
+
 def radio():
     """Une fausse station, écoutée écran éteint sur une fausse carte son, puis mise en pause depuis l'écran verrouillé."""
     print("--- radio", flush=True)
@@ -1633,6 +1680,6 @@ def wifi():
               and "mauvais-secret" not in out, out)
 
 
-SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
+SCENARIOS = {"devtmpfs": with_devtmpfs, "nodevtmpfs": without_devtmpfs, "stockage": storage, "applis": apps, "magasin": store, "rapiece": patchwork, "radio": radio, "depot": deposit, "musique": music, "listes": lists, "rythme": drums, "demineur": mines, "reveil": alarm, "versions": versions, "mise-a-jour": update, "wifi": wifi}
 for name in sys.argv[1:] or SCENARIOS:
     SCENARIOS[name]()
